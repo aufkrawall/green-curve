@@ -140,6 +140,9 @@ enum ActionType {
     // Footer quick switch: load the previous (-1) / next (+1) saved slot in
     // one step, through Load's unsaved-draft confirmation.
     ACTION_SLOT_QUICK_LOAD,
+    // Header row 2: switch between the live sensor strip and the GPU
+    // metadata line (key i); remembered in config.ini [ui] live_sensors.
+    ACTION_SENSOR_TOGGLE,
 };
 
 struct TuiRect {
@@ -258,6 +261,9 @@ struct TuiViewModel {
     // readback. The editor intentionally keeps showing configured intent;
     // presentation must separately disclose overrides and unavailable reads.
     IntentReadbackStatus intentReadback;
+    // Header row 2 shows the live sensor strip (live_sensor_strip.h) instead
+    // of the VF-point/phase/generation line.
+    bool showSensors;
 };
 
 struct TuiLayout {

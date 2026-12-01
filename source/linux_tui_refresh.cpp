@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Included by linux_tui_actions.cpp; do not compile separately.
 #include "linux_tui_capture_binding.h"
+#include "live_sensor_strip.h"
 
 static const GpuAdapterInfo* tui_shown_gpu(const TuiState* state) {
     return state->targetGpu.valid ? &state->targetGpu : nullptr;
@@ -242,6 +243,25 @@ bool tui_select_gpu_step(TuiState* state, int delta) {
     return tui_switch_to_configured_gpu(state, true);
 }
 
+// One debug line per change of WHICH live readings work and of the voltage
+// estimate's state (ok / above-curve / no-clock / no-curve), never per tick:
+// the values themselves change every second.
+static void tui_log_live_sensor_transition(TuiState* state, const ServiceSnapshot& snapshot) {
+    const LiveSensorReadout r = live_sensor_readout(&snapshot);
+    const ServiceLiveSensors& s = snapshot.liveSensors;
+    const unsigned long long key = (1ull << 40) | (unsigned long long)s.validMask |
+        ((unsigned long long)(s.fanPercentValidMask & 0xFFu) << 8) |
+        ((unsigned long long)(s.fanRpmValidMask & 0xFFu) << 16) |
+        ((unsigned long long)r.volt.result << 24) | ((unsigned long long)r.fan << 32);
+    if (key == state->sensorLogKey) return;
+    state->sensorLogKey = key;
+    linux_debug_logf("tui: live sensors available=0x%02x fanPct=0x%02x fanRpm=0x%02x fan=%d"
+                     " voltage-estimate=%s point=%d gfx=%u",
+                     (unsigned int)s.validMask, (unsigned int)s.fanPercentValidMask,
+                     (unsigned int)s.fanRpmValidMask, (int)r.fan,
+                     vf_voltage_estimate_result_name(r.volt.result), r.volt.pointIndex, r.gfxMHz);
+}
+
 bool tui_refresh_service(TuiState* state, bool userRequested,
                          const GpuAdapterInfo* requestedTarget) {
     return tui_refresh_from_daemon(state, userRequested, requestedTarget,
@@ -450,6 +470,7 @@ static bool tui_refresh_from_daemon(TuiState* state, bool userRequested,
                 gc_fan_fault_handback_name(next.snapshot.fanFault.handback),
                 state->status);
     }
+    tui_log_live_sensor_transition(state, next.snapshot);
     state->nextTelemetryMs = tui_monotonic_ms() + 1000;
     if (!requestedTarget) tui_adopt_configured_gpu(state, userRequested);
     tui_reconcile_capture(*state, "GPU session or ownership changed");

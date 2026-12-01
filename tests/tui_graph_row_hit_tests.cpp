@@ -112,6 +112,7 @@ TuiViewModel view_for(const Fixture& f, TuiTab tab) {
     vm.gpuCount = 1;
     vm.status = "test";
     vm.intentReadback = compare_intent_to_readback(&f.service);
+    vm.showSensors = true;  // the header sensor strip and its toggle are on
     return vm;
 }
 

@@ -94,6 +94,7 @@ void initialize_state(TuiState* state, const char* configPath,
     state->currentSlot = initialSlot >= 1 && initialSlot <= CONFIG_NUM_SLOTS
         ? initialSlot : CONFIG_DEFAULT_SLOT;
     state->tab = TUI_TAB_VF;
+    state->showSensors = load_linux_ui_int(state->configPath, "live_sensors", 1) != 0;
     state->selectedPoint = 0;
     state->revealedPoint = -1;
     state->vfScroll = 0;

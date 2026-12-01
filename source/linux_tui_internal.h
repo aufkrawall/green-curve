@@ -57,6 +57,10 @@ struct TuiState {
     std::unique_ptr<ProfileEditorTransferProbe> transferProbe;
     std::vector<std::string> transferLines;
     int currentSlot;
+    // Live sensor strip in header row 2 (key i); config.ini [ui] live_sensors.
+    bool showSensors;
+    // Last logged live-sensor availability (tui_log_live_sensor_transition).
+    unsigned long long sensorLogKey;
     TuiTab tab;
     int selectedPoint;
     // Selection the auto-reveal last scrolled into view.  -1 forces one reveal

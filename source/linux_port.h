@@ -139,6 +139,11 @@ bool clear_profile_from_config_path(const char* path, int slot,
 // `[debug] enabled` from config.ini; returns `defaultValue` when the file or
 // the key is absent (the config is optional on Linux).
 int load_linux_debug_enabled(const char* configPath, int defaultValue);
+// config.ini [ui] presentation preferences (the TUI's live sensor strip).
+// A missing file or key yields defaultValue; save keeps every other key.
+int load_linux_ui_int(const char* configPath, const char* key, int defaultValue);
+bool save_linux_ui_int(const char* configPath, const char* key, int value,
+                       char* err, size_t errSize);
 bool parse_linux_gpu_bdf(const char* text, GpuAdapterInfo* target);
 void format_linux_gpu_bdf(const GpuAdapterInfo* target, char* text, size_t textSize);
 // config.ini [gpu]: the selected adapter plus its location role (see

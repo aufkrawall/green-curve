@@ -7,6 +7,7 @@
 #include "vf_writable_point_policy.h"
 #include "vf_stock_base_policy.h"
 #include "vf_offset_range_policy.h"
+#include "live_sensor_strip.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -48,6 +49,30 @@ TuiStyle intent_state_style(const TuiViewModel& vm) {
     if (vm.dirty || vm.intentReadback.unavailableDomains)
         return TUI_STYLE_ORANGE;
     return TUI_STYLE_GREEN;
+}
+
+// The live sensor strip (live_sensor_strip.h), left-aligned in `area` with the
+// last column kept blank.  Plain text in glyphs already proven one cell wide
+// (ASCII and the degree sign): no Braille or box diagonals outside the graphs.
+// The voltage is cyan because it is the one ESTIMATED value; unread values
+// are muted.  Returns false when nothing fits, so the caller can fall back.
+bool draw_sensor_strip(TuiCanvas* c, const TuiRect& area) {
+    const TuiViewModel& vm = c->view();
+    if (!vm.service) return false;
+    const LiveSensorReadout readout = live_sensor_readout(&vm.service->snapshot);
+    LiveSensorStrip strip;
+    if (!live_sensor_strip_format(readout, area.width - 1, &strip)) return false;
+    const std::string text(strip.text);
+    for (int i = 0; i < strip.segmentCount; ++i) {
+        const LiveSensorStripSegment& seg = strip.segments[i];
+        const int from = tui_column_to_byte_offset(text, seg.startColumn + 1);
+        const int to = tui_column_to_byte_offset(text, seg.startColumn + seg.columns + 1);
+        const std::string piece = text.substr((size_t)from, (size_t)(to - from));
+        const TuiStyle style = !seg.available ? TUI_STYLE_MUTED
+            : seg.kind == LIVE_SENSOR_SEG_VOLTAGE ? TUI_STYLE_CYAN : TUI_STYLE_TEXT;
+        c->text(area.x + seg.startColumn, area.y, seg.columns, piece.c_str(), style);
+    }
+    return true;
 }
 
 void draw_header(TuiCanvas* c) {
@@ -92,7 +117,12 @@ void draw_header(TuiCanvas* c) {
 
     c->fill(1, 2, out->width, 1, TUI_STYLE_PANEL);
     c->text(2, 2, 4, "GPU", TUI_STYLE_MUTED);
-    int gpuWidth = out->width >= 140 ? 62 : out->width >= 100 ? 48 : out->width - 30;
+    // With the sensor strip on, the GPU selector gives up its spare width:
+    // 35/55/83+ strip columns at 72/100/140 wide.
+    const bool sensors = vm.showSensors && vm.serviceOnline && vm.service;
+    int gpuWidth = sensors
+        ? (out->width >= 140 ? 48 : out->width >= 100 ? 36 : 28)
+        : (out->width >= 140 ? 62 : out->width >= 100 ? 48 : out->width - 30);
     if (gpuWidth < 28) gpuWidth = 28;
     c->button(TuiRect{7, 2, gpuWidth, 1}, vm.selectedGpu && vm.selectedGpu[0]
         ? vm.selectedGpu : "unselected GPU", ACTION_GPU_SELECT_DELTA, 0, 1);
@@ -106,8 +136,13 @@ void draw_header(TuiCanvas* c) {
         snprintf(live, sizeof(live), "%u GPU(s) known", vm.gpuCount);
     }
     int liveX = 9 + gpuWidth;
-    if (liveX < out->width - 4)
-        c->text(liveX, 2, out->width - liveX, live, TUI_STYLE_MUTED, true);
+    const TuiRect info{liveX, 2, out->width - liveX, 1};
+    if (info.width >= 4) {
+        if (!sensors || !draw_sensor_strip(c, info))
+            c->text(liveX, 2, info.width, live, TUI_STYLE_MUTED, true);
+        // Clicking either line switches to the other (key i).
+        c->register_action(info, ACTION_SENSOR_TOGGLE);
+    }
 
     c->fill(1, 3, out->width, 1, TUI_STYLE_DEFAULT);
     int tabWidth = out->breakpoint == TUI_BREAKPOINT_COMPACT

@@ -1126,6 +1126,9 @@ int run_profile_slot_switch_tests();
 // Live sensors: estimated active voltage and the protocol v40 record
 // (tests/live_sensor_tests.cpp, 14570-14599).
 int run_live_sensor_tests();
+// Live sensor strip formatter and the TUI header row
+// (tests/tui_sensor_strip_tests.cpp, 14600-14629).
+int run_tui_sensor_strip_tests();
 // Legacy base_plus_gpu_offset locked-tail provenance and ownership matching
 // (tests/profile_lock_tail_ownership_tests.cpp, 12400-12427).
 int run_profile_lock_tail_ownership_tests();
@@ -2938,6 +2941,10 @@ static int run_all_tests(int argc, char** argv) {
     if (int liveSensorFailure = run_live_sensor_tests()) {
         fprintf(stderr, "Live sensor regression failed: %d\n", liveSensorFailure);
         return liveSensorFailure;
+    }
+    if (int sensorStripFailure = run_tui_sensor_strip_tests()) {
+        fprintf(stderr, "TUI sensor strip regression failed: %d\n", sensorStripFailure);
+        return sensorStripFailure;
     }
     if (int lockTailOwnershipFailure = run_profile_lock_tail_ownership_tests()) {
         fprintf(stderr, "Profile lock-tail ownership regression failed: %d\n", lockTailOwnershipFailure);

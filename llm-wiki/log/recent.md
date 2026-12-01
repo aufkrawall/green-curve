@@ -5,6 +5,17 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2026-12-01: Linux TUI live sensor strip and live exports
+
+- Header row 2 (right of the GPU selector) shows the strip on every tab; `i`
+  or a click switches back to the VF-point/phase line, remembered in
+  `[ui] live_sensors`. Chosen over a dedicated row because 72x24 has no row to
+  spare and row 2 holds no graph. `--dump-live`/`--json-live` print the
+  readings and the labelled estimate. Tests 14600-14624 plus the graph-row
+  matrix with the strip on. Details: linux-scaffold.md, "Live sensor strip".
+- Not verified in a real terminal or on the notebook; the layout matrix and
+  the formatter are executed on Windows only.
+
 ## 2026-12-01: Live sensor record (protocol v40) and the voltage estimate
 
 - Same notebook report: the user undervolts with FLATTEN and cannot see the

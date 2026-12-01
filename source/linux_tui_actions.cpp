@@ -65,6 +65,7 @@ TuiViewModel view_for_state(const TuiState& state) {
     vm.desired = &state.desired;
     vm.service = state.serviceOnline ? &state.service : nullptr;
     vm.currentSlot = state.currentSlot;
+    vm.showSensors = state.showSensors;
     vm.tab = state.tab;
     vm.selectedPoint = state.selectedPoint;
     vm.vfScroll = state.vfScroll;
@@ -477,6 +478,9 @@ void tui_handle_character(TuiState* state, char character) {
         case 'r': case 'R':
             tui_apply_action(state, ClickAction{0,0,0,0,ACTION_REFRESH,0,0,0});
             break;
+        case 'i': case 'I':
+            tui_apply_action(state, ClickAction{0,0,0,0,ACTION_SENSOR_TOGGLE,0,0,0});
+            break;
         case '[':
             tui_apply_action(state, ClickAction{0,0,0,0,ACTION_SLOT_QUICK_LOAD,0,-1,0});
             break;
@@ -640,6 +644,21 @@ void tui_apply_action(TuiState* state, const ClickAction& action) {
         case ACTION_SLOT_QUICK_LOAD:
             quick_switch_profile_slot(state, action.value);
             break;
+        case ACTION_SENSOR_TOGGLE: {
+            state->showSensors = !state->showSensors;
+            char error[160] = {};
+            const bool saved = save_linux_ui_int(state->configPath, "live_sensors",
+                                                 state->showSensors ? 1 : 0, error, sizeof(error));
+            linux_debug_logf("tui: live sensor strip %s saved=%d%s%s",
+                             state->showSensors ? "on" : "off", saved ? 1 : 0,
+                             saved ? "" : " error=", saved ? "" : error);
+            snprintf(state->status, sizeof(state->status), "%s%s",
+                     state->showSensors
+                         ? "Live sensors shown (voltage is estimated from the VF curve); i hides them"
+                         : "Live sensors hidden; i shows them",
+                     saved ? "" : " (not remembered: config.ini could not be written)");
+            break;
+        }
         case ACTION_SAVE: {
             char error[256] = {};
             if (!save_profile_to_config_path(state->configPath,

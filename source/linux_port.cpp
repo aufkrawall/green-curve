@@ -6,6 +6,7 @@
 #include "linux_atomic_write_policy.h"
 #include "linux_output_directory.h"
 #include "linux_debug_log.h"
+#include "linux_config_lock.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -570,3 +571,26 @@ bool default_linux_config_path(char* dst, size_t dstSize) {
     return true;
 }
 
+int load_linux_ui_int(const char* configPath, const char* key, int defaultValue) {
+    if (!configPath || !configPath[0] || !key) return defaultValue;
+    IniDocument doc;
+    char err[128] = {};
+    if (!load_ini_document(configPath, &doc, err, sizeof(err))) return defaultValue;
+    return get_section_int(&doc, "ui", key, defaultValue);
+}
+
+// Same lock and atomic write as a profile save, so a preference never races a
+// concurrent profile write or loses another key.
+bool save_linux_ui_int(const char* configPath, const char* key, int value,
+                       char* err, size_t errSize) {
+    if (!configPath || !configPath[0] || !key) {
+        set_message(err, errSize, "No config path");
+        return false;
+    }
+    LinuxConfigLock storageLock(configPath, err, errSize);
+    if (!storageLock.locked()) return false;
+    IniDocument doc;
+    if (!load_ini_document(configPath, &doc, err, errSize)) return false;
+    set_section_int(&doc, "ui", key, value);
+    return save_ini_document(configPath, doc, err, errSize);
+}

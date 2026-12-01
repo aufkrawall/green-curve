@@ -97,6 +97,7 @@ REGRESSION_SOURCES = (
     'tui_graph_row_hit_tests.cpp',
     'profile_slot_switch_tests.cpp',
     'live_sensor_tests.cpp',
+    'tui_sensor_strip_tests.cpp',
     'profile_lock_tail_ownership_tests.cpp',
     'vf_live_offset_tests.cpp',
     'vf_stock_base_tests.cpp',

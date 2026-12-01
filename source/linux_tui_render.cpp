@@ -105,6 +105,7 @@ void populate_view_model(const TuiState& state, TuiViewModel* vm,
     vm->desired = &state.desired;
     vm->service = state.serviceOnline ? &state.service : nullptr;
     vm->currentSlot = state.currentSlot;
+    vm->showSensors = state.showSensors;
     vm->tab = state.tab;
     vm->selectedPoint = state.selectedPoint;
     vm->vfScroll = state.vfScroll;
@@ -644,7 +645,7 @@ void tui_handle_event(TuiState* state, const TuiInputEvent& event) {
         case TUI_INPUT_F1:
             state->tab = TUI_TAB_PROFILES;
             snprintf(state->status, sizeof(state->status),
-                     "Help: every pointer action has keyboard parity; use Tab and Enter; [ and ] load the previous/next saved slot");
+                     "Help: Tab and Enter reach every control; [ ] load the previous/next saved slot; i toggles live sensors");
             break;
         default: break;
     }

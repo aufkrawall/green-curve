@@ -9,6 +9,7 @@
 #include "linux_auto_restore_policy.h"
 #include "auto_apply_failure_notice_policy.h"
 #include "fan_fault_notice_policy.h"
+#include "live_sensor_strip.h"
 
 #include <stdio.h>
 
@@ -102,6 +103,89 @@ void print_optional_value(FILE* out, bool valid, int value) {
     else fputs("null", out);
 }
 
+// Protocol v40 live sensors plus the ESTIMATED core voltage.  A reading the
+// daemon could not take prints as unavailable/null, never as 0.
+void print_live_sensors_text(FILE* out, const ServiceSnapshot& snapshot) {
+    const LiveSensorReadout r = live_sensor_readout(&snapshot);
+    const ServiceLiveSensors& s = snapshot.liveSensors;
+    char gfx[24] = "unavailable", mem[24] = "unavailable", power[64] = "unavailable",
+         load[48] = "unavailable";
+    if (r.gfxValid) snprintf(gfx, sizeof(gfx), "%u MHz", r.gfxMHz);
+    if (r.memValid) snprintf(mem, sizeof(mem), "%u MHz", r.memMHz);
+    if (r.powerValid && r.limitValid)
+        snprintf(power, sizeof(power), "%.1f W of %.1f W limit",
+                 r.powermW / 1000.0, r.limitmW / 1000.0);
+    else if (r.powerValid)
+        snprintf(power, sizeof(power), "%.1f W (no power limit reported)", r.powermW / 1000.0);
+    if (r.utilValid)
+        snprintf(load, sizeof(load), "gpu %u%%%s", r.utilPct,
+                 (s.validMask & SERVICE_SENSOR_MEMORY_UTIL) ? "" : ", memory unavailable");
+    if (r.utilValid && (s.validMask & SERVICE_SENSOR_MEMORY_UTIL))
+        snprintf(load, sizeof(load), "gpu %u%%, memory %u%%", r.utilPct, (unsigned int)s.memoryUtilPct);
+    fprintf(out, "Live sensors: graphics clock %s | memory clock %s | power %s | load %s\n",
+            gfx, mem, power, load);
+    if (r.fan == LIVE_SENSOR_FAN_NONE) {
+        fprintf(out, "Live fans: no fan control\n");
+    } else {
+        fprintf(out, "Live fans:");
+        for (unsigned int f = 0; f < snapshot.fanCount && f < MAX_GPU_FANS; ++f) {
+            fprintf(out, " fan%u=", f);
+            if (s.fanPercentValidMask & (1u << f)) fprintf(out, "%u%%", snapshot.fanPercent[f]);
+            else fputs("unavailable", out);
+            if (s.fanRpmValidMask & (1u << f)) fprintf(out, "/%u rpm", snapshot.fanRpm[f]);
+        }
+        fputs(snapshot.fanCount ? "\n" : " none reported\n", out);
+    }
+    if (r.volt.result == VF_VOLTAGE_ESTIMATE_OK)
+        fprintf(out, "Estimated core voltage: ~%u mV at VF point %d (%u MHz); estimated from the "
+                     "live VF curve and graphics clock, not measured\n",
+                r.volt.voltageMv, r.volt.pointIndex, r.volt.pointMHz);
+    else
+        fprintf(out, "Estimated core voltage: unavailable (%s)\n",
+                vf_voltage_estimate_result_name(r.volt.result));
+}
+
+void print_optional_u32(FILE* out, bool valid, unsigned int value) {
+    if (valid) fprintf(out, "%u", value);
+    else fputs("null", out);
+}
+
+void print_live_sensors_json(FILE* out, const ServiceSnapshot& snapshot) {
+    const LiveSensorReadout r = live_sensor_readout(&snapshot);
+    const ServiceLiveSensors& s = snapshot.liveSensors;
+    fputs("  \"live_sensors\": {\n    \"graphics_clock_mhz\": ", out);
+    print_optional_u32(out, r.gfxValid, r.gfxMHz);
+    fputs(",\n    \"memory_clock_mhz\": ", out);
+    print_optional_u32(out, r.memValid, r.memMHz);
+    fputs(",\n    \"power_draw_mw\": ", out);
+    print_optional_u32(out, r.powerValid, r.powermW);
+    fputs(",\n    \"power_limit_mw\": ", out);
+    print_optional_u32(out, r.limitValid, r.limitmW);
+    fputs(",\n    \"gpu_util_pct\": ", out);
+    print_optional_u32(out, r.utilValid, r.utilPct);
+    fputs(",\n    \"memory_util_pct\": ", out);
+    print_optional_u32(out, (s.validMask & SERVICE_SENSOR_MEMORY_UTIL) != 0, s.memoryUtilPct);
+    fprintf(out, ",\n    \"fan_control\": %s,\n    \"fans\": [",
+            r.fan == LIVE_SENSOR_FAN_NONE ? "false" : "true");
+    for (unsigned int f = 0; f < snapshot.fanCount && f < MAX_GPU_FANS; ++f) {
+        fprintf(out, "%s{\"percent\": ", f ? ", " : "");
+        print_optional_u32(out, (s.fanPercentValidMask & (1u << f)) != 0, snapshot.fanPercent[f]);
+        fputs(", \"rpm\": ", out);
+        print_optional_u32(out, (s.fanRpmValidMask & (1u << f)) != 0, snapshot.fanRpm[f]);
+        fputc('}', out);
+    }
+    fputs("],\n    \"estimated_voltage\": {\n      \"status\": ", out);
+    json_string(out, vf_voltage_estimate_result_name(r.volt.result));
+    const bool ok = r.volt.result == VF_VOLTAGE_ESTIMATE_OK;
+    fputs(",\n      \"mv\": ", out);
+    print_optional_u32(out, ok, r.volt.voltageMv);
+    fputs(",\n      \"vf_point\": ", out);
+    print_optional_value(out, ok, r.volt.pointIndex);
+    fputs(",\n      \"point_mhz\": ", out);
+    print_optional_u32(out, ok, r.volt.pointMHz);
+    fputs(",\n      \"measured\": false\n    }\n  },\n", out);
+}
+
 }  // namespace
 
 void print_linux_live_state_text(FILE* out, const ServiceResponse* response) {
@@ -160,6 +244,7 @@ void print_linux_live_state_text(FILE* out, const ServiceResponse* response) {
                 title, sizeof(title), body, sizeof(body)))
             fprintf(out, "Fan fault: %s\n", notice);
     }
+    print_live_sensors_text(out, snapshot);  // protocol v40
     fputc('\n', out);
     IntentReadbackStatus readback = compare_intent_to_readback(response);
     fprintf(out,
@@ -304,8 +389,10 @@ void print_linux_live_state_json(FILE* out, const ServiceResponse* response) {
     json_string(out, gc_fan_fault_handback_name(snapshot.fanFault.handback));
     fputs(",\n    \"detail\": ", out);
     json_string(out, snapshot.fanFault.detail);
+    fputs("\n  },\n", out);
+    print_live_sensors_json(out, snapshot);  // protocol v40
     fprintf(out,
-            "\n  },\n  \"active_intent\": %s,\n"
+            "  \"active_intent\": %s,\n"
             "  \"intent_readback\": {\n    \"state\": ",
             response->state.activeDesiredValid ? "true" : "false");
     json_string(out, intent_readback_state(*response, readback));

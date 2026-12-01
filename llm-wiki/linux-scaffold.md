@@ -2069,6 +2069,27 @@ invariant now lives in the full `linux_tui_layout*` family:
   such a terminal it may select a point slightly left of the drawn trace; that
   is cosmetic and limited to the graph. The renderer logs one
   `tui: layout WxH breakpoint=old->new actions=N` line per breakpoint change.
+- **Live sensor strip** (2026-12-01): header row 2, right of the GPU
+  selector, shows what the driver is doing now (`draw_sensor_strip()`,
+  formatter `live_sensor_strip.h`, readings from protocol v40, see
+  gpu-backend.md "Live sensors and the estimated core voltage"): graphics
+  clock, the ESTIMATED core voltage with its VF point (cyan, always "est"),
+  temperature, power draw (`/limit` only when the board has one), fan %/rpm or
+  `no fan control`, memory clock, load. Why there: it is visible on every tab
+  and costs no row (the 72x24 minimum has none to spare), and it holds plain
+  ASCII plus the degree sign only, so no new fallback-font glyph and no graph
+  on that row. With the strip on, the selector shrinks to 28/36/48 columns
+  (compact/medium/wide), leaving 35/55/83+ columns; segments are dropped whole
+  (load, memory, fan, power, temperature, voltage; the clock last), and at
+  72x24 clock, estimate, temperature and power remain. `i` or a click on the
+  row switches between the strip and the old `N VF pts | phase | generation`
+  line (`ACTION_SENSOR_TOGGLE`, remembered as `[ui] live_sensors` in
+  config.ini through `save_linux_ui_int()`); offline it falls back to that
+  line instead of stale numbers. Unread values show as `--`. One
+  `tui: live sensors available=...` debug line per change of which readings
+  work or of the estimate's state. Tests 14600-14624
+  (`tests/tui_sensor_strip_tests.cpp`); the graph-row matrix
+  (`tests/tui_graph_row_hit_tests.cpp`) now runs with the strip on.
 - **Responsive sizing:** 72x24 is the fail-closed minimum. Compact (<100), medium
   (100..139, or wider but under 36 rows), and wide (>=140x36, typically a
   maximized window) layouts reflow controls, graph/table
@@ -2145,7 +2166,10 @@ invariant now lives in the full `linux_tui_layout*` family:
   explicit `HARD` remains hard-pin intent. Clearing a slot also removes
   selected/applied/app-launch/logon references to it and updates the legacy
   startup mirror.
-- **Live curve dump:** `--dump-live` and `--json-live` report configured intent,
+- **Live curve dump:** `--dump-live` and `--json-live` also report the live
+  sensors (`Live sensors:` / `Live fans:` / `Estimated core voltage:` lines;
+  JSON `live_sensors` with `null` for unread values and
+  `estimated_voltage.measured: false`). They report configured intent,
   actual GPU/memory/power/fan readback, checked/overridden/unavailable/inert
   domain masks (text adds a `Readback domains:` line with the names whenever
   one is non-zero; JSON adds `inert_domains`), maximum owned-VF delta, and
