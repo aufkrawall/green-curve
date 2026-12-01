@@ -140,8 +140,11 @@ void draw_header(TuiCanvas* c) {
     if (info.width >= 4) {
         if (!sensors || !draw_sensor_strip(c, info))
             c->text(liveX, 2, info.width, live, TUI_STYLE_MUTED, true);
-        // Clicking either line switches to the other (key i).
-        c->register_action(info, ACTION_SENSOR_TOGGLE);
+        // Clicking either line switches to the other (key i), but only while a
+        // daemon is connected: offline the click would silently flip and save
+        // a preference with nothing on screen changing.
+        if (vm.serviceOnline && vm.service)
+            c->register_action(info, ACTION_SENSOR_TOGGLE);
     }
 
     c->fill(1, 3, out->width, 1, TUI_STYLE_DEFAULT);

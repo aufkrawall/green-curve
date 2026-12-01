@@ -232,6 +232,10 @@ int tui_header(const StripFixture& f) {
     build_tui_layout(vm, 100, 30, &layout);
     if (row_text(layout, 2).find("GPU(s) known") == std::string::npos ||
         row_text(layout, 2).find("est") != std::string::npos) return 14623;
+    // Offline, clicking the row would flip and save the preference with
+    // nothing on screen changing, so no toggle target is registered.
+    for (const ClickAction& a : layout.actions)
+        if (a.type == ACTION_SENSOR_TOGGLE) return 14625;
     return 0;
 }
 

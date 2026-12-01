@@ -444,7 +444,13 @@ void request_profile_slot_load(TuiState* state, int slot) {
 void quick_switch_profile_slot(TuiState* state, int direction) {
     bool saved[CONFIG_NUM_SLOTS + 1] = {};
     LinuxProfileSlotIO io;
-    tui_profile_slots_saved(io, state->configPath, saved);
+    ProfileCodecError error;
+    if (!tui_profile_slots_read(io, state->configPath, saved, error)) {
+        linux_debug_logf("profile-draft: quick switch slot read failed: %.160s", error.message);
+        snprintf(state->status, sizeof(state->status),
+                 "Profile slots could not be read: %.200s", error.message);
+        return;
+    }
     const int target = profile_slot_cycle_saved(state->currentSlot, direction,
                                                 CONFIG_NUM_SLOTS, saved);
     linux_debug_logf("profile-draft: quick switch from=%d direction=%d target=%d",

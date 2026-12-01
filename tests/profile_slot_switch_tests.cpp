@@ -10,6 +10,7 @@
 #include "linux_debug_log.h"
 #include "desired_settings_ui_policy.h"
 #include "profile_slot_cycle_policy.h"
+#include "linux_tui_slot_state.h"
 
 #include <cstdio>
 #include <cstring>
@@ -76,6 +77,47 @@ static int explicit_slot_load() {
     tui_request_profile_load_slot(s, 5, read, bind);
     if (s.currentSlot != 4 || s.profileLoadPending || binds != 1 ||
         !std::strstr(s.status, "slot five unreadable")) return 14558;
+    return 0;
+}
+
+// The quick switch SKIPS empty slots, so it must not inherit the capture
+// labels' "unreadable bank = every slot saved" default.
+struct SlotBankIO {
+    bool present = true;
+    std::string bytes;
+    bool read(const std::string&, std::string& out, size_t maximum, bool missing, ProfileCodecError& error) {
+        if (!present) { out.clear(); return missing || profile_codec::fail(&error, 0, "missing fixture file"); }
+        out = bytes;
+        return out.size() <= maximum || profile_codec::fail(&error, 0, "fixture too large");
+    }
+};
+
+static int strict_slot_read() {
+    SlotBankIO io;
+    ProfileCodecError error;
+    bool saved[6];
+    // Slots 2 and 4 hold a profile; slot 3's section is empty.
+    io.bytes = "[profiles]\nselected_slot=2\n[profile2]\ngpu_offset_mhz=90\n"
+               "[profile3]\n[profile4]\nmem_offset_mhz=500\n";
+    if (!tui_profile_slots_read(io, "config.ini", saved, error) ||
+        saved[1] || !saved[2] || saved[3] || !saved[4] || saved[5]) return 14563;
+    if (profile_slot_cycle_saved(2, 1, 5, saved) != 4 ||
+        profile_slot_cycle_saved(4, 1, 5, saved) != 2) return 14564;
+    // No config yet: nothing saved, so the switch reports "save one first".
+    io.present = false;
+    if (!tui_profile_slots_read(io, "config.ini", saved, error) ||
+        profile_slot_cycle_saved(1, 1, 5, saved) != 0) return 14565;
+    // An undecodable bank (NUL in the text) is an error with every slot
+    // unsaved, never the all-saved guess that sent the switch into empty slots.
+    io.present = true;
+    io.bytes = std::string("[profile1]\ngpu_offset_mhz=1\n", 28) + std::string(1, '\0');
+    error = {};
+    if (tui_profile_slots_read(io, "config.ini", saved, error) || !error.message[0]) return 14566;
+    for (int slot = 1; slot <= 5; ++slot) if (saved[slot]) return 14567;
+    // The capture/import labels keep their conservative default.
+    bool labels[6];
+    tui_profile_slots_saved(io, "config.ini", labels);
+    for (int slot = 1; slot <= 5; ++slot) if (!labels[slot]) return 14568;
     return 0;
 }
 }  // namespace profile_slot_switch_fixture
@@ -164,5 +206,6 @@ int footer_controls() {
 int run_profile_slot_switch_tests() {
     if (int failure = profile_slot_switch_fixture::cycle_policy()) return failure;
     if (int failure = profile_slot_switch_fixture::explicit_slot_load()) return failure;
+    if (int failure = profile_slot_switch_fixture::strict_slot_read()) return failure;
     return footer_controls();
 }
