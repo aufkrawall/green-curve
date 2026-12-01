@@ -552,6 +552,24 @@ under the cursor; later launches restore the last validated normal placement.
   estimate never counts as an edit; a typed point compares by MHz. Log:
   `capture_applied_curve_baseline: owned=... explicit=... lock=...
   projection=... unresolved=...` (change-gated). Tests 14700-14706.
+- **A no-change Apply with a loaded personal slot follows the slot verdict**
+  (`gui_apply_no_change_outcome()` in `gui_apply_shape_policy.h`,
+  `gui_apply_no_change_from_loaded_slot()` in `main_runtime_capture.cpp`).
+  The field diff compares the lock within one VF grid step, the tray tick and
+  the service's ownership record compare exactly
+  (`desired_settings_match_active_service_intent()`, drift-free
+  `PROFILE_READ_FOR_OWNERSHIP` read). When the slot is not exactly the active
+  intent the Apply is sent FULL as the loaded slot; when it is, nothing is
+  sent and the status line says "Slot N is already active". Shared slots and
+  unreadable slots keep the plain no-change. Nothing to send is reported on
+  the status line (`capture_gui_apply_settings(..., &noChange)`), never as an
+  error dialog, and the tick is re-evaluated. The service matcher was
+  deliberately NOT given a tolerance: its verdict is intent identity, and a
+  tolerance derived from the live curve would let the tick flip with boost.
+  Log: `capture_gui_apply_settings: no field change; loaded slot=... ->
+  <outcome> (<mismatch detail>)`. Tests 14707-14709. Open: the Apply enable
+  (F-PENDING) does not consult this verdict for a legacy-loaded slot, so a
+  slot that differs only outside the editor fields would leave Apply greyed.
 - The pending refresh is change-gated: an identical summary returns before any
   `InvalidateRect`, and a real change invalidates only the controls whose bit
   flipped plus, for a curve or lock change, the graph band. Every genuine edit

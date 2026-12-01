@@ -72,6 +72,51 @@ static inline bool gui_full_apply_carries_fan(bool fanChanged,
     return fanChanged || editorSelectsManualFan;
 }
 
+// What an Apply whose field diff found nothing does when a personal slot was
+// loaded into the editor.
+//
+// The field diff compares a lock target with one VF grid step of tolerance
+// (a re-applied target can settle one step away), while the slot tick asks
+// whether the service's active intent IS the slot, exactly
+// (desired_settings_match_active_service_intent(), the predicate the service
+// records ownership with). Answering "No changes to apply" while the two
+// disagreed left the user with a loaded slot that Apply refused to apply and
+// a tray menu that would not tick it. The slot verdict decides instead:
+//   - the service runs exactly this slot: nothing to send, say so;
+//   - it runs something else (or nothing): apply the loaded slot in full;
+//   - no slot is loaded, or it cannot be read: nothing to send.
+enum GuiApplyNoChangeOutcome {
+    GUI_APPLY_NO_CHANGE_NOTHING_PENDING = 0,
+    GUI_APPLY_NO_CHANGE_SLOT_ACTIVE,
+    GUI_APPLY_NO_CHANGE_APPLY_LOADED_SLOT,
+};
+
+struct GuiApplyNoChangeInputs {
+    int loadedSlot;          // personal slot loaded into the editor, 0 = none
+    int maxSlots;
+    bool activeIntentKnown;  // the service reports an active intent
+    bool slotReadable;
+    bool slotMatchesActive;  // exact ownership match against the active intent
+};
+
+static inline GuiApplyNoChangeOutcome gui_apply_no_change_outcome(
+    const GuiApplyNoChangeInputs& in) {
+    if (in.loadedSlot < 1 || in.loadedSlot > in.maxSlots || !in.slotReadable)
+        return GUI_APPLY_NO_CHANGE_NOTHING_PENDING;
+    if (in.activeIntentKnown && in.slotMatchesActive)
+        return GUI_APPLY_NO_CHANGE_SLOT_ACTIVE;
+    return GUI_APPLY_NO_CHANGE_APPLY_LOADED_SLOT;
+}
+
+static inline const char* gui_apply_no_change_outcome_name(GuiApplyNoChangeOutcome o) {
+    switch (o) {
+        case GUI_APPLY_NO_CHANGE_NOTHING_PENDING: return "nothing-pending";
+        case GUI_APPLY_NO_CHANGE_SLOT_ACTIVE: return "slot-active";
+        case GUI_APPLY_NO_CHANGE_APPLY_LOADED_SLOT: return "apply-loaded-slot";
+    }
+    return "unknown";
+}
+
 static inline const char* gui_apply_shape_name(GuiApplyShape shape) {
     switch (shape) {
         case GUI_APPLY_SHAPE_NO_CHANGE: return "no-change";

@@ -17,6 +17,12 @@ rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
   points. Fixed in `gui_applied_curve_baseline_policy.h`; details in
   windows-ui-layout.md ("The applied baseline resolves zero-MHz intent
   points").
+- Follow-up: a no-change Apply with a loaded slot now applies the slot unless
+  the service runs it exactly, and reports a true no-change on the status
+  line instead of an error dialog. The service ownership matcher stays exact
+  (a live-curve tolerance there would let the tick flip with boost); the GUI
+  defers to it instead.
+- GUI paths compiled and gated only; not verified on screen.
 
 ## 2026-12-01: Review fixes for the day's sensor, quick-switch and readback work
 

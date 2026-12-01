@@ -8,10 +8,15 @@
 // projections and its lock tail as zero-MHz points. The baseline recorded none
 // of them, so a power-limit-only Apply became a full reapply and sent the live
 // plateau (2962 MHz) as the new lock target.
+//
+// 14707-14709: an Apply with no field change and slot 3 loaded asks the slot
+// verdict (gui_apply_shape_policy.h) instead of answering "No changes to
+// apply" while the active intent was not slot 3.
 
 #include <memory>
 
 #include "gui_applied_curve_baseline_policy.h"
+#include "gui_apply_shape_policy.h"
 
 namespace {
 
@@ -106,5 +111,37 @@ int run_gui_applied_curve_baseline_tests() {
         !gui_apply_curve_point_changed(2797, false, 0, false) ||
         !gui_apply_curve_point_changed(2797, true, 2790, false))
         return 14706;
+
+    // The reported case: slot 3 loaded, the active intent differs from it
+    // (2962 vs 2957 lock) -> apply the loaded slot, not "No changes".
+    GuiApplyNoChangeInputs in = {};
+    in.loadedSlot = 3;
+    in.maxSlots = 5;
+    in.activeIntentKnown = true;
+    in.slotReadable = true;
+    in.slotMatchesActive = false;
+    if (gui_apply_no_change_outcome(in) != GUI_APPLY_NO_CHANGE_APPLY_LOADED_SLOT) return 14707;
+    // No active profile at all: the loaded slot is still real work.
+    in.activeIntentKnown = false;
+    if (gui_apply_no_change_outcome(in) != GUI_APPLY_NO_CHANGE_APPLY_LOADED_SLOT) return 14707;
+
+    // The service runs exactly this slot: nothing to send, say which slot.
+    in.activeIntentKnown = true;
+    in.slotMatchesActive = true;
+    if (gui_apply_no_change_outcome(in) != GUI_APPLY_NO_CHANGE_SLOT_ACTIVE) return 14708;
+    // A stale match bit without an active intent never claims "active".
+    in.activeIntentKnown = false;
+    if (gui_apply_no_change_outcome(in) != GUI_APPLY_NO_CHANGE_APPLY_LOADED_SLOT) return 14708;
+
+    // No slot loaded, out of range, or unreadable: nothing to send.
+    in.activeIntentKnown = true;
+    in.slotMatchesActive = false;
+    in.loadedSlot = 0;
+    if (gui_apply_no_change_outcome(in) != GUI_APPLY_NO_CHANGE_NOTHING_PENDING) return 14709;
+    in.loadedSlot = 6;
+    if (gui_apply_no_change_outcome(in) != GUI_APPLY_NO_CHANGE_NOTHING_PENDING) return 14709;
+    in.loadedSlot = 3;
+    in.slotReadable = false;
+    if (gui_apply_no_change_outcome(in) != GUI_APPLY_NO_CHANGE_NOTHING_PENDING) return 14709;
     return 0;
 }

@@ -1089,7 +1089,8 @@ int run_gui_observed_lock_tests();
 int run_gui_draft_desired_tests();
 // The drift-free applied VF baseline resolves zero-MHz projections and the
 // lock tail, and the Apply point diff compares projections by intent
-// (tests/gui_applied_curve_baseline_tests.cpp, 14700-14706).
+// (tests/gui_applied_curve_baseline_tests.cpp, 14700-14706), and a no-change
+// Apply with a loaded slot follows the slot verdict (14707-14709).
 int run_gui_applied_curve_baseline_tests();
 // Memory offset read from the running memory clock in passive capture
 // (tests/capture_memory_clock_tests.cpp, 12306-12319).

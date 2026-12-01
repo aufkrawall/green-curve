@@ -1117,7 +1117,7 @@ def check_all(ctx, require_text, forbid_text, require_order_in_operation):
 
     # A power-only GUI Apply is sparse; the shape is one tested decision.
     require_text(_p(ctx, "main_runtime_capture.cpp"),
-                 "const GuiApplyShape shape = gui_apply_shape(changed);",
+                 "GuiApplyShape shape = gui_apply_shape(changed);",
                  "the GUI apply shape comes from gui_apply_shape_policy.h")
 
     # --- Once-per-crash ownership handback (ownership_handback_policy.h) -----

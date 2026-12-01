@@ -216,7 +216,40 @@ static GuiEditorCurrentScalars gui_editor_current_scalars(const DesiredSettings&
     return c;
 }
 
-static bool capture_gui_apply_settings(DesiredSettings* desired, OcApplyBaseline* baselineOut, char* err, size_t errSize) {
+// An Apply whose field diff found nothing, with a personal slot loaded: is the
+// slot exactly what the service runs (gui_apply_shape_policy.h)? The same
+// drift-free read and predicate as the tray tick, so the two cannot disagree.
+static GuiApplyNoChangeOutcome gui_apply_no_change_from_loaded_slot() {
+    GuiApplyNoChangeInputs in = {};
+    const bool sharedLoaded = g_app.loadedSharedSlot >= 1 &&
+        g_app.loadedSharedSlot <= CONFIG_NUM_SLOTS;
+    in.loadedSlot = sharedLoaded ? 0 : g_app.guiEditorBaseSlot;
+    in.maxSlots = CONFIG_NUM_SLOTS;
+    in.activeIntentKnown = g_app.serviceActiveDesiredValid;
+    char detail[192] = {};
+    if (in.loadedSlot >= 1 && in.loadedSlot <= CONFIG_NUM_SLOTS) {
+        auto saved = std::make_unique<DesiredSettings>();
+        in.slotReadable = load_profile_from_config(g_app.configPath, in.loadedSlot,
+            saved.get(), detail, sizeof(detail), PROFILE_READ_FOR_OWNERSHIP);
+        if (in.slotReadable && in.activeIntentKnown) {
+            detail[0] = 0;
+            in.slotMatchesActive = desired_settings_match_active_service_intent(
+                saved.get(), &g_app.serviceActiveDesired, detail, sizeof(detail), true);
+        }
+    }
+    const GuiApplyNoChangeOutcome outcome = gui_apply_no_change_outcome(in);
+    debug_log("capture_gui_apply_settings: no field change; loaded slot=%d shared=%d"
+              " activeIntent=%d readable=%d matches=%d -> %s (%s)\n",
+        g_app.guiEditorBaseSlot, sharedLoaded ? 1 : 0, in.activeIntentKnown ? 1 : 0,
+        in.slotReadable ? 1 : 0, in.slotMatchesActive ? 1 : 0,
+        gui_apply_no_change_outcome_name(outcome), detail[0] ? detail : "-");
+    return outcome;
+}
+
+// Returns false with *noChangeOut = true (when given) when there is nothing to
+// send; `err` then holds an informational status, not an error.
+static bool capture_gui_apply_settings(DesiredSettings* desired, OcApplyBaseline* baselineOut, char* err, size_t errSize, bool* noChangeOut) {
+    if (noChangeOut) *noChangeOut = false;
     if (!desired) return false;
     if (baselineOut) {
         OcApplyBaseline empty = {};
@@ -347,7 +380,21 @@ static bool capture_gui_apply_settings(DesiredSettings* desired, OcApplyBaseline
     // (gui_apply_shape_policy.h): the field diff above cannot see its captured
     // points, exact values or scope.
     changed.loadedProfile = gui_editor_loaded_record_pending();
-    const GuiApplyShape shape = gui_apply_shape(changed);
+    GuiApplyShape shape = gui_apply_shape(changed);
+    if (shape == GUI_APPLY_SHAPE_NO_CHANGE) {
+        const GuiApplyNoChangeOutcome outcome = gui_apply_no_change_from_loaded_slot();
+        if (outcome == GUI_APPLY_NO_CHANGE_APPLY_LOADED_SLOT) {
+            changed.loadedProfile = true;
+            shape = gui_apply_shape(changed);
+        } else {
+            if (noChangeOut) *noChangeOut = true;
+            if (outcome == GUI_APPLY_NO_CHANGE_SLOT_ACTIVE)
+                set_message(err, errSize, "Slot %d is already active; nothing to apply.",
+                    g_app.guiEditorBaseSlot);
+            else
+                set_message(err, errSize, "No changes to apply.");
+        }
+    }
     debug_log("capture_gui_apply_settings: shape=%s changed gpu=%d mem=%d power=%d advanced=%d curve=%d lock=%d fan=%d loadedProfile=%d slot=%d\n",
         gui_apply_shape_name(shape), changed.gpuOffset ? 1 : 0,
         changed.memOffset ? 1 : 0, changed.powerLimit ? 1 : 0,
@@ -355,10 +402,7 @@ static bool capture_gui_apply_settings(DesiredSettings* desired, OcApplyBaseline
         changed.lock ? 1 : 0, changed.fan ? 1 : 0,
         changed.loadedProfile ? 1 : 0, g_app.guiEditorBaseSlot);
 
-    if (shape == GUI_APPLY_SHAPE_NO_CHANGE) {
-        set_message(err, errSize, "No changes to apply");
-        return false;
-    }
+    if (shape == GUI_APPLY_SHAPE_NO_CHANGE) return false;
     if (shape == GUI_APPLY_SHAPE_FAN_ONLY || shape == GUI_APPLY_SHAPE_POWER_SPARSE) {
         // Sparse: no reset-before-apply, no curve, no lock.  The service merges
         // it into the intent it already owns (gui_apply_shape_policy.h).

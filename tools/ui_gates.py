@@ -218,7 +218,8 @@ def check_pending_changes(ctx, require_text, forbid_text):
     half-typed value ever resolved to "unchanged", Apply would grey out mid-edit
     and the user could never reach the real validation error that
     capture_gui_apply_settings() produces -- which remains the authoritative
-    backstop, so its "No changes to apply" path stays in place.
+    backstop, so its no-change path stays in place (reported as status, and
+    deferring to the exact slot verdict when a slot is loaded).
 
     Second, the diff compares against drift-free applied INTENT.  The NVIDIA VF
     curve legitimately shifts under boost and temperature; comparing the editor
@@ -244,6 +245,15 @@ def check_pending_changes(ctx, require_text, forbid_text):
     require_text(policy_h, "return mutationReady && gui_pending_any(summary);",
                  "pending changes only remove Apply; they never override the "
                  "service/draft readiness gate")
+
+    # Nothing to send is not a failure: Apply reports it on the status line,
+    # and a loaded slot the service does not run exactly is applied instead.
+    dispatch_h = _p(ctx, "ui_main_apply_dispatch.h")
+    require_text(dispatch_h, "if (noChange) {",
+                 "a no-change Apply is reported as status, not an error dialog")
+    require_text(capture_cpp,
+                 "const GuiApplyNoChangeOutcome outcome = gui_apply_no_change_from_loaded_slot();",
+                 "a no-change Apply with a loaded slot asks the exact slot verdict")
 
     require_text(pending_cpp, "g_app.appliedCurveMHz[ci]",
                  "curve points are diffed against drift-free applied intent")

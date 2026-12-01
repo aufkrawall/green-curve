@@ -23,7 +23,16 @@ GC_NOINLINE static void apply_changes() {
     OcApplyBaseline& baseline = *baselinePtr;
     gc_u64 controlRevision = 0;
     char err[256] = {};
-    if (!capture_gui_apply_settings(&desired, &baseline, err, sizeof(err))) {
+    bool noChange = false;
+    if (!capture_gui_apply_settings(&desired, &baseline, err, sizeof(err), &noChange)) {
+        if (noChange) {
+            // Nothing failed: report it on the status line, not as an error
+            // dialog, and re-evaluate the slot tick from the active intent.
+            debug_log("GUI apply: nothing sent (%s)\n", err);
+            set_profile_status_text("%s", err);
+            sync_applied_profile_from_service_metadata();
+            return;
+        }
         write_error_report_log_for_user_failure("GUI apply validation failed", err);
         gc_message_box(g_app.hMainWnd, err, "Green Curve", MB_OK | MB_ICONERROR);
         return;
