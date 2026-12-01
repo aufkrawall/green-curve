@@ -29,7 +29,7 @@
 
 ## Unreleased
 
-Quick profile switching while tuning, Linux readback warnings that are accurate on hard pins and on notebooks without power or fan control, and a maximized TUI that is clickable everywhere.
+Live sensors and quick profile switching while tuning, Linux readback warnings that are accurate on hard pins and on notebooks without power or fan control, and a maximized TUI that is clickable everywhere.
 
 ### New
 
