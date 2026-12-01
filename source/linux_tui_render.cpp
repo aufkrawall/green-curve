@@ -5,6 +5,7 @@
 #include "linux_tui_capture_input.h"
 #include "linux_tui_transfer.h"
 #include "linux_tui_profile_load.h"
+#include "linux_debug_log.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -340,7 +341,19 @@ void tui_render(TuiState* state) {
     char selectedGpu[192] = {};
     TuiViewModel vm = {};
     populate_view_model(*state, &vm, selectedGpu);
+    const bool firstFrame = state->renderedWidth == 0;
+    const TuiBreakpoint previousBreakpoint = state->layout.breakpoint;
     build_tui_layout(vm, width, height, &state->layout);
+    // Once per breakpoint change, not per resize event: dragging a window edge
+    // delivers a stream of SIGWINCHs, but a layout-specific report ("buttons
+    // misbehave when maximized") only needs to know which layout was live.
+    if (firstFrame || previousBreakpoint != state->layout.breakpoint) {
+        linux_debug_logf("tui: layout %dx%d breakpoint=%s->%s actions=%zu",
+            width, height,
+            firstFrame ? "none" : tui_breakpoint_name(previousBreakpoint),
+            tui_breakpoint_name(state->layout.breakpoint),
+            state->layout.actions.size());
+    }
     // Only when the selection actually moved.  Unconditionally revealing on
     // every frame silently undid every scroll that pushed the selected point
     // off screen, so the wheel walked a few rows down and snapped back.

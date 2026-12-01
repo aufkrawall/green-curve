@@ -551,10 +551,18 @@ void tui_draw_vf_tab(TuiCanvas* canvas, const TuiRect& content) {
         if (topHeight < 14) topHeight = 14;
         if (topHeight > 19) topHeight = 19;
         int graphWidth = (content.width * 60) / 100;
-        draw_vf_graph(canvas, TuiRect{2, content.y, graphWidth - 2, topHeight});
+        int controlsWidth = content.width - graphWidth;
+        // The graph is the RIGHTMOST panel on its rows.  Its Braille cells are
+        // missing from many terminal fonts, and a terminal that draws the
+        // fallback glyph at its own advance instead of the cell width shifts
+        // everything after it on the row, while mouse reports keep naming grid
+        // columns.  With the controls to the right of the graph that left the
+        // steppers and tail-mode buttons drawn well away from where clicks
+        // landed (tests/tui_graph_row_hit_tests.cpp).
         draw_vf_controls(canvas,
-            TuiRect{graphWidth + 1, content.y,
-                    content.width - graphWidth, topHeight}, false);
+            TuiRect{2, content.y, controlsWidth, topHeight}, false);
+        draw_vf_graph(canvas,
+            TuiRect{controlsWidth + 3, content.y, graphWidth - 2, topHeight});
         draw_vf_table(canvas,
             TuiRect{2, content.y + topHeight,
                     content.width - 2, content.height - topHeight});

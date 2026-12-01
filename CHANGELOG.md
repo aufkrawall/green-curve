@@ -29,7 +29,7 @@
 
 ## Unreleased
 
-Linux readback warnings are now accurate on hard pins and on notebooks without power or fan control.
+Linux readback warnings are now accurate on hard pins and on notebooks without power or fan control, and the maximized TUI is clickable everywhere.
 
 ### Improved
 
@@ -39,6 +39,7 @@ Linux readback warnings are now accurate on hard pins and on notebooks without p
 
 - **Linux hard pin status:** the TUI and live dump no longer report "HW OVERRIDDEN" when the GPU's temperature changes after a hard-pinned profile is applied.
 - **Linux notebooks without power or fan control:** applying a saved profile no longer leaves the TUI showing "READBACK PARTIAL".
+- **Linux TUI in a maximized window:** buttons next to the VF and fan graphs click where they are drawn again, also in terminals that render graph characters with a fallback font.
 
 ### Compatibility notes
 

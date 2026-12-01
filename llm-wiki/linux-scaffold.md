@@ -2050,8 +2050,28 @@ invariant now lives in the full `linux_tui_layout*` family:
   `tui_layout_actions_valid()` rejects any out-of-bounds or overlapping hitbox.
   UTF-8 display-column helpers keep degree/check/dot glyphs one terminal cell.
   There is no independent printed-line or mouse-row counter to drift.
+- **A graph is the rightmost panel on its rows** (2026-12-01). The grid is
+  exact, but the terminal's DRAWING is not: the VF graph's Braille cells
+  (U+2800..U+28FF) and the fan graph's diagonals (U+2571/U+2572) are missing
+  from many monospace fonts, and a terminal that draws the fallback glyph at
+  its own advance instead of snapping it to the cell shifts the rest of that
+  row on screen, while SGR mouse reports keep naming grid columns. Observed on
+  a Pop!_OS notebook with the window maximized (wide breakpoint): the row
+  holding a flattened VF trace drew the controls panel about 20 columns right
+  of its hitboxes, about a quarter cell per Braille glyph, so steppers and
+  tail-mode buttons "could not be clicked". The wide VF and fan tabs therefore
+  place controls left and the graph right (`tui_draw_vf_tab()`,
+  `tui_draw_fan_tab()`); compact/medium already stack the graph above the
+  controls. Invariant, checked over a 72x24..320x90 matrix on every tab: no
+  action rectangle has a graph glyph to its left on any of its rows
+  (`tests/tui_graph_row_hit_tests.cpp`, 14530-14538; 14531 fails on the old
+  wide layout). The graph's own click-to-select still maps grid columns, so in
+  such a terminal it may select a point slightly left of the drawn trace; that
+  is cosmetic and limited to the graph. The renderer logs one
+  `tui: layout WxH breakpoint=old->new actions=N` line per breakpoint change.
 - **Responsive sizing:** 72x24 is the fail-closed minimum. Compact (<100), medium
-  (100..139), and wide (>=140 columns) layouts reflow controls, graph/table
+  (100..139, or wider but under 36 rows), and wide (>=140x36, typically a
+  maximized window) layouts reflow controls, graph/table
   widths, and virtualization while preserving a fixed header, tabs, action bar,
   and status row. The compiled layout matrix covers 72x24 through 220x70 on all
   tabs and checks exact cell count plus disjoint in-bounds controls.

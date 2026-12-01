@@ -32,6 +32,16 @@ enum TuiBreakpoint {
     TUI_BREAKPOINT_WIDE = 3,
 };
 
+static inline const char* tui_breakpoint_name(TuiBreakpoint breakpoint) {
+    switch (breakpoint) {
+        case TUI_BREAKPOINT_TOO_SMALL: return "too-small";
+        case TUI_BREAKPOINT_COMPACT: return "compact";
+        case TUI_BREAKPOINT_MEDIUM: return "medium";
+        case TUI_BREAKPOINT_WIDE: return "wide";
+        default: return "unknown";
+    }
+}
+
 enum TuiStyle : uint8_t {
     TUI_STYLE_DEFAULT = 0,
     TUI_STYLE_PANEL,

@@ -5,6 +5,25 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2026-12-01: Wide TUI layout keeps click targets off graph rows
+
+- Same notebook report: with the terminal maximized (wide breakpoint) the VF
+  tab's buttons "could not be clicked properly". The user's photo shows every
+  row carrying Braille graph cells drawn shifted right by a fraction of a cell
+  per glyph (the flat 975 MHz trace row pushed `Power target` about 20 columns
+  right), i.e. the terminal draws fallback-font Braille without snapping it to
+  the grid while mouse reports stay grid-based. Only the wide layout put the
+  VF controls (and the fan settings) to the right of a graph on the same rows.
+- Wide VF and fan tabs now draw the controls left and the graph right; a new
+  layout-matrix test asserts no action rectangle follows a graph glyph on its
+  row (`tests/tui_graph_row_hit_tests.cpp`, 14530-14538; 14531 fails on the
+  previous layout at 140x36). The renderer logs breakpoint changes.
+- Also fixed: `-Wformat` warnings in the TUI readback-change log line
+  (`gc_u32` is `unsigned long` on LLP64 hosts where the harness compiles it).
+- Open: the Braille fallback rendering itself is a terminal/font property;
+  the graph's own click-to-select may still land slightly off the drawn trace
+  in such terminals.
+
 ## 2026-12-01: Inert power/fan requests no longer read as partial Linux readback
 
 - A Pascal notebook (GTX 1060 Mobile, self-test available domains `0x37`:

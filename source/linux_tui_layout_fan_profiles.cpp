@@ -442,12 +442,15 @@ void tui_draw_fan_tab(TuiCanvas* canvas, const TuiRect& content) {
     TuiLayout* out = canvas->layout();
     if (out->breakpoint == TUI_BREAKPOINT_WIDE) {
         int topHeight = content.height >= 28 ? 13 : 10;
-        int leftWidth = content.width / 2;
-        draw_fan_graph(canvas,
-            TuiRect{2, content.y, leftWidth - 1, topHeight});
+        int graphWidth = content.width / 2;
+        int settingsWidth = content.width - graphWidth;
+        // Graph rightmost, for the same reason as the VF tab: its diagonal
+        // trace glyphs may be drawn off-grid by a fallback font, shifting
+        // anything after them on the row away from its click target.
         draw_fan_settings(canvas,
-            TuiRect{leftWidth + 1, content.y,
-                    content.width - leftWidth, topHeight});
+            TuiRect{2, content.y, settingsWidth, topHeight});
+        draw_fan_graph(canvas,
+            TuiRect{settingsWidth + 2, content.y, graphWidth - 1, topHeight});
         draw_fan_table(canvas,
             TuiRect{2, content.y + topHeight,
                     content.width - 2, content.height - topHeight});

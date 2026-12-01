@@ -326,11 +326,15 @@ static bool tui_refresh_from_daemon(TuiState* state, bool userRequested,
             "unavailable=0x%02x->0x%02x [%s] checked=0x%02x inert=0x%02x [%s] "
             "maxVfDelta=%dMHz vfDivergedPoints=%d firstCi=%d "
             "hardPinTailSkipped=%d temp=%dC",
-            previousReadback.divergedDomains, nextReadback.divergedDomains,
-            divergedNames,
-            previousReadback.unavailableDomains, nextReadback.unavailableDomains,
-            unavailableNames, nextReadback.checkedDomains,
-            nextReadback.inertDomains, inertNames, nextReadback.maxVfDeltaMHz,
+            // gc_u32 is unsigned long on LLP64 hosts, where the harness
+            // compiles this file; %x needs an unsigned int.
+            (unsigned)previousReadback.divergedDomains,
+            (unsigned)nextReadback.divergedDomains, divergedNames,
+            (unsigned)previousReadback.unavailableDomains,
+            (unsigned)nextReadback.unavailableDomains, unavailableNames,
+            (unsigned)nextReadback.checkedDomains,
+            (unsigned)nextReadback.inertDomains, inertNames,
+            nextReadback.maxVfDeltaMHz,
             nextReadback.vfDivergedPoints, nextReadback.firstVfDivergedCi,
             nextReadback.hardPinTailPointsSkipped,
             next.snapshot.gpuTemperatureValid ? next.snapshot.gpuTemperatureC : -1);
