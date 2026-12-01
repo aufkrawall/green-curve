@@ -16,7 +16,10 @@ Source anchors: `source/gui_live_sensors.cpp`, `source/main_layout_policy.h`
   (it flexes 260..520 px), so no feature row moved. The checkbox is a child
   window, so the row is part of `MAIN_LAYOUT_GRAPH_TOP_MARGIN_LOGICAL`
   (selector row + sensor row): the in-flight banner and the plot both start
-  below it, the same reason the selector row was folded in originally.
+  below it, the same reason the selector row was folded in originally. The
+  plot itself starts a further `MAIN_LAYOUT_GRAPH_PLOT_TOP_INSET_LOGICAL`
+  (9 px) lower: y-axis labels are centred on their gridlines, and without the
+  inset the top label's upper half sat under the checkbox (test 14593).
 - **Toggle.** Unchecked hides the readout and the ring; the row and checkbox
   stay. Remembered as `[ui] live_sensors` (default 1), read once per process
   and written only on a click. The read happens when the checkbox is created,

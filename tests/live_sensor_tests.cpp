@@ -131,8 +131,14 @@ int windows_header_rows() {
         MAIN_LAYOUT_GRAPH_SENSOR_ROW_LOGICAL < 20 || MAIN_LAYOUT_GRAPH_SELECTOR_ROW_LOGICAL < 35)
         return 14591;
     // draw_graph()'s bottom margin is 55 logical px.
-    if (MAIN_LAYOUT_GRAPH_MIN_HEIGHT_LOGICAL - MAIN_LAYOUT_GRAPH_TOP_MARGIN_LOGICAL - 55 < 120)
+    if (MAIN_LAYOUT_GRAPH_MIN_HEIGHT_LOGICAL - MAIN_LAYOUT_GRAPH_TOP_MARGIN_LOGICAL -
+            MAIN_LAYOUT_GRAPH_PLOT_TOP_INSET_LOGICAL - 55 < 120)
         return 14592;
+    // The top y-axis label is centred on the top gridline: its upper half
+    // (label font dp(11)) must fit in the inset, below the sensor row, or the
+    // "Live sensors" checkbox paints over it.
+    if (MAIN_LAYOUT_GRAPH_PLOT_TOP_INSET_LOGICAL * 2 < 11 + 4)
+        return 14593;
     return 0;
 }
 

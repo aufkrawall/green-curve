@@ -1003,6 +1003,10 @@ def check_apply_in_flight_presentation(ctx, require_text, forbid_text):
     require_text(_p(ctx, "ui_main_graph.cpp"),
                  "mt = dp(MAIN_LAYOUT_GRAPH_TOP_MARGIN_LOGICAL)",
                  "the graph's top margin is that same shared strip")
+    require_text(_p(ctx, "ui_main_graph.cpp"),
+                 "dp(MAIN_LAYOUT_GRAPH_PLOT_TOP_INSET_LOGICAL)",
+                 "the plot starts an inset below the strip, so the top y-axis "
+                 "label never sits under the live sensor checkbox")
     require_text(banner_cpp, "SetViewportOrgEx(hdc, -main_layout_scroll_x()",
                  "the banner is painted in the graph's scrolled content space")
     ctx.require_text_in_operation(

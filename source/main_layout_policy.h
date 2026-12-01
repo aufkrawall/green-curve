@@ -33,6 +33,11 @@ enum {
     MAIN_LAYOUT_GRAPH_SENSOR_ROW_LOGICAL = 22,
     MAIN_LAYOUT_GRAPH_TOP_MARGIN_LOGICAL =
         MAIN_LAYOUT_GRAPH_SELECTOR_ROW_LOGICAL + MAIN_LAYOUT_GRAPH_SENSOR_ROW_LOGICAL,
+    // Space between that strip and the top gridline.  The y-axis labels are
+    // centred on their gridlines, so without it the top label's upper half sat
+    // inside the sensor row and the "Live sensors" checkbox painted over it.
+    // At least half the label font's height (dp(11)) at every DPI.
+    MAIN_LAYOUT_GRAPH_PLOT_TOP_INSET_LOGICAL = 9,
 };
 
 struct MainLayoutPlan {

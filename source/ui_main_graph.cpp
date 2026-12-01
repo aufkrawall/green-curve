@@ -236,7 +236,9 @@ static void draw_graph(HDC hdc, RECT* rc) {
 
     // DPI-scaled margins
     int ml = dp(70), mr = dp(30),
-        mt = dp(MAIN_LAYOUT_GRAPH_TOP_MARGIN_LOGICAL), mb = dp(55);
+        mt = dp(MAIN_LAYOUT_GRAPH_TOP_MARGIN_LOGICAL) +
+             dp(MAIN_LAYOUT_GRAPH_PLOT_TOP_INSET_LOGICAL),
+        mb = dp(55);
     int pw = w - ml - mr;
     int ph = h - mt - mb;
 
