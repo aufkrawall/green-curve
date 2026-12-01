@@ -12,6 +12,9 @@
 #include "gpu_core.h"
 #include "control_readback_policy.h"
 #include "fan_zero_rpm_policy.h"
+#include "service_inert_request_domains.h"
+
+#include <stdio.h>
 
 #define INTENT_VF_READBACK_TOLERANCE_MHZ 30
 
@@ -20,6 +23,13 @@ struct IntentReadbackStatus {
     gc_u32 checkedDomains;
     gc_u32 divergedDomains;
     gc_u32 unavailableDomains;
+    // Owned by the intent yet satisfied without a control surface, by the same
+    // rule Apply and every mutation gate use (service_inert_request_domains.h):
+    // board-default power on a board with no power target, Auto fan on a GPU
+    // with no controllable fan.  A saved profile always carries both keys, so
+    // reporting them as unavailable left a notebook on "READBACK PARTIAL" after
+    // every clean apply.  Never checked, never unavailable, never diverged.
+    gc_u32 inertDomains;
     int maxVfDeltaMHz;
     // Diagnostics only: how many owned VF points exceeded the tolerance and
     // the first of them (-1 when none), plus the hard-pin anchor/tail points
@@ -143,7 +153,9 @@ static inline IntentReadbackStatus compare_intent_to_readback(
     }
 
     if (status.requestedDomains & SERVICE_MUTATION_DOMAIN_POWER) {
-        if (actual->valid && actual->hasPowerLimit &&
+        if (service_snapshot_power_request_is_inert(desired, snapshot)) {
+            status.inertDomains |= SERVICE_MUTATION_DOMAIN_POWER;
+        } else if (actual->valid && actual->hasPowerLimit &&
             power_limit_surface_available(actual->powerLimitReadbackValid != 0,
                                           snapshot->powerLimitDefaultmW,
                                           snapshot->powerLimitCurrentmW)) {
@@ -193,7 +205,12 @@ static inline IntentReadbackStatus compare_intent_to_readback(
     }
 
     if (status.requestedDomains & SERVICE_MUTATION_DOMAIN_FAN) {
-        if (snapshot->fanSupported && snapshot->fanCount > 0 &&
+        // Only Auto is inert on a fanless GPU; Fixed/Curve there stays
+        // unavailable, because nothing can hold it.
+        if (service_snapshot_fan_request_disposition(desired, snapshot) ==
+                FAN_REQUEST_INERT_NO_FAN) {
+            status.inertDomains |= SERVICE_MUTATION_DOMAIN_FAN;
+        } else if (snapshot->fanSupported && snapshot->fanCount > 0 &&
             actual->fanPolicyReadbackValid) {
             bool diverged = false;
             bool targetUnreadable = false;
@@ -310,6 +327,31 @@ static inline bool intent_readback_matches(
     return status && status->requestedDomains != 0 &&
            status->divergedDomains == 0 &&
            status->unavailableDomains == 0;
+}
+
+// Comma-separated domain names for a mask ("power-limit,fan"), using the
+// self-test's names so a status line, a log line and a probe report agree.
+// Truncates to `size` and returns the number of names written.
+static inline int intent_readback_domain_list(gc_u32 mask, char* out,
+                                              size_t size) {
+    if (!out || size == 0) return 0;
+    out[0] = 0;
+    int written = 0;
+    size_t used = 0;
+    for (int bit = 0; bit < 32 && used + 1 < size; ++bit) {
+        if ((mask & (1u << bit)) == 0) continue;
+        int n = snprintf(out + used, size - used, "%s%s",
+                         written ? "," : "", gpu_capability_domain_name(bit));
+        if (n < 0) break;
+        if ((size_t)n >= size - used) {
+            out[size - 1] = 0;
+            ++written;
+            break;
+        }
+        used += (size_t)n;
+        ++written;
+    }
+    return written;
 }
 
 #endif  // GREEN_CURVE_INTENT_READBACK_STATUS_H

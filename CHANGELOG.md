@@ -29,11 +29,16 @@
 
 ## Unreleased
 
-Hard-pinned profiles no longer raise false hardware-override warnings on Linux.
+Linux readback warnings are now accurate on hard pins and on notebooks without power or fan control.
+
+### Improved
+
+- **Linux readback warnings name the domain:** the TUI header and the live dump now say which settings are partial or overridden.
 
 ### Fixed
 
 - **Linux hard pin status:** the TUI and live dump no longer report "HW OVERRIDDEN" when the GPU's temperature changes after a hard-pinned profile is applied.
+- **Linux notebooks without power or fan control:** applying a saved profile no longer leaves the TUI showing "READBACK PARTIAL".
 
 ### Compatibility notes
 

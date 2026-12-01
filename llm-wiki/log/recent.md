@@ -5,6 +5,27 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2026-12-01: Inert power/fan requests no longer read as partial Linux readback
+
+- A Pascal notebook (GTX 1060 Mobile, self-test available domains `0x37`:
+  power, fan and the advanced clocks refused by the driver) applied a saved
+  FLATTEN profile cleanly (`4 phase(s), 0 failed`) yet the TUI header showed
+  `READBACK PARTIAL`. Root cause: `compare_intent_to_readback()` marked
+  board-default power and Auto fan as unavailable, while Apply, the daemon's
+  mutation gate and the TUI gates treat exactly those requests as inert
+  (`service_inert_request_domains.h`). Every saved profile carries both keys,
+  so the header stayed orange after every profile apply or startup restore,
+  and only fresh drafts that never owned power/fan were clean.
+- The comparator now reports such domains in `inertDomains` (never checked,
+  unavailable or diverged). The header banner, the TUI readback-change log
+  line and `--dump-live` name the domains; `--json-live` adds
+  `inert_domains`.
+- Regression: `tests/intent_readback_inert_tests.cpp` (14510-14524); 14511
+  fails against the previous comparator (`unavailable=0x48`).
+- Open: whether a transient stale VF snapshot also contributed to the
+  intermittent "sometimes" in the report is unverified; the named banner and
+  log line now show it if it happens.
+
 ## 2026-11-28: Hard-pin tail no longer reported as a Linux hardware override
 
 - A Linux hard-pinned profile (pin at 2957 MHz, +475 MHz offset prefix) was

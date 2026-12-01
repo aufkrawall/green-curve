@@ -311,16 +311,30 @@ static bool tui_refresh_from_daemon(TuiState* state, bool userRequested,
         previousReadback.unavailableDomains != nextReadback.unavailableDomains;
     // One line per change of the header's readback state, never per refresh:
     // the red override banner previously appeared with no trace in the log.
-    if (readbackChanged)
-        linux_debug_logf("tui: intent readback diverged=0x%02x->0x%02x "
-            "unavailable=0x%02x->0x%02x checked=0x%02x maxVfDelta=%dMHz "
-            "vfDivergedPoints=%d firstCi=%d hardPinTailSkipped=%d temp=%dC",
+    if (readbackChanged) {
+        // Names as well as masks: "partial" alone did not say which domain,
+        // and inert domains (satisfied without a surface) are listed so a
+        // notebook's board-default power and Auto fan are visibly accounted for.
+        char divergedNames[96] = {}, unavailableNames[96] = {}, inertNames[96] = {};
+        intent_readback_domain_list(nextReadback.divergedDomains,
+                                    divergedNames, sizeof(divergedNames));
+        intent_readback_domain_list(nextReadback.unavailableDomains,
+                                    unavailableNames, sizeof(unavailableNames));
+        intent_readback_domain_list(nextReadback.inertDomains,
+                                    inertNames, sizeof(inertNames));
+        linux_debug_logf("tui: intent readback diverged=0x%02x->0x%02x [%s] "
+            "unavailable=0x%02x->0x%02x [%s] checked=0x%02x inert=0x%02x [%s] "
+            "maxVfDelta=%dMHz vfDivergedPoints=%d firstCi=%d "
+            "hardPinTailSkipped=%d temp=%dC",
             previousReadback.divergedDomains, nextReadback.divergedDomains,
+            divergedNames,
             previousReadback.unavailableDomains, nextReadback.unavailableDomains,
-            nextReadback.checkedDomains, nextReadback.maxVfDeltaMHz,
+            unavailableNames, nextReadback.checkedDomains,
+            nextReadback.inertDomains, inertNames, nextReadback.maxVfDeltaMHz,
             nextReadback.vfDivergedPoints, nextReadback.firstVfDivergedCi,
             nextReadback.hardPinTailPointsSkipped,
             next.snapshot.gpuTemperatureValid ? next.snapshot.gpuTemperatureC : -1);
+    }
     state->service = next;
     state->serviceOnline = true;
     const GpuAdapterInfo* active = selected_adapter(next);

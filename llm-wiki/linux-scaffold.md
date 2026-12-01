@@ -2079,12 +2079,28 @@ invariant now lives in the full `linux_tui_layout*` family:
   `HARDWARE OVERRIDDEN`. A FLATTEN tail is still compared with its lock MHz.
   Design limit: NVML has no locked-clock getter, so a hard pin with no other
   owned VF point reports partial readback, and the pin itself is evidenced
-  only by the apply's clock witness. The TUI logs one
+  only by the apply's clock witness. **Inert requests are satisfied, not
+  unavailable** (2026-12-01): a saved profile always carries
+  `power_limit_pct` and `fan_mode`, and on a board with no power target or no
+  controllable fan the board-default power and Auto fan request nothing the
+  board could hold differently. Apply, the daemon gate and the TUI gates
+  already treated them as inert (`service_inert_request_domains.h`); the
+  comparator now uses the same helpers and reports them in
+  `IntentReadbackStatus::inertDomains`, so a Pascal notebook (available
+  domains `0x37`) no longer reads `READBACK PARTIAL` (`unavailable=0x48`)
+  after every clean apply. Non-default power, Fixed/Curve fan, an unprobed fan
+  domain, and a board that does expose a power surface keep the ordinary
+  comparison. The TUI logs one
   `tui: intent readback diverged=...` line per change of the readback state
-  (masks, max VF delta, first diverged point, skipped hard-pin points, GPU
-  temperature); regression codes 14500-14509
-  (`tests/intent_readback_hard_pin_tests.cpp`). The header and panel titles
+  (masks with domain names, inert mask, max VF delta, first diverged point,
+  skipped hard-pin points, GPU temperature); regression codes 14500-14509
+  (`tests/intent_readback_hard_pin_tests.cpp`) and 14510-14524
+  (`tests/intent_readback_inert_tests.cpp`). The header and panel titles
   show `INTENT MATCHES HW`, `READBACK PARTIAL`, or `HARDWARE OVERRIDDEN`;
+  the header's connection banner appends the affected domains in the
+  self-test vocabulary (`READBACK PARTIAL: vf-curve,clock-lock`,
+  `tui_readback_banner()`), falling back to the bare label when the names
+  would not fit;
   configured fields are explicitly labeled targets and actual scalar values
   remain visible. An override preserves the draft/intent for review and is
   **never automatically reapplied**; only explicit Apply writes again.
@@ -2108,8 +2124,10 @@ invariant now lives in the full `linux_tui_layout*` family:
   selected/applied/app-launch/logon references to it and updates the legacy
   startup mirror.
 - **Live curve dump:** `--dump-live` and `--json-live` report configured intent,
-  actual GPU/memory/power/fan readback, checked/overridden/unavailable domain
-  masks, maximum owned-VF delta, and every populated point with
+  actual GPU/memory/power/fan readback, checked/overridden/unavailable/inert
+  domain masks (text adds a `Readback domains:` line with the names whenever
+  one is non-zero; JSON adds `inert_domains`), maximum owned-VF delta, and
+  every populated point with
   voltage/base/live/offset/target MHz, ownership, match state, mode, and rule.
   The TUI exposes equivalent local exports from Profiles & Tools. `--dump` and
   `--json` remain saved-profile exports.

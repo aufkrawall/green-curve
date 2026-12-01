@@ -59,13 +59,19 @@ void draw_header(TuiCanvas* c) {
     c->text(1, 1, out->width / 2, title, TUI_STYLE_TITLE);
     const char* connection = "● DAEMON OFFLINE ";
     TuiStyle connectionStyle = TUI_STYLE_RED;
+    char named[160] = {};
+    const int connectionWidth = out->width - out->width / 2;
     if (vm.serviceOnline && vm.service) {
         if (vm.service->state.gpuPhase == SERVICE_GPU_PHASE_READY) {
             if (vm.intentReadback.divergedDomains) {
-                connection = "● DAEMON READY • HARDWARE OVERRIDDEN ";
+                connection = tui_readback_banner(named, sizeof(named),
+                    "● DAEMON READY • HARDWARE OVERRIDDEN",
+                    vm.intentReadback.divergedDomains, connectionWidth);
                 connectionStyle = TUI_STYLE_RED;
             } else if (vm.intentReadback.unavailableDomains) {
-                connection = "● DAEMON READY • READBACK PARTIAL ";
+                connection = tui_readback_banner(named, sizeof(named),
+                    "● DAEMON READY • READBACK PARTIAL",
+                    vm.intentReadback.unavailableDomains, connectionWidth);
                 connectionStyle = TUI_STYLE_ORANGE;
             } else {
                 connection = "● DAEMON READY ";
@@ -81,7 +87,7 @@ void draw_header(TuiCanvas* c) {
             connectionStyle = TUI_STYLE_ORANGE;
         }
     }
-    c->text(out->width / 2 + 1, 1, out->width - out->width / 2,
+    c->text(out->width / 2 + 1, 1, connectionWidth,
             connection, connectionStyle, true);
 
     c->fill(1, 2, out->width, 1, TUI_STYLE_PANEL);
@@ -189,6 +195,22 @@ int tui_display_columns(const std::string& text) {
         ++columns;
     }
     return columns;
+}
+
+const char* tui_readback_banner(char* out, size_t size, const char* label,
+                                gc_u32 domains, int width) {
+    if (!out || size == 0) return "";
+    out[0] = 0;
+    if (!label) return out;
+    char names[128] = {};
+    if (intent_readback_domain_list(domains, names, sizeof(names)) > 0) {
+        snprintf(out, size, "%s: %s ", label, names);
+        // A cut-off name reads as a different domain; drop the list instead.
+        if (strlen(out) + 1 < size && tui_display_columns(out) <= width)
+            return out;
+    }
+    snprintf(out, size, "%s ", label);
+    return out;
 }
 
 int tui_column_to_byte_offset(const std::string& text, int column) {

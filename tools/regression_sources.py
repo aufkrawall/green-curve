@@ -93,6 +93,7 @@ REGRESSION_SOURCES = (
     'windows_vf_verified_write_tests.cpp',
     'external_oc_change_tests.cpp',
     'intent_readback_hard_pin_tests.cpp',
+    'intent_readback_inert_tests.cpp',
     'profile_lock_tail_ownership_tests.cpp',
     'vf_live_offset_tests.cpp',
     'vf_stock_base_tests.cpp',

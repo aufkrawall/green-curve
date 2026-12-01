@@ -164,11 +164,25 @@ void print_linux_live_state_text(FILE* out, const ServiceResponse* response) {
     IntentReadbackStatus readback = compare_intent_to_readback(response);
     fprintf(out,
             "Intent/readback: %s | requested=0x%02x | checked=0x%02x | "
-            "overridden=0x%02x | unavailable=0x%02x | max_vf_delta=%d MHz\n",
+            "overridden=0x%02x | unavailable=0x%02x | inert=0x%02x | "
+            "max_vf_delta=%d MHz\n",
             intent_readback_state(*response, readback),
             readback.requestedDomains, readback.checkedDomains,
             readback.divergedDomains, readback.unavailableDomains,
-            readback.maxVfDeltaMHz);
+            readback.inertDomains, readback.maxVfDeltaMHz);
+    if (readback.divergedDomains || readback.unavailableDomains ||
+        readback.inertDomains) {
+        char diverged[96] = {}, unavailable[96] = {}, inert[96] = {};
+        intent_readback_domain_list(readback.divergedDomains,
+                                    diverged, sizeof(diverged));
+        intent_readback_domain_list(readback.unavailableDomains,
+                                    unavailable, sizeof(unavailable));
+        intent_readback_domain_list(readback.inertDomains,
+                                    inert, sizeof(inert));
+        fprintf(out, "Readback domains: overridden=[%s] | unavailable=[%s] | "
+                     "inert (no control surface, request is a no-op)=[%s]\n",
+                diverged, unavailable, inert);
+    }
     if (response->state.activeDesiredValid) {
         fprintf(out,
                 "Configured intent: GPU=%s%+d MHz | memory=%s%+d MHz | "
@@ -300,6 +314,7 @@ void print_linux_live_state_json(FILE* out, const ServiceResponse* response) {
             "    \"checked_domains\": %u,\n"
             "    \"overridden_domains\": %u,\n"
             "    \"unavailable_domains\": %u,\n"
+            "    \"inert_domains\": %u,\n"
             "    \"max_vf_delta_mhz\": %d\n  },\n"
             "  \"configured_intent\": {\n"
             "    \"gpu_offset_set\": %s, \"gpu_offset_mhz\": %d,\n"
@@ -311,7 +326,7 @@ void print_linux_live_state_json(FILE* out, const ServiceResponse* response) {
             "    \"gpu_offset_mhz\": ",
             readback.requestedDomains, readback.checkedDomains,
             readback.divergedDomains, readback.unavailableDomains,
-            readback.maxVfDeltaMHz,
+            readback.inertDomains, readback.maxVfDeltaMHz,
             response->desired.hasGpuOffset ? "true" : "false",
             response->desired.gpuOffsetMHz,
             response->desired.hasMemOffset ? "true" : "false",

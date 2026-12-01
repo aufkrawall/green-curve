@@ -271,6 +271,11 @@ struct TuiLayout {
 
 int tui_display_columns(const std::string& text);
 int tui_column_to_byte_offset(const std::string& text, int column);
+// Header readback banner: `label` followed by the affected domains
+// ("... READBACK PARTIAL: vf-curve,clock-lock "), or `label` alone when the
+// named form would not fit in `width` columns.  Returns `out`.
+const char* tui_readback_banner(char* out, size_t size, const char* label,
+                                gc_u32 domains, int width);
 bool tui_rect_contains(const TuiRect& rect, int x, int y);
 bool tui_layout_actions_valid(const TuiLayout& layout);
 const char* tui_point_rule_label(TuiPointRule rule);
