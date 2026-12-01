@@ -19,7 +19,10 @@ Source anchors: `source/gui_live_sensors.cpp`, `source/main_layout_policy.h`
   below it, the same reason the selector row was folded in originally.
 - **Toggle.** Unchecked hides the readout and the ring; the row and checkbox
   stay. Remembered as `[ui] live_sensors` (default 1), read once per process
-  and written only on a click.
+  and written only on a click. The read happens when the checkbox is created,
+  before its first owner-draw paint: loading it lazily from the first state
+  adoption left the box unchecked while the service was offline, and the first
+  click then saved "hidden" (gated in `tools/ui_gates.py`).
 - **Data and cadence.** Values come from the 1 s GUI telemetry the window
   already requests (protocol v40 record, gpu-backend.md "Live sensors and the
   estimated core voltage"); the estimate uses the GUI's own VF table
@@ -116,7 +119,6 @@ under the cursor; later launches restore the last validated normal placement.
 | `source/gui_selected_gpu_pnp.cpp` | Exact selected-device presentation invalidation and GDI retirement cue |
 | `source/entry.cpp` | Main-window creation from the centered/restored placement policy |
 | `source/ui_theme_metrics.h` / `source/ui_theme_checkbox.cpp` | Canonical DPI-scaled checkbox box/inset/gap metrics, the labeled-checkbox hit width, the shared dark owner-draw renderer, and the caption-width fit |
-| `source/gui_profile_quick_switch.cpp` | Profile-row `<`/`>` quick switch around the slot combo; loads the previous/next saved slot through the Load command (config-profiles.md, "Quick profile slot switching") |
 | `source/app_shared.cpp` | Per-Monitor-V2 process-awareness request with legacy fallback |
 | `source/xbar_dialog.cpp` | Advanced XBAR dialog geometry and themed controls; converts desired client size to the outer `CreateWindowExA` frame |
 

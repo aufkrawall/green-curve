@@ -9,6 +9,7 @@ static bool save_profile_to_config(const char* path, int slot, const DesiredSett
 static bool clear_profile_from_config(const char* path, int slot, char* err, size_t errSize);
 static bool is_profile_slot_saved(const char* path, int slot);
 static void refresh_profile_controls_from_config();
+static void refresh_profile_controls_selecting(int selectedOverride);
 static void update_share_all_users_check_state();
 static void gui_profile_tools_service_changed();
 static void gui_profile_tools_observe_service(const ServiceResponse* response);

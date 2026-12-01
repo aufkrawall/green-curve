@@ -719,7 +719,6 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE /*hPrev*/, LPSTR /*lpCmdLine*/
         0, 0, dp(65), dp(22),
         g_app.hMainWnd, (HMENU)(INT_PTR)PROFILE_CLEAR_ID, hInstance, nullptr
     );
-    create_profile_quick_switch_buttons(g_app.hMainWnd, hInstance);
 
     g_app.hAppLaunchCombo = CreateWindowExA(
         0, "COMBOBOX", "",

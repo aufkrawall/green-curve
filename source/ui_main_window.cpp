@@ -573,8 +573,6 @@ static GC_NOINLINE bool handle_main_window_command(HWND hwnd, WPARAM wParam) {
         set_profile_status_text("Selected slot %d for save/load actions.", slot);
     } else if (LOWORD(wParam) == PROFILE_LOAD_ID) {
         gui_profile_load_command();
-    } else if (LOWORD(wParam) == PROFILE_PREV_ID || LOWORD(wParam) == PROFILE_NEXT_ID) {
-        gui_profile_quick_switch_command(LOWORD(wParam) == PROFILE_PREV_ID ? -1 : 1);
     } else if (LOWORD(wParam) == PROFILE_SAVE_ID) {
         gui_profile_save_command();
     } else if (LOWORD(wParam) == PROFILE_CLEAR_ID) {

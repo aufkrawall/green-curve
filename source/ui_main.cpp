@@ -515,6 +515,5 @@ static void create_lock_tooltips(HWND hParent) {
 
 #include "ui_profile_save_notice.cpp"
 #include "gui_profile_commands.cpp"
-#include "gui_profile_quick_switch.cpp"
 #include "ui_main_window.cpp"
 #include "gui_process_cleanup.cpp"

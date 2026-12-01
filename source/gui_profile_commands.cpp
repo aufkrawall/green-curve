@@ -1,12 +1,11 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 aufkrawall
 // SPDX-License-Identifier: MIT
 
-// Load `slot` into the editor.  The combo follows only after a successful load
-// (refresh_profile_controls_from_config() below), so a quick switch the user
-// declines at the unsaved-draft prompt leaves the selected slot unchanged.
-GC_NOINLINE static void gui_profile_load_slot_command(int slot) {
+GC_NOINLINE static void gui_profile_load_command() {
     do {
-        if (slot < 1 || slot > CONFIG_NUM_SLOTS) break;
+        int slot = (int)SendMessageA(g_app.hProfileCombo, CB_GETCURSEL, 0, 0);
+        if (slot < 0) slot = CONFIG_DEFAULT_SLOT - 1;
+        slot += 1;
         if (!is_profile_slot_saved(g_app.configPath, slot)) {
             set_profile_status_text("Slot %d is empty. Save a profile first.", slot);
             break;
@@ -29,6 +28,8 @@ GC_NOINLINE static void gui_profile_load_slot_command(int slot) {
         gui_editor_base_attach(&desired, slot, "load");
         populate_global_controls();
         if (!set_config_int(g_app.configPath, "profiles", "selected_slot", slot)) {
+            debug_log("profile load: slot %d loaded but selected_slot was not persisted; "
+                      "combo kept on the loaded slot\n", slot);
             write_error_report_log_for_user_failure(
                 "Selected profile persistence failed",
                 "The profile loaded into the editor, but selected_slot failed readback");
@@ -36,16 +37,10 @@ GC_NOINLINE static void gui_profile_load_slot_command(int slot) {
                 "The profile was loaded, but the selected slot could not be saved.",
                 "Green Curve", MB_OK | MB_ICONWARNING);
         }
-        refresh_profile_controls_from_config();
+        refresh_profile_controls_selecting(slot);
         set_profile_status_text("Loaded slot %d into the GUI. GPU settings were not applied.", slot);
         invalidate_main_window();
     } while (false);
-}
-
-GC_NOINLINE static void gui_profile_load_command() {
-    int slot = (int)SendMessageA(g_app.hProfileCombo, CB_GETCURSEL, 0, 0);
-    if (slot < 0) slot = CONFIG_DEFAULT_SLOT - 1;
-    gui_profile_load_slot_command(slot + 1);
 }
 
 GC_NOINLINE static void gui_profile_save_command() {

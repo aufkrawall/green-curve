@@ -213,11 +213,17 @@ static void handle_share_all_users_toggle() {
 }
 #endif  // GREEN_CURVE_SERVICE_BINARY
 
-static void refresh_profile_controls_from_config() {
+// `selectedOverride` (1..CONFIG_NUM_SLOTS) puts the profile combo on that slot
+// instead of config.ini's selected_slot.  Load passes the slot it just put in
+// the editor: when its selected_slot write failed, reselecting from config
+// would leave the combo (and so Save/Clear) on a different slot than the editor.
+static void refresh_profile_controls_selecting(int selectedOverride) {
     if (!g_app.hProfileCombo) return;
     g_app.profileSlotCacheValid = false;
     refresh_machine_logon_slot_cache();
-    int selectedSlot = get_config_int(g_app.configPath, "profiles", "selected_slot", CONFIG_DEFAULT_SLOT);
+    int selectedSlot = selectedOverride >= 1 && selectedOverride <= CONFIG_NUM_SLOTS
+        ? selectedOverride
+        : get_config_int(g_app.configPath, "profiles", "selected_slot", CONFIG_DEFAULT_SLOT);
     int appLaunchSlot = get_config_int(g_app.configPath, "profiles", "app_launch_slot", 0);
     int logonSlot = get_config_int(g_app.configPath, "profiles", "logon_slot", 0);
     // Per-account "apply admin shared profile N at my logon" (overrides logon_slot
@@ -350,6 +356,10 @@ static void refresh_profile_controls_from_config() {
     update_background_service_controls();
     update_share_all_users_check_state();
     update_tray_icon();
+}
+
+static void refresh_profile_controls_from_config() {
+    refresh_profile_controls_selecting(0);
 }
 
 #ifndef GREEN_CURVE_SERVICE_BINARY

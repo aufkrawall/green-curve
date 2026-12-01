@@ -33,6 +33,11 @@ static bool gui_live_sensors_visible() {
 }
 
 static void create_live_sensors_checkbox(HWND parent, HINSTANCE instance) {
+    // The owner-drawn tick paints from g_app.guiLiveSensorsVisible, so the
+    // preference must be loaded before the first WM_DRAWITEM.  Otherwise the box
+    // paints unchecked while the service is offline (no state adoption or graph
+    // pass loads it), and the first click flips a "shown" preference to hidden.
+    gui_live_sensors_visible();
     g_app.hLiveSensorsCheck = CreateWindowExA(
         0, "BUTTON", "Live sensors", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
         0, 0, dp(110), dp(20), parent, (HMENU)(INT_PTR)LIVE_SENSORS_CHECK_ID,

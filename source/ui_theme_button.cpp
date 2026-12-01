@@ -57,8 +57,6 @@ static bool is_themed_button_id(UINT id) {
         case PROFILE_LOAD_ID:
         case PROFILE_SAVE_ID:
         case PROFILE_CLEAR_ID:
-        case PROFILE_PREV_ID:
-        case PROFILE_NEXT_ID:
         case FAN_CURVE_BTN_ID:
         case FAN_DIALOG_OK_ID:
         case FAN_DIALOG_CANCEL_ID:

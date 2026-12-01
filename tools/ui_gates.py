@@ -1605,12 +1605,16 @@ def check_profile_draft_replacement(ctx, require_text):
     helper = _p(ctx, "linux_tui_profile_load.h")
     gui = _p(ctx, "config_profiles_gui_state.cpp")
     require_text(actions, "tui_request_profile_load_slot(*state,", "TUI Load uses the frozen candidate and dirty-draft guard")
-    # Quick slot switching (footer < > and [ ]) is Load with an explicit slot,
+    # TUI quick slot switching (footer < > and [ ]) is Load with an explicit slot,
     # never a second load path without the guard.
     require_text(actions, "request_profile_slot_load(state, target);",
                  "TUI quick switch loads through the guarded Load path")
-    require_text(_p(ctx, "gui_profile_quick_switch.cpp"), "gui_profile_load_slot_command(target);",
-                 "Windows quick switch loads through the Load command and its confirmation")
+    # A failed selected_slot write must not move the combo (and so Save/Clear)
+    # off the slot the editor now holds.
+    ctx.require_text_in_operation(
+        _p(ctx, "gui_profile_commands.cpp"), "static void gui_profile_load_command(",
+        "refresh_profile_controls_selecting(slot);",
+        "Windows Load keeps the profile combo on the loaded slot")
     ctx.require_order_in_operation(render, "void tui_handle_event(", "if (tui_profile_load_event(*state,",
                                    "if (state->edit.active)", "modal replacement input precedes ordinary editing")
     require_text(helper, "discard && !state.profileLoadPresented", "hidden pending loads cannot discard the draft")
@@ -1741,6 +1745,12 @@ def check_live_sensor_row(ctx, require_text, forbid_text):
                  "the graph header draws the live sensor row")
     require_text(_p(ctx, "gui_live_sensors.cpp"), "if (!g_guiLiveSensorsPrefLoaded) {",
                  "the live sensor preference is read once, never per telemetry tick")
+    # The owner-drawn tick paints from the loaded preference, so it is loaded
+    # before the checkbox exists (an offline service never loads it otherwise).
+    ctx.require_order_in_operation(
+        _p(ctx, "gui_live_sensors.cpp"), "static void create_live_sensors_checkbox(",
+        "gui_live_sensors_visible();", "g_app.hLiveSensorsCheck = CreateWindowExA(",
+        "the live sensor preference is loaded before its checkbox first paints")
     forbid_text(_p(ctx, "gui_live_sensors.cpp"), "g_nvml_api.",
                 "the GUI row formats adopted state and never reads NVML itself")
     require_text(_p(ctx, "main_layout_policy.h"),
@@ -1924,7 +1934,7 @@ def check_editor_builds_on_its_base_record(ctx, require_text, forbid_text):
         "gui_editor_base_overlay_request(guiDesired, current, desired, &onBase, \"save\", err, errSize)",
         "Save keeps the base record and overlays only the edits")
     ctx.require_text_in_operation(
-        _p(ctx, "gui_profile_commands.cpp"), "static void gui_profile_load_slot_command(",
+        _p(ctx, "gui_profile_commands.cpp"), "static void gui_profile_load_command(",
         "gui_editor_base_attach(&desired, slot, \"load\");",
         "Load makes the slot record the editor's base")
     ctx.require_text_in_operation(
@@ -2028,7 +2038,7 @@ def check_preview_stock_base_crosstalk_protection(ctx, require_text, forbid_text
         "untouched captured points from the editor base bypass hand-typed monotonicity refusal")
     ctx.require_order_in_operation(
         _p(ctx, "gui_profile_commands.cpp"),
-        "static void gui_profile_load_slot_command(",
+        "static void gui_profile_load_command(",
         'gui_editor_base_attach(&desired, slot, "load");',
         "populate_global_controls();",
         "profile Load attaches the base record before refreshing pending preview and fields")

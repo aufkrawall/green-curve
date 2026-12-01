@@ -5,6 +5,22 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2026-12-01: Review fixes for the day's sensor, quick-switch and readback work
+
+- Windows profile-row `<`/`>` quick switch removed at the maintainer's request
+  (the combo already reaches any slot); the Linux TUI keeps footer `<`/`>` and
+  `[`/`]`, where no dropdown exists. config-profiles.md records the decision.
+- Readback: a readable power target is now compared before the inert rule, so
+  an externally lowered limit on a write-refused board reads as overridden
+  (14525-14527). The fan rule could not shadow a readback; pinned by a test.
+- TUI quick switch reads slot flags strictly (`tui_profile_slots_read()`):
+  an unreadable bank is reported instead of being treated as all-saved
+  (14563-14568). The header sensor toggle is registered only while a daemon is
+  connected (14625).
+- Windows: the live-sensors preference loads before its checkbox paints;
+  Load keeps the combo on the loaded slot when `selected_slot` cannot be
+  saved (`refresh_profile_controls_selecting()`). Both gated in ui_gates.py.
+- GUI changes compiled and gated only; not verified on screen.
 ## 2026-12-01: Windows live sensor row in the graph header
 
 - Second graph-header row under the GPU selector: "Live sensors" checkbox
