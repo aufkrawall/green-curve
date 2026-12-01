@@ -22,6 +22,12 @@ rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
   line instead of an error dialog. The service ownership matcher stays exact
   (a live-curve tolerance there would let the tick flip with boost); the GUI
   defers to it instead.
+- Review follow-up: the pending (Apply enable) point diff now uses the same
+  projection rule as the Apply diff; a forced loaded-slot apply claims the
+  loaded slot rather than the combo selection; the verdict needs an
+  authoritative service view. A reviewer concern that Apply stays greyed for
+  a lock-only difference did not hold: the locked-tail points differ in the
+  point diff (the reported log shows `points=51 firstCi=76` after Load).
 - GUI paths compiled and gated only; not verified on screen.
 
 ## 2026-12-01: Review fixes for the day's sensor, quick-switch and readback work

@@ -12581,6 +12581,27 @@ static int run_all_tests_middle([[maybe_unused]] char** argv) {
         point.draftValid = false;
         point.draftMHz = 2800;
         if (!gui_pending_curve_point_changed(point)) return 1493;
+        point.draftValid = true;
+
+        // Two GPU-offset projections agree by intent even when the stock-base
+        // estimate moved between the draft and the baseline; this is the Apply
+        // point diff, so Apply is never enabled for a "change" it would refuse.
+        point.draftProjected = true;
+        point.appliedProjected = true;
+        point.draftMHz = 2797;
+        point.appliedMHz = 2802;
+        if (gui_pending_curve_point_changed(point) ||
+            gui_pending_curve_point_changed(point) !=
+                gui_apply_curve_point_changed(point.draftMHz, true, point.appliedMHz, true))
+            return 1493;
+        // A typed (absolute) draft over a projection still compares by MHz.
+        point.draftProjected = false;
+        if (!gui_pending_curve_point_changed(point)) return 1493;
+        point.draftProjected = false;
+        point.appliedProjected = false;
+        point.appliedMHz = 2800;
+        point.draftMHz = 2800;
+        point.draftValid = false;
 
         // The ownership gate wins over invalid text only when neither side
         // owns the point: an unowned point cannot manufacture a pending change

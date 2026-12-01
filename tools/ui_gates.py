@@ -249,8 +249,10 @@ def check_pending_changes(ctx, require_text, forbid_text):
     # Nothing to send is not a failure: Apply reports it on the status line,
     # and a loaded slot the service does not run exactly is applied instead.
     dispatch_h = _p(ctx, "ui_main_apply_dispatch.h")
-    require_text(dispatch_h, "if (noChange) {",
+    require_text(dispatch_h, "if (captureResult.noChange) {",
                  "a no-change Apply is reported as status, not an error dialog")
+    require_text(dispatch_h, "requestedSlot = captureResult.loadedSlotApplied;",
+                 "a loaded slot applied on its own is claimed as that slot")
     require_text(capture_cpp,
                  "const GuiApplyNoChangeOutcome outcome = gui_apply_no_change_from_loaded_slot();",
                  "a no-change Apply with a loaded slot asks the exact slot verdict")

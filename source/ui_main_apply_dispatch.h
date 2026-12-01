@@ -23,14 +23,14 @@ GC_NOINLINE static void apply_changes() {
     OcApplyBaseline& baseline = *baselinePtr;
     gc_u64 controlRevision = 0;
     char err[256] = {};
-    bool noChange = false;
-    if (!capture_gui_apply_settings(&desired, &baseline, err, sizeof(err), &noChange)) {
-        if (noChange) {
+    GuiApplyCaptureResult captureResult;
+    if (!capture_gui_apply_settings(&desired, &baseline, err, sizeof(err), &captureResult)) {
+        if (captureResult.noChange) {
             // Nothing failed: report it on the status line, not as an error
-            // dialog, and re-evaluate the slot tick from the active intent.
+            // dialog. The slot tick follows the service's active intent on
+            // its own; nothing was sent, so nothing about it changed.
             debug_log("GUI apply: nothing sent (%s)\n", err);
             set_profile_status_text("%s", err);
-            sync_applied_profile_from_service_metadata();
             return;
         }
         write_error_report_log_for_user_failure("GUI apply validation failed", err);
@@ -56,6 +56,15 @@ GC_NOINLINE static void apply_changes() {
     if (g_app.loadedSharedSlot >= 1 && g_app.loadedSharedSlot <= CONFIG_NUM_SLOTS) {
         requestedSource = SERVICE_PROFILE_SOURCE_SHARED_SLOT;
         requestedSlot = g_app.loadedSharedSlot;
+    } else if (captureResult.loadedSlotApplied >= 1 &&
+               captureResult.loadedSlotApplied <= CONFIG_NUM_SLOTS) {
+        // The request is the loaded slot itself (a no-field-change Apply of a
+        // slot the service does not run exactly): claim that slot, even if the
+        // combo has moved since the Load.
+        if (captureResult.loadedSlotApplied != requestedSlot)
+            debug_log("GUI apply: claiming loaded slot %d (combo shows %d)\n",
+                captureResult.loadedSlotApplied, requestedSlot);
+        requestedSlot = captureResult.loadedSlotApplied;
     }
     char queueStatus[512] = {};
     if (!gui_mutation_queue_apply(&desired, true, SERVICE_APPLY_ORIGIN_GUI,

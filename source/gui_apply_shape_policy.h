@@ -84,7 +84,10 @@ static inline bool gui_full_apply_carries_fan(bool fanChanged,
 // a tray menu that would not tick it. The slot verdict decides instead:
 //   - the service runs exactly this slot: nothing to send, say so;
 //   - it runs something else (or nothing): apply the loaded slot in full;
-//   - no slot is loaded, or it cannot be read: nothing to send.
+//   - no slot is loaded, it cannot be read, or the service view is not
+//     authoritative yet: nothing to send.
+// A slot applied this way is claimed as the LOADED slot, not as whatever the
+// profile combo shows by now (GuiApplyCaptureResult::loadedSlotApplied).
 enum GuiApplyNoChangeOutcome {
     GUI_APPLY_NO_CHANGE_NOTHING_PENDING = 0,
     GUI_APPLY_NO_CHANGE_SLOT_ACTIVE,
@@ -94,14 +97,22 @@ enum GuiApplyNoChangeOutcome {
 struct GuiApplyNoChangeInputs {
     int loadedSlot;          // personal slot loaded into the editor, 0 = none
     int maxSlots;
-    bool activeIntentKnown;  // the service reports an active intent
+    bool serviceAuthoritative;  // the snapshot the verdict reads is current
+    bool activeIntentKnown;     // the service reports an active intent
     bool slotReadable;
-    bool slotMatchesActive;  // exact ownership match against the active intent
+    bool slotMatchesActive;     // exact ownership match against the active intent
+};
+
+// What capture_gui_apply_settings() tells its caller besides the request.
+struct GuiApplyCaptureResult {
+    bool noChange = false;       // nothing to send; the message is status
+    int loadedSlotApplied = 0;   // the request IS this loaded slot: claim it
 };
 
 static inline GuiApplyNoChangeOutcome gui_apply_no_change_outcome(
     const GuiApplyNoChangeInputs& in) {
-    if (in.loadedSlot < 1 || in.loadedSlot > in.maxSlots || !in.slotReadable)
+    if (in.loadedSlot < 1 || in.loadedSlot > in.maxSlots || !in.slotReadable ||
+        !in.serviceAuthoritative)
         return GUI_APPLY_NO_CHANGE_NOTHING_PENDING;
     if (in.activeIntentKnown && in.slotMatchesActive)
         return GUI_APPLY_NO_CHANGE_SLOT_ACTIVE;

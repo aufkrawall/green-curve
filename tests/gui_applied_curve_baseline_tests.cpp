@@ -117,6 +117,7 @@ int run_gui_applied_curve_baseline_tests() {
     GuiApplyNoChangeInputs in = {};
     in.loadedSlot = 3;
     in.maxSlots = 5;
+    in.serviceAuthoritative = true;
     in.activeIntentKnown = true;
     in.slotReadable = true;
     in.slotMatchesActive = false;
@@ -143,5 +144,15 @@ int run_gui_applied_curve_baseline_tests() {
     in.loadedSlot = 3;
     in.slotReadable = false;
     if (gui_apply_no_change_outcome(in) != GUI_APPLY_NO_CHANGE_NOTHING_PENDING) return 14709;
+    // A service view that is not authoritative yet decides nothing, neither
+    // "already active" nor a full reapply.
+    in.slotReadable = true;
+    in.serviceAuthoritative = false;
+    if (gui_apply_no_change_outcome(in) != GUI_APPLY_NO_CHANGE_NOTHING_PENDING) return 14709;
+    in.slotMatchesActive = true;
+    if (gui_apply_no_change_outcome(in) != GUI_APPLY_NO_CHANGE_NOTHING_PENDING) return 14709;
+    // The capture result starts empty: no claim, not a no-change.
+    const GuiApplyCaptureResult fresh;
+    if (fresh.noChange || fresh.loadedSlotApplied != 0) return 14709;
     return 0;
 }

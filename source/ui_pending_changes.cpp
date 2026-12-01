@@ -140,6 +140,14 @@ static void gui_pending_evaluate_curve(GuiPendingChanges* out) {
         point.draftValid = g_app.guiDraft.curveValueValid[ci];
         point.draftMHz = g_app.guiDraft.curveMHz[ci];
         point.appliedMHz = gui_applied_curve_mhz_for_pending(ci);
+        // Provenance as Apply sees it: capture_gui_desired_settings() never
+        // sends a locked-tail point as a projection, and an applied hard pin
+        // owns the point at its absolute target.
+        const bool hardPinApplied =
+            g_app.appliedLockMode == LOCK_MODE_HARD && g_app.appliedLockFreq > 0;
+        point.draftProjected = g_app.guiCurvePointFromGpuOffset[ci] &&
+            !gui_pending_point_in_locked_tail(vi);
+        point.appliedProjected = !hardPinApplied && g_app.appliedCurveFromGpuOffset[ci];
         if (!gui_pending_curve_point_changed(point)) continue;
         if (!point.ownedByEditor && point.appliedMHz != 0)
             out->releasedPointCount++;

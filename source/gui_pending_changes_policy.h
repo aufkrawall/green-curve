@@ -4,6 +4,8 @@
 #ifndef GREEN_CURVE_GUI_PENDING_CHANGES_POLICY_H
 #define GREEN_CURVE_GUI_PENDING_CHANGES_POLICY_H
 
+#include "gui_applied_curve_baseline_policy.h"
+
 // F-PENDING: pure per-domain "typed but not applied yet" decision.
 //
 // The GDI main window paints every field whose pending value differs from the
@@ -72,6 +74,11 @@ struct GuiPendingCurvePoint {
     // into it, because a hard pin owns every visible point even when the
     // applied curve baseline has no explicit entry there.
     unsigned int appliedMHz;
+    // GPU-offset projections on both sides (the draft point as Apply would
+    // capture it, the applied baseline point): equal by intent whatever MHz
+    // the drifting stock-base estimate produced for each.
+    bool draftProjected;
+    bool appliedProjected;
 };
 
 static inline bool gui_pending_curve_point_changed(GuiPendingCurvePoint in) {
@@ -82,10 +89,11 @@ static inline bool gui_pending_curve_point_changed(GuiPendingCurvePoint in) {
     // ownership half.
     if (!in.ownedByEditor) return in.appliedMHz != 0;
     if (!in.draftValid) return true;
-    // No applied baseline means the editor owns a point the hardware does not,
-    // which is exactly what a freshly typed or freshly loaded point looks like.
-    if (in.appliedMHz == 0) return true;
-    return in.draftMHz != in.appliedMHz;
+    // The rest is the Apply point diff itself, so the greyed button and the
+    // Apply verdict cannot disagree: no applied baseline is a freshly typed or
+    // loaded point, two projections are equal, anything else compares MHz.
+    return gui_apply_curve_point_changed(in.draftMHz, in.draftProjected,
+        in.appliedMHz, in.appliedProjected);
 }
 
 // A change to the GLOBAL GPU offset moves every point it is not excluded from,

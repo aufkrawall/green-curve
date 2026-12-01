@@ -225,6 +225,7 @@ static GuiApplyNoChangeOutcome gui_apply_no_change_from_loaded_slot() {
         g_app.loadedSharedSlot <= CONFIG_NUM_SLOTS;
     in.loadedSlot = sharedLoaded ? 0 : g_app.guiEditorBaseSlot;
     in.maxSlots = CONFIG_NUM_SLOTS;
+    in.serviceAuthoritative = g_app.serviceSnapshotAuthoritative;
     in.activeIntentKnown = g_app.serviceActiveDesiredValid;
     char detail[192] = {};
     if (in.loadedSlot >= 1 && in.loadedSlot <= CONFIG_NUM_SLOTS) {
@@ -239,17 +240,19 @@ static GuiApplyNoChangeOutcome gui_apply_no_change_from_loaded_slot() {
     }
     const GuiApplyNoChangeOutcome outcome = gui_apply_no_change_outcome(in);
     debug_log("capture_gui_apply_settings: no field change; loaded slot=%d shared=%d"
-              " activeIntent=%d readable=%d matches=%d -> %s (%s)\n",
-        g_app.guiEditorBaseSlot, sharedLoaded ? 1 : 0, in.activeIntentKnown ? 1 : 0,
+              " authoritative=%d activeIntent=%d readable=%d matches=%d -> %s (%s)\n",
+        g_app.guiEditorBaseSlot, sharedLoaded ? 1 : 0, in.serviceAuthoritative ? 1 : 0,
+        in.activeIntentKnown ? 1 : 0,
         in.slotReadable ? 1 : 0, in.slotMatchesActive ? 1 : 0,
         gui_apply_no_change_outcome_name(outcome), detail[0] ? detail : "-");
     return outcome;
 }
 
-// Returns false with *noChangeOut = true (when given) when there is nothing to
-// send; `err` then holds an informational status, not an error.
-static bool capture_gui_apply_settings(DesiredSettings* desired, OcApplyBaseline* baselineOut, char* err, size_t errSize, bool* noChangeOut) {
-    if (noChangeOut) *noChangeOut = false;
+// Returns false with resultOut->noChange when there is nothing to send; `err`
+// then holds an informational status, not an error. resultOut->loadedSlotApplied
+// names the loaded slot when the request is that slot (gui_apply_shape_policy.h).
+static bool capture_gui_apply_settings(DesiredSettings* desired, OcApplyBaseline* baselineOut, char* err, size_t errSize, GuiApplyCaptureResult* resultOut) {
+    if (resultOut) *resultOut = GuiApplyCaptureResult{};
     if (!desired) return false;
     if (baselineOut) {
         OcApplyBaseline empty = {};
@@ -386,8 +389,9 @@ static bool capture_gui_apply_settings(DesiredSettings* desired, OcApplyBaseline
         if (outcome == GUI_APPLY_NO_CHANGE_APPLY_LOADED_SLOT) {
             changed.loadedProfile = true;
             shape = gui_apply_shape(changed);
+            if (resultOut) resultOut->loadedSlotApplied = g_app.guiEditorBaseSlot;
         } else {
-            if (noChangeOut) *noChangeOut = true;
+            if (resultOut) resultOut->noChange = true;
             if (outcome == GUI_APPLY_NO_CHANGE_SLOT_ACTIVE)
                 set_message(err, errSize, "Slot %d is already active; nothing to apply.",
                     g_app.guiEditorBaseSlot);

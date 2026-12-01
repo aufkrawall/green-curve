@@ -549,7 +549,11 @@ under the cursor; later launches restore the last validated normal placement.
   lock target, projections take stock base + offset and keep their projection
   flag. The Apply point diff (`gui_apply_curve_point_changed()`) treats two
   projections as equal (the offset is its own domain), so a moving stock-base
-  estimate never counts as an edit; a typed point compares by MHz. Log:
+  estimate never counts as an edit; a typed point compares by MHz. The
+  F-PENDING point diff (`gui_pending_curve_point_changed()`) delegates to the
+  same function with the same provenance (no projection inside the locked
+  tail or under an applied hard pin), so Apply is never enabled for a
+  difference it would then refuse. Log:
   `capture_applied_curve_baseline: owned=... explicit=... lock=...
   projection=... unresolved=...` (change-gated). Tests 14700-14706.
 - **A no-change Apply with a loaded personal slot follows the slot verdict**
@@ -560,10 +564,14 @@ under the cursor; later launches restore the last validated normal placement.
   (`desired_settings_match_active_service_intent()`, drift-free
   `PROFILE_READ_FOR_OWNERSHIP` read). When the slot is not exactly the active
   intent the Apply is sent FULL as the loaded slot; when it is, nothing is
-  sent and the status line says "Slot N is already active". Shared slots and
-  unreadable slots keep the plain no-change. Nothing to send is reported on
-  the status line (`capture_gui_apply_settings(..., &noChange)`), never as an
-  error dialog, and the tick is re-evaluated. The service matcher was
+  sent and the status line says "Slot N is already active". Shared slots,
+  unreadable slots and a non-authoritative service view keep the plain
+  no-change. Nothing to send is reported on the status line
+  (`GuiApplyCaptureResult::noChange`), never as an error dialog. A slot
+  applied this way is claimed as the loaded slot
+  (`GuiApplyCaptureResult::loadedSlotApplied`), not the combo's current
+  selection. The request is the editor's capture of the loaded slot (for a
+  legacy load there is no base record), not a re-read record. The service matcher was
   deliberately NOT given a tolerance: its verdict is intent identity, and a
   tolerance derived from the live curve would let the tick flip with boost.
   Log: `capture_gui_apply_settings: no field change; loaded slot=... ->
