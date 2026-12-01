@@ -153,15 +153,19 @@ static inline IntentReadbackStatus compare_intent_to_readback(
     }
 
     if (status.requestedDomains & SERVICE_MUTATION_DOMAIN_POWER) {
-        if (service_snapshot_power_request_is_inert(desired, snapshot)) {
-            status.inertDomains |= SERVICE_MUTATION_DOMAIN_POWER;
-        } else if (actual->valid && actual->hasPowerLimit &&
+        // A readable power target is compared FIRST, even when the power
+        // domain is not writable: a board that refuses our writes can still
+        // report a limit another tool changed, and that is an override, not
+        // an inert request.  Inert applies only when nothing can be read.
+        if (actual->valid && actual->hasPowerLimit &&
             power_limit_surface_available(actual->powerLimitReadbackValid != 0,
                                           snapshot->powerLimitDefaultmW,
                                           snapshot->powerLimitCurrentmW)) {
             status.checkedDomains |= SERVICE_MUTATION_DOMAIN_POWER;
             if (desired->powerLimitPct != actual->powerLimitPct)
                 status.divergedDomains |= SERVICE_MUTATION_DOMAIN_POWER;
+        } else if (service_snapshot_power_request_is_inert(desired, snapshot)) {
+            status.inertDomains |= SERVICE_MUTATION_DOMAIN_POWER;
         } else {
             status.unavailableDomains |= SERVICE_MUTATION_DOMAIN_POWER;
         }
@@ -206,7 +210,9 @@ static inline IntentReadbackStatus compare_intent_to_readback(
 
     if (status.requestedDomains & SERVICE_MUTATION_DOMAIN_FAN) {
         // Only Auto is inert on a fanless GPU; Fixed/Curve there stays
-        // unavailable, because nothing can hold it.
+        // unavailable, because nothing can hold it.  Inert needs fanCount == 0
+        // (fan_control_known_absent()), and the readback branch below needs
+        // fanCount > 0, so checking inert first can never hide a fan override.
         if (service_snapshot_fan_request_disposition(desired, snapshot) ==
                 FAN_REQUEST_INERT_NO_FAN) {
             status.inertDomains |= SERVICE_MUTATION_DOMAIN_FAN;

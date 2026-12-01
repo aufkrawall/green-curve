@@ -2133,12 +2133,15 @@ invariant now lives in the full `linux_tui_layout*` family:
   domains `0x37`) no longer reads `READBACK PARTIAL` (`unavailable=0x48`)
   after every clean apply. Non-default power, Fixed/Curve fan, an unprobed fan
   domain, and a board that does expose a power surface keep the ordinary
-  comparison. The TUI logs one
+  comparison. Invariant: a READABLE power target is compared before the inert
+  rule is consulted, even when the power domain is not writable, so a limit
+  another tool changed reads as overridden (14525-14526); inert applies only
+  when nothing can be read. The fan rule cannot shadow a readback (inert needs
+  `fanCount == 0`, readback needs `fanCount > 0`; 14527). The TUI logs one
   `tui: intent readback diverged=...` line per change of the readback state
   (masks with domain names, inert mask, max VF delta, first diverged point,
   skipped hard-pin points, GPU temperature); regression codes 14500-14509
-  (`tests/intent_readback_hard_pin_tests.cpp`) and 14510-14524
-  (`tests/intent_readback_inert_tests.cpp`). The header and panel titles
+  (`tests/intent_readback_hard_pin_tests.cpp`) and 14510-14527 (`tests/intent_readback_inert_tests.cpp`). The header and panel titles
   show `INTENT MATCHES HW`, `READBACK PARTIAL`, or `HARDWARE OVERRIDDEN`;
   the header's connection banner appends the affected domains in the
   self-test vocabulary (`READBACK PARTIAL: vf-curve,clock-lock`,

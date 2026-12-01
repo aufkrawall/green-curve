@@ -254,5 +254,41 @@ int run_intent_readback_inert_tests() {
         if (!row_contains(layout, 1, "READBACK PARTIAL: vf-curve,clock-lock"))
             return 14524;
     }
+
+    // A board that refuses power WRITES can still report its limit.  When the
+    // readback is there it is compared first, so another tool lowering the
+    // limit shows as overridden instead of being absorbed as inert.
+    {
+        ServiceResponse r = notebook_profile_response();
+        r.snapshot.powerLimitDefaultmW = 80000;
+        r.snapshot.powerLimitCurrentmW = 68000;
+        r.controlState.powerLimitReadbackValid = 1;
+        r.controlState.powerLimitPct = 85;
+        IntentReadbackStatus s = compare_intent_to_readback(&r);
+        if ((s.inertDomains & SERVICE_MUTATION_DOMAIN_POWER) ||
+            s.divergedDomains != SERVICE_MUTATION_DOMAIN_POWER ||
+            (s.checkedDomains & SERVICE_MUTATION_DOMAIN_POWER) == 0 ||
+            intent_readback_matches(&s)) return 14525;
+        // The same readable board at its default is a checked match.
+        r.snapshot.powerLimitCurrentmW = 80000;
+        r.controlState.powerLimitPct = 100;
+        s = compare_intent_to_readback(&r);
+        if ((s.inertDomains & SERVICE_MUTATION_DOMAIN_POWER) ||
+            (s.checkedDomains & SERVICE_MUTATION_DOMAIN_POWER) == 0 ||
+            s.divergedDomains != 0 || !intent_readback_matches(&s)) return 14526;
+    }
+
+    // Fans reported but control refused: Auto is NOT inert (a fan exists), so
+    // a manual policy another controller set is still an override.
+    {
+        ServiceResponse r = notebook_profile_response();
+        r.snapshot.fanSupported = 1;
+        r.snapshot.fanCount = 1;
+        r.snapshot.fanPolicy[0] = NVML_FAN_POLICY_MANUAL;
+        r.controlState.fanPolicyReadbackValid = 1;
+        IntentReadbackStatus s = compare_intent_to_readback(&r);
+        if ((s.inertDomains & SERVICE_MUTATION_DOMAIN_FAN) ||
+            (s.divergedDomains & SERVICE_MUTATION_DOMAIN_FAN) == 0) return 14527;
+    }
     return 0;
 }
