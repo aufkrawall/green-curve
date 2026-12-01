@@ -578,9 +578,15 @@ under the cursor; later launches restore the last validated normal placement.
   deliberately NOT given a tolerance: its verdict is intent identity, and a
   tolerance derived from the live curve would let the tick flip with boost.
   Log: `capture_gui_apply_settings: no field change; loaded slot=... ->
-  <outcome> (<mismatch detail>)`. Tests 14707-14709. Open: the Apply enable
-  (F-PENDING) does not consult this verdict for a legacy-loaded slot, so a
-  slot that differs only outside the editor fields would leave Apply greyed.
+  <outcome> (<mismatch detail>)`. Tests 14707-14709. The Apply enable
+  (F-PENDING) asks the same verdict for a legacy-loaded personal slot
+  (`gui_editor_loaded_legacy_slot_pending()` -> `GUI_PENDING_PROFILE`), from
+  an ownership read cached at attach (`guiEditorLegacySlotOwnership`, dropped
+  on every attach and reset), so a slot the tray does not tick never leaves
+  Apply greyed even when it differs only outside the fields (lock anchor
+  tracking, point provenance at equal MHz, fan ownership). Log:
+  `editor base: legacy slot=N verdict=...` (change-gated). The Apply itself
+  still re-reads the slot from disk.
 - The pending refresh is change-gated: an identical summary returns before any
   `InvalidateRect`, and a real change invalidates only the controls whose bit
   flipped plus, for a curve or lock change, the graph band. Every genuine edit

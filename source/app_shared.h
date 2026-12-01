@@ -802,6 +802,12 @@ struct AppData {
     int guiEditorBaseMode;
     int guiEditorBaseSlot;
     DesiredSettings guiEditorBaseRecord;
+    // A legacy-loaded personal slot's drift-free ownership read
+    // (PROFILE_READ_FOR_OWNERSHIP), taken once at attach so the Apply enable
+    // can ask the tray tick's question on every refresh without a disk read.
+    // Meaningful only in GUI_EDITOR_BASE_LOADED_LEGACY with a slot.
+    bool guiEditorLegacySlotOwnershipValid;
+    DesiredSettings guiEditorLegacySlotOwnership;
     bool serviceControlStateValid;
     ControlState serviceControlState;
     // Main-thread-owned authority model.  Pipe/SCM workers may only post

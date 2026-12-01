@@ -253,6 +253,24 @@ def check_pending_changes(ctx, require_text, forbid_text):
                  "a no-change Apply is reported as status, not an error dialog")
     require_text(dispatch_h, "requestedSlot = captureResult.loadedSlotApplied;",
                  "a loaded slot applied on its own is claimed as that slot")
+    # The Apply enable asks the same slot verdict for a legacy-loaded slot, so
+    # a slot the tray does not tick never leaves Apply greyed.
+    base_cpp = _p(ctx, "gui_editor_base.cpp")
+    require_text(pending_cpp,
+                 "if (gui_editor_loaded_record_pending() || gui_editor_loaded_legacy_slot_pending())",
+                 "a legacy-loaded slot the service does not run exactly enables Apply")
+    require_text(base_cpp, "sizeof(readErr), PROFILE_READ_FOR_OWNERSHIP)",
+                 "the cached legacy slot is the drift-free ownership read")
+    require_text(base_cpp, "return outcome == GUI_APPLY_NO_CHANGE_APPLY_LOADED_SLOT;",
+                 "the Apply enable uses the same slot verdict as a no-change Apply")
+    require_text(base_cpp,
+                 "g_app.guiEditorLegacySlotOwnershipValid = false;\n"
+                 "    if (mode == GUI_EDITOR_BASE_LOADED_LEGACY",
+                 "every attach drops the previous slot's cached read")
+    require_text(base_cpp,
+                 "g_app.guiEditorBaseSlot = 0;\n"
+                 "    g_app.guiEditorLegacySlotOwnershipValid = false;",
+                 "a reset drops the cached slot read")
     require_text(capture_cpp,
                  "const GuiApplyNoChangeOutcome outcome = gui_apply_no_change_from_loaded_slot();",
                  "a no-change Apply with a loaded slot asks the exact slot verdict")

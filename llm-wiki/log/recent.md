@@ -28,6 +28,9 @@ rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
   authoritative service view. A reviewer concern that Apply stays greyed for
   a lock-only difference did not hold: the locked-tail points differ in the
   point diff (the reported log shows `points=51 firstCi=76` after Load).
+- Gap closed at the maintainer's request: a legacy-loaded slot now feeds the
+  same verdict into the Apply enable (cached ownership read at Load/Save), so
+  differences outside the editor fields no longer leave Apply greyed.
 - GUI paths compiled and gated only; not verified on screen.
 
 ## 2026-12-01: Review fixes for the day's sensor, quick-switch and readback work

@@ -7,6 +7,7 @@
 // before main_shell.cpp, whose capture paths use it.
 
 #include "gui_editor_base_policy.h"
+#include "gui_apply_shape_policy.h"
 
 static void gui_editor_base_clear_typed() {
     memset(g_app.guiCurvePointTyped, 0, sizeof(g_app.guiCurvePointTyped));
@@ -25,6 +26,23 @@ static void gui_editor_base_attach(const DesiredSettings* record, int slot, cons
     g_app.guiEditorBaseMode = (int)mode;
     g_app.guiEditorBaseSlot = slot;
     if (mode == GUI_EDITOR_BASE_LOADED_RECORD) g_app.guiEditorBaseRecord = *record;
+    // A legacy record fills the editor fields and leaves no base, so the slot
+    // verdict (gui_apply_no_change_outcome()) needs the slot as the tray tick
+    // reads it: drift-free, not projected onto the live curve like `record`.
+    g_app.guiEditorLegacySlotOwnershipValid = false;
+    if (mode == GUI_EDITOR_BASE_LOADED_LEGACY && slot >= 1 && slot <= CONFIG_NUM_SLOTS &&
+        g_app.configPath[0]) {
+        char readErr[160] = {};
+        auto owned = std::make_unique<DesiredSettings>();
+        if (load_profile_from_config(g_app.configPath, slot, owned.get(), readErr,
+                sizeof(readErr), PROFILE_READ_FOR_OWNERSHIP)) {
+            g_app.guiEditorLegacySlotOwnership = *owned;
+            g_app.guiEditorLegacySlotOwnershipValid = true;
+        } else {
+            debug_log("editor base: slot %d ownership read failed; Apply enable uses fields only (%s)\n",
+                slot, readErr[0] ? readErr : "-");
+        }
+    }
     gui_editor_base_clear_typed();
     int captured = 0, explicitPoints = 0;
     for (int ci = 0; ci < VF_NUM_POINTS; ++ci) {
@@ -46,6 +64,7 @@ static void gui_editor_base_reset(const char* why) {
             g_app.guiEditorBaseSlot, why ? why : "reset");
     g_app.guiEditorBaseMode = GUI_EDITOR_BASE_ACTIVE;
     g_app.guiEditorBaseSlot = 0;
+    g_app.guiEditorLegacySlotOwnershipValid = false;
     gui_editor_base_clear_typed();
 }
 
@@ -72,6 +91,37 @@ static bool gui_editor_loaded_record_pending() {
     char detail[192] = {};
     return !desired_settings_match_active_service_intent(&g_app.guiEditorBaseRecord,
         &g_app.serviceActiveDesired, detail, sizeof(detail));
+}
+
+// The same question for a legacy-loaded personal slot, asked the way the tray
+// tick and a no-change Apply ask it (gui_apply_no_change_outcome(), relaxed
+// ownership match): true when Apply would send the loaded slot. Its record is
+// the editor fields, so the field diff usually sees a difference first; this
+// covers what the fields cannot show (lock anchor tracking, point provenance
+// at equal MHz, fan ownership) and keeps Apply reachable for a slot the tray
+// does not tick.
+static bool gui_editor_loaded_legacy_slot_pending() {
+    if (g_app.guiEditorBaseMode != GUI_EDITOR_BASE_LOADED_LEGACY) return false;
+    const bool sharedLoaded = g_app.loadedSharedSlot >= 1 &&
+        g_app.loadedSharedSlot <= CONFIG_NUM_SLOTS;
+    GuiApplyNoChangeInputs in = {};
+    in.loadedSlot = sharedLoaded ? 0 : g_app.guiEditorBaseSlot;
+    in.maxSlots = CONFIG_NUM_SLOTS;
+    in.serviceAuthoritative = g_app.serviceSnapshotAuthoritative;
+    in.activeIntentKnown = g_app.serviceActiveDesiredValid;
+    in.slotReadable = g_app.guiEditorLegacySlotOwnershipValid;
+    char detail[192] = {};
+    if (in.loadedSlot >= 1 && in.slotReadable && in.activeIntentKnown) {
+        in.slotMatchesActive = desired_settings_match_active_service_intent(
+            &g_app.guiEditorLegacySlotOwnership, &g_app.serviceActiveDesired,
+            detail, sizeof(detail), true);
+    }
+    const GuiApplyNoChangeOutcome outcome = gui_apply_no_change_outcome(in);
+    debug_log_on_change("editor base: legacy slot=%d verdict=%s (authoritative=%d activeIntent=%d readable=%d matches=%d detail=%s)\n",
+        g_app.guiEditorBaseSlot, gui_apply_no_change_outcome_name(outcome),
+        in.serviceAuthoritative ? 1 : 0, in.activeIntentKnown ? 1 : 0,
+        in.slotReadable ? 1 : 0, in.slotMatchesActive ? 1 : 0, detail[0] ? detail : "-");
+    return outcome == GUI_APPLY_NO_CHANGE_APPLY_LOADED_SLOT;
 }
 
 // The request on the editor's base, or *used = false when there is none (the
