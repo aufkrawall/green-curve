@@ -792,6 +792,9 @@ struct AppData {
     // lockout (what failed, and whether the clocks were recovered to stock).
     ServiceAutoApplyFailure serviceAutoApplyFailure;
     ServiceFanFault serviceFanFault;  // v39: the last fan the service handed back
+    // v40: the service's own reading (service process) or the last adopted
+    // snapshot's (GUI); see main_service_live_sensors.cpp, live_sensor_strip.h.
+    ServiceLiveSensors liveSensors;
     bool serviceActiveDesiredValid;
     DesiredSettings serviceActiveDesired;
     // The editor's base record (gui_editor_base.cpp): guiEditorBaseRecord is

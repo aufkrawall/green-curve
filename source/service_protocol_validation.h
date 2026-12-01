@@ -369,6 +369,7 @@ static inline void validate_service_snapshot_for_ipc(ServiceSnapshot* s) {
     for (gc_u8& reservedByte : s->autoApplyFailure.reserved) reservedByte = 0;
     s->autoApplyFailure.detail[sizeof(s->autoApplyFailure.detail) - 1] = '\0';
     if (!service_fan_fault_wire_valid(&s->fanFault)) s->fanFault = ServiceFanFault{};  // v39: void, never misattribute
+    if (!service_live_sensors_wire_valid(&s->liveSensors)) s->liveSensors = ServiceLiveSensors{};  // v40: unread, never 0
     if (s->adapterCount > MAX_GPU_ADAPTERS) s->adapterCount = MAX_GPU_ADAPTERS;
     if (s->selectedAdapterIndex >= MAX_GPU_ADAPTERS) s->selectedAdapterIndex = 0;
     for (unsigned int i = 0; i < s->adapterCount && i < MAX_GPU_ADAPTERS; i++) {
@@ -428,6 +429,7 @@ static inline bool validate_service_state_envelope_for_ipc(
             (unsigned int)sizeof(snapshot->ownerUser)) ||
         !service_auto_apply_failure_wire_valid(&snapshot->autoApplyFailure) ||
         !service_fan_fault_wire_valid(&snapshot->fanFault)) return false;
+    if (!service_live_sensors_wire_valid(&snapshot->liveSensors)) return false;  // v40
     for (unsigned int i = 0; i < snapshot->adapterCount; ++i) {
         if (!service_wire_string_is_terminated(snapshot->adapters[i].name,
                 (unsigned int)sizeof(snapshot->adapters[i].name)) ||
@@ -672,6 +674,7 @@ static inline bool service_snapshot_is_zero(const ServiceSnapshot& snapshot) {
     if (!service_scalar_array_is_zero(snapshot.autoApplyFailure.reserved) ||
         !service_scalar_array_is_zero(snapshot.autoApplyFailure.detail)) return false;
     if (!service_fan_fault_is_zero(snapshot.fanFault)) return false;
+    if (!service_live_sensors_is_zero(snapshot.liveSensors)) return false;
     return service_gpu_health_is_zero(snapshot.health);
 }
 

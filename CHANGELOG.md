@@ -47,7 +47,7 @@ Quick profile switching while tuning, Linux readback warnings that are accurate 
 
 ### Compatibility notes
 
-Existing configuration and profiles remain compatible.
+Existing configuration and profiles remain compatible. App and background service (Linux daemon) move to protocol v40; update them together.
 
 ### Downloads and verification
 

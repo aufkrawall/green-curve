@@ -1,5 +1,51 @@
 # GPU Backend
 
+## Live sensors and the estimated core voltage (2026-12-01)
+
+Source anchors: `source/service_live_sensors.h` (protocol v40 record),
+`source/vf_voltage_estimate_policy.h`, `source/main_service_live_sensors.cpp`
+(Windows service), `source/linux_daemon_live_sensors.h` (Linux daemon),
+`tests/live_sensor_tests.cpp` (14570-14590).
+
+- **What crosses the wire.** `ServiceSnapshot::liveSensors` carries the current
+  graphics and memory clock (NVML `nvmlDeviceGetClock(..., CURRENT)`, MHz in
+  NVML's own unit), board power draw (mW), GPU and memory utilization (%), and
+  per-fan masks saying which `fanPercent[]` / `fanRpm[]` entries were actually
+  measured. Each scalar counts only with its `validMask` bit: an unsupported or
+  failed getter leaves the bit clear and the value 0, and every client shows
+  "unavailable", never a measured 0. Temperature and the current power limit
+  were already in the snapshot.
+- **Trust rules.** `service_live_sensors_wire_valid()` refuses a value without
+  its bit, unknown bits, utilization above 100 and fan bits past
+  `MAX_GPU_FANS`. The client canonicalizer voids an invalid record (nothing is
+  attributed), the envelope validator refuses it, and a stateless refusal must
+  carry an all-zero record (`service_snapshot_is_zero()`).
+- **Cadence, no new loops.** Linux reads in `populate_snapshot()` on every
+  state request, i.e. the TUI's existing 1 s refresh and each CLI read. Windows
+  reads inside the telemetry request the GUI already sends every second
+  (`service_refresh_telemetry_for_request()`, runtime lock held), with a 500 ms
+  minimum interval so several clients asking at once do not multiply NVML
+  calls; a full snapshot republishes the last reading. Fan masks come from the
+  last `nvml_read_fans()` (Windows) or the same read (Linux, which now also reads
+  the tach with `nvmlDeviceGetFanSpeedRPM`).
+- **No voltage on the wire, by design.** NVML has no core-voltage getter on
+  either platform. Clients ESTIMATE it with
+  `vf_estimate_active_voltage()`: the lowest-voltage populated live VF point
+  whose rounded MHz is >= the current graphics clock, i.e. the point the
+  driver needs for that clock. Under a FLATTEN lock every clock at or below the
+  knee maps to at most the knee voltage. Results: `ok` (point, mV, point MHz),
+  `no-clock`, `no-curve`, `above-curve` (the clock exceeds every live point;
+  never guessed). Always labelled "est." / "estimated ... not measured"; the
+  driver may add a margin the table does not show, and the curve and clock are
+  two reads. Windows estimates against the VF table it displays (`g_app.curve`),
+  Linux against the snapshot's.
+- Diagnostics: one `service live sensors: available=0x..` (Windows) /
+  `daemon live sensors: available=0x..` (Linux) line per change of which
+  readings work, never per refresh.
+- Open: real-hardware confirmation of the estimate against an external
+  voltage reading on a Pascal notebook under FLATTEN; NVML utilization on
+  boards that refuse it is expected to read as unavailable.
+
 ## Live VF GPU-offset startup lock-sentinel invariant (2026-11-28)
 
 Source anchors: `source/app_shared.h`, `source/vf_live_offset_policy.h`,

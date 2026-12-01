@@ -5,6 +5,20 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2026-12-01: Live sensor record (protocol v40) and the voltage estimate
+
+- Same notebook report: the user undervolts with FLATTEN and cannot see the
+  voltage actually used. NVML has no voltage getter, so the snapshot now
+  carries live clocks, power draw, utilization and per-fan measurement masks
+  (`ServiceLiveSensors`, protocol v40), and clients estimate the voltage from
+  the live VF curve (`vf_voltage_estimate_policy.h`). Producers reuse the
+  existing telemetry cadence (Linux state read; Windows telemetry request with
+  a 500 ms floor). Tests 14570-14590. Details: gpu-backend.md, "Live sensors
+  and the estimated core voltage".
+- Not verified on hardware: NVML clock/power/utilization reads on the Pascal
+  notebook (no power target there, so draw may still read), and how close the
+  estimate is to the real core voltage.
+
 ## 2026-12-01: Quick profile slot switching (Windows and Linux)
 
 - Same notebook report asked for faster profile switching while tuning.

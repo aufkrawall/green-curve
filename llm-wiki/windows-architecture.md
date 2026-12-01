@@ -234,8 +234,12 @@ comparison.
 ### Protocol constants
 
 - Magic: `0x47535643u` (`"GSVC"`)
-- Protocol version `38` uses a reserved response byte for the startup GPU topology binding.
-  The request is 5096 bytes and the response is 19568 bytes. Both peers must use the same version.
+- Protocol version `40` (2026-12-01) appends `ServiceLiveSensors` (32 bytes:
+  current graphics/memory clock, power draw, utilization, per-fan duty/tach
+  validity) to `ServiceSnapshot` (4600 bytes); see gpu-backend.md, "Live
+  sensors and the estimated core voltage". v39 appended `ServiceFanFault`, v38
+  used a reserved response byte for the startup GPU topology binding.
+  The request is 5096 bytes and the response is 19728 bytes. Both peers must use the same version.
 - Earlier changes (v20 added Blackwell XBAR clock/MSVDD, v21 SYS clock,
   v22 VIDEO clock, v23 native zero-RPM curve intent, v24 assigned a reserved
   fan-curve byte to its independent fan-off gap, and v25 carries real active

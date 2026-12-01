@@ -138,6 +138,9 @@ static bool service_refresh_telemetry_for_request(char* detail, size_t detailSiz
         }
     }
 
+    // v40 live sensors for the GUI strip (main_service_live_sensors.cpp).
+    service_refresh_live_sensors();
+
     // Live ClkDomains scalars (XBAR clock/MSVDD, SYS, VIDEO): the Advanced
     // dialog renders these once per second, so refresh them here under the
     // runtime lock with a >= 1 s throttle.  xbar_refresh_live_state() is a

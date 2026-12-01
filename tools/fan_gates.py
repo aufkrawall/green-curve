@@ -599,6 +599,14 @@ def check_fan_fault_reporting(ctx, require_text, forbid_text, require_order):
                  "the canonicalizer voids a malformed fan fault record")
     require_text(validation_h, "!service_fan_fault_wire_valid(&snapshot->fanFault)) return false;",
                  "the strict envelope check refuses a malformed fan fault record")
+    # The v40 live sensor record (service_live_sensors.h) rides the same trust
+    # path: voided when malformed, refused by the strict check, zero on refusals.
+    require_text(validation_h, "if (!service_live_sensors_wire_valid(&s->liveSensors)) s->liveSensors = ServiceLiveSensors{};",
+                 "the canonicalizer voids a malformed live sensor record")
+    require_text(validation_h, "if (!service_live_sensors_wire_valid(&snapshot->liveSensors)) return false;",
+                 "the strict envelope check refuses a malformed live sensor record")
+    require_text(validation_h, "if (!service_live_sensors_is_zero(snapshot.liveSensors)) return false;",
+                 "a stateless refusal carries no live sensor readings")
     require_text(validation_h, "if (!service_fan_fault_is_zero(snapshot.fanFault)) return false;",
                  "a stateless refusal carries no fan fault")
     require_text(_p(ctx, "linux_daemon_snapshot_runtime.cpp"), "s->fanFault = ctl.fanFault;",

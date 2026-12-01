@@ -4,6 +4,8 @@
 // Included daemon shard: atomic Linux snapshot/control publication,
 // selected-GPU generation tracking, and mutation precondition validation.
 
+#include "linux_daemon_live_sensors.h"
+
 static void populate_snapshot(LinuxGpuController& ctl, ServiceSnapshot* s, ControlState* control) {
     memset(s, 0, sizeof(*s));
     if (control) memset(control, 0, sizeof(*control));
@@ -130,6 +132,7 @@ static void populate_snapshot(LinuxGpuController& ctl, ServiceSnapshot* s, Contr
             s->gpuTemperatureValid = true;
         }
     }
+    linux_daemon_read_live_sensors(ctl, s);  // v40
     if (ctl.gpu.nvml.getPowerLimit) {
         unsigned int p = 0;
         if (ctl.gpu.nvml.getPowerLimit(ctl.gpu.nvmlDevice, &p) == NVML_SUCCESS) s->powerLimitCurrentmW = (int)p;
@@ -151,8 +154,11 @@ static void populate_snapshot(LinuxGpuController& ctl, ServiceSnapshot* s, Contr
             for (unsigned int f = 0; f < fans && f < MAX_GPU_FANS; f++) {
                 // fanPercent is measured telemetry; fanTargetPercent is intent.
                 unsigned int pct = 0;
-                if (ctl.gpu.nvml.getFanSpeed && ctl.gpu.nvml.getFanSpeed(ctl.gpu.nvmlDevice, f, &pct) == NVML_SUCCESS)
+                if (ctl.gpu.nvml.getFanSpeed && ctl.gpu.nvml.getFanSpeed(ctl.gpu.nvmlDevice, f, &pct) == NVML_SUCCESS) {
                     s->fanPercent[f] = pct;
+                    s->liveSensors.fanPercentValidMask |= 1u << f;
+                }
+                linux_daemon_read_fan_rpm(ctl, s, f);
                 if (f < hardware.fanCount) {
                     s->fanPolicy[f] = hardware.fanPolicy[f];
                     s->fanTargetPercent[f] = hardware.fanTargetPercent[f];
