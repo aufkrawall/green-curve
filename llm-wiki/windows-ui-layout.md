@@ -537,6 +537,21 @@ under the cursor; later launches restore the last validated normal placement.
   to an empty summary. Fan is skipped entirely on a GPU that reports no fans:
   Green Curve asserts no fan intent there and the controls are disabled, so the
   editor-vs-applied comparison has nothing to say.
+- **The applied baseline resolves zero-MHz intent points**
+  (`source/gui_applied_curve_baseline_policy.h`, used by
+  `capture_applied_curve_baseline()`). An `absolute_with_origin` slot carries
+  its GPU-offset projections and its lock tail as zero-MHz points; recording
+  only stored MHz left the baseline empty, so the clean draft seeded the lock
+  anchor from the boosted live plateau (Apply then sent e.g. 2962 for a
+  2957 MHz lock and the intent stopped matching its slot) and a power-only
+  edit became a full reapply. Zero-MHz points now resolve the way Load
+  resolves them (`gui_draft_desired_point_mhz()`): anchor and tail take the
+  lock target, projections take stock base + offset and keep their projection
+  flag. The Apply point diff (`gui_apply_curve_point_changed()`) treats two
+  projections as equal (the offset is its own domain), so a moving stock-base
+  estimate never counts as an edit; a typed point compares by MHz. Log:
+  `capture_applied_curve_baseline: owned=... explicit=... lock=...
+  projection=... unresolved=...` (change-gated). Tests 14700-14706.
 - The pending refresh is change-gated: an identical summary returns before any
   `InvalidateRect`, and a real change invalidates only the controls whose bit
   flipped plus, for a curve or lock change, the graph band. Every genuine edit

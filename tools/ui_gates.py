@@ -267,6 +267,17 @@ def check_pending_changes(ctx, require_text, forbid_text):
     forbid_text(pending_cpp, "displayed_curve_mhz(",
                 "the pending diff never compares against live curve readback, "
                 "which drifts under boost and temperature")
+    # The applied baseline resolves zero-MHz projections and the lock tail
+    # from intent (gui_applied_curve_baseline_policy.h); the policy is pure,
+    # so it cannot reach live readback, and the Apply point diff is its
+    # tested decision.
+    baseline_h = _p(ctx, "gui_applied_curve_baseline_policy.h")
+    require_text(capture_cpp, "applied_curve_baseline_point(",
+                 "the applied baseline is built by the tested policy")
+    forbid_text(baseline_h, "g_app.",
+                "the applied baseline policy never reads live readback")
+    require_text(baseline_h, "if (baselineMHz == 0) return true;",
+                 "an editor point with no applied baseline is a real change")
     require_text(pending_cpp, "bool identical = gui_pending_changes_equal(",
                  "the refresh is change-gated so stable telemetry repaints "
                  "nothing")

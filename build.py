@@ -4328,16 +4328,16 @@ def run_source_regression_checks():
         "static void capture_applied_curve_baseline(const DesiredSettings* desired)",
         "F-DRIFT-1: baseline is captured from intent (DesiredSettings), not live readback")
     require_text(main_runtime_capture_cpp,
-        "applied_set_curve_point_origin(i, desired->curvePointMHz[i],",
-        "F-DRIFT-1: baseline values come from the applied desired curve, not g_app.curve")
+        "applied_set_curve_point_origin(i, point.mhz, point.fromGpuOffset);",
+        "F-DRIFT-1: baseline values come from the resolved applied intent, not g_app.curve")
     # Fan-only apply detection compares the editor against the drift-free baseline,
     # NOT live readback, so expected boost drift on a pre-tail point can no longer
     # reclassify a fan-only change as a curve edit (the reported bug).
     require_text(main_runtime_capture_cpp,
-        "unsigned int baselineMHz = g_app.appliedCurveMHz[i];",
+        "const unsigned int baselineMHz = g_app.appliedCurveMHz[i];",
         "F-DRIFT-1: fan-only curve-change detection uses the drift-free baseline")
     require_text(main_runtime_capture_cpp,
-        "baselineMHz == 0 || full.curvePointMHz[i] != baselineMHz",
+        "if (gui_apply_curve_point_changed(full.curvePointMHz[i], editorProjected,",
         "F-DRIFT-1: a newly-owned point (no baseline) or an edited value still forces a full apply")
     # A sparse fan/power/memory apply carries no curve intent, so it must NOT
     # rewrite the baseline (which would drop the curve the service still holds).

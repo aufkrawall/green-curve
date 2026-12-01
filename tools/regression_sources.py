@@ -65,6 +65,7 @@ REGRESSION_SOURCES = (
     'capture_client_lock_tests.cpp',
     'gui_observed_lock_tests.cpp',
     'gui_draft_desired_tests.cpp',
+    'gui_applied_curve_baseline_tests.cpp',
     'capture_memory_clock_tests.cpp',
     'gui_editor_base_tests.cpp',
     'profile_pin_observation_tests.cpp',

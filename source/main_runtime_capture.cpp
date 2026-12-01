@@ -1,4 +1,5 @@
 #include "gui_apply_shape_policy.h"
+#include "gui_applied_curve_baseline_policy.h"
 
 static void close_startup_sync_thread_handle() {
     if (g_app.hStartupSyncThread) {
@@ -15,6 +16,9 @@ static void refresh_oc_range_hints();
 // at a point: the apply verification already treats a difference within one step
 // as on target, and the lock diff below has to agree.
 static unsigned int curve_point_verify_tolerance_mhz(int pointIndex);
+// Also in main_runtime_gpu.cpp: the stock base a zero-MHz projection of the
+// applied intent resolves from.
+static int curve_stock_base_khz_for_point(int pointIndex);
 
 // The window half of populate_global_controls(): push the adopted values into
 // the edit boxes and derive their enable gates.  Never reached by the service.
@@ -157,20 +161,33 @@ static int displayed_curve_khz(unsigned int rawFreq_kHz) {
 // fan-only apply detection, or a saved profile. Populated exclusively from intent
 // (the DesiredSettings), never from live readback. Call only for real curve applies
 // (skip fan-only requests, which carry no curve intent).
+//
+// Zero-MHz projections and lock-tail points (absolute_with_origin records)
+// resolve through gui_applied_curve_baseline_policy.h, the same way Load puts
+// them into the editor, so the baseline never falls back to live readback.
 static void capture_applied_curve_baseline(const DesiredSettings* desired) {
     if (!desired) return;
     int owned = 0;
+    int counts[APPLIED_CURVE_BASELINE_UNRESOLVED + 1] = {};
+    int firstUnresolvedCi = -1;
     for (int i = 0; i < VF_NUM_POINTS; i++) {
-        if (desired->hasCurvePoint[i] && desired->curvePointMHz[i] > 0) {
-            applied_set_curve_point_origin(i, desired->curvePointMHz[i],
-                desired->curvePointFromGpuOffset[i]);
-            owned++;
-        } else {
-            applied_set_curve_point_origin(i, 0, false);
-        }
+        const int offsetComp = desired->hasGpuOffset
+            ? gpu_offset_component_mhz_for_point(i, desired->gpuOffsetMHz,
+                  desired->gpuOffsetExcludeLowCount)
+            : 0;
+        const AppliedCurveBaselinePoint point = applied_curve_baseline_point(
+            *desired, i, (long long)curve_stock_base_khz_for_point(i), offsetComp);
+        counts[point.source]++;
+        if (point.source == APPLIED_CURVE_BASELINE_UNRESOLVED && firstUnresolvedCi < 0)
+            firstUnresolvedCi = i;
+        applied_set_curve_point_origin(i, point.mhz, point.fromGpuOffset);
+        if (point.mhz) owned++;
     }
-    debug_log("capture_applied_curve_baseline: owned=%d point74=%u point75=%u point76=%u lockCi=%d lockMHz=%u\n",
-        owned, g_app.appliedCurveMHz[74], g_app.appliedCurveMHz[75], g_app.appliedCurveMHz[76],
+    debug_log_on_change("capture_applied_curve_baseline: owned=%d explicit=%d lock=%d projection=%d unresolved=%d firstUnresolvedCi=%d point74=%u point75=%u point76=%u lockCi=%d lockMHz=%u\n",
+        owned, counts[APPLIED_CURVE_BASELINE_EXPLICIT], counts[APPLIED_CURVE_BASELINE_LOCK],
+        counts[APPLIED_CURVE_BASELINE_PROJECTION], counts[APPLIED_CURVE_BASELINE_UNRESOLVED],
+        firstUnresolvedCi,
+        g_app.appliedCurveMHz[74], g_app.appliedCurveMHz[75], g_app.appliedCurveMHz[76],
         desired->hasLock ? desired->lockCi : -1, desired->hasLock ? desired->lockMHz : 0u);
 }
 
@@ -275,10 +292,14 @@ static bool capture_gui_apply_settings(DesiredSettings* desired, OcApplyBaseline
             }
             if (inLockedTail) continue;  // lock/tail handled by lockChanged below
         }
-        unsigned int baselineMHz = g_app.appliedCurveMHz[i];
-        if (baselineMHz == 0 || full.curvePointMHz[i] != baselineMHz) {
-            debug_log("capture_gui_apply_settings: curve change ci=%d editor=%u baseline=%u (drift-free)\n",
-                i, full.curvePointMHz[i], baselineMHz);
+        const unsigned int baselineMHz = g_app.appliedCurveMHz[i];
+        const bool baselineProjected = g_app.appliedCurveFromGpuOffset[i];
+        const bool editorProjected = full.curvePointFromGpuOffset[i] != 0;
+        if (gui_apply_curve_point_changed(full.curvePointMHz[i], editorProjected,
+                baselineMHz, baselineProjected)) {
+            debug_log("capture_gui_apply_settings: curve change ci=%d editor=%u%s baseline=%u%s (drift-free)\n",
+                i, full.curvePointMHz[i], editorProjected ? "(projected)" : "",
+                baselineMHz, baselineProjected ? "(projected)" : "");
             curveUnchanged = false;
             break;
         }

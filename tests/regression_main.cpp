@@ -1087,6 +1087,10 @@ int run_gui_observed_lock_tests();
 // The editor draft a loaded profile declares: the lock anchor holds the lock
 // target (tests/gui_draft_desired_tests.cpp, 12300-12305).
 int run_gui_draft_desired_tests();
+// The drift-free applied VF baseline resolves zero-MHz projections and the
+// lock tail, and the Apply point diff compares projections by intent
+// (tests/gui_applied_curve_baseline_tests.cpp, 14700-14706).
+int run_gui_applied_curve_baseline_tests();
 // Memory offset read from the running memory clock in passive capture
 // (tests/capture_memory_clock_tests.cpp, 12306-12319).
 int run_capture_memory_clock_tests();
@@ -2889,6 +2893,10 @@ static int run_all_tests(int argc, char** argv) {
     if (int draftDesiredFailure = run_gui_draft_desired_tests()) {
         fprintf(stderr, "editor draft lock anchor regression failed: %d\n", draftDesiredFailure);
         return draftDesiredFailure;
+    }
+    if (int appliedBaselineFailure = run_gui_applied_curve_baseline_tests()) {
+        fprintf(stderr, "applied curve baseline regression failed: %d\n", appliedBaselineFailure);
+        return appliedBaselineFailure;
     }
     if (int memoryClockFailure = run_capture_memory_clock_tests()) {
         fprintf(stderr, "capture memory clock regression failed: %d\n", memoryClockFailure);

@@ -5,6 +5,19 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2026-12-01: Power-only Apply lost the slot tick (Windows)
+
+- Observed: after a logon apply of an `absolute_with_origin` slot, a
+  power-limit-only Apply ran as a full reapply (`curve change ci=70
+  baseline=0`) and sent the live plateau as the lock target (2962 for a
+  2957 MHz lock). The service then reported the intent as ad-hoc (`lock
+  differs`), and a later Apply after Load reported "No changes to apply"
+  because the GUI lock diff allows one grid step.
+- Root cause: the applied baseline dropped zero-MHz projection and tail
+  points. Fixed in `gui_applied_curve_baseline_policy.h`; details in
+  windows-ui-layout.md ("The applied baseline resolves zero-MHz intent
+  points").
+
 ## 2026-12-01: Review fixes for the day's sensor, quick-switch and readback work
 
 - Windows profile-row `<`/`>` quick switch removed at the maintainer's request

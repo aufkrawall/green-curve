@@ -42,6 +42,7 @@ Live sensors and quick profile switching while tuning, Linux readback warnings t
 
 ### Fixed
 
+- **Windows power limit changes on an applied profile:** changing only the power limit no longer reapplies the whole curve or nudges the lock to the live boost clock, so the tray keeps the profile ticked.
 - **Linux hard pin status:** the TUI and live dump no longer report "HW OVERRIDDEN" when the GPU's temperature changes after a hard-pinned profile is applied.
 - **Linux notebooks without power or fan control:** applying a saved profile no longer leaves the TUI showing "READBACK PARTIAL".
 - **Linux TUI in a maximized window:** buttons next to the VF and fan graphs click where they are drawn again, also in terminals that render graph characters with a fallback font.
