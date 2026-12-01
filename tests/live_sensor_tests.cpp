@@ -8,6 +8,7 @@
 #include "gpu_core.h"
 #include "service_protocol.h"
 #include "vf_voltage_estimate_policy.h"
+#include "main_layout_policy.h"
 
 #include <cstddef>
 #include <cstring>
@@ -121,7 +122,22 @@ int wire_record() {
 
 }  // namespace
 
+// The Windows graph header holds two child-window rows (GPU selector, live
+// sensor checkbox); everything the parent paints -- plot, in-flight banner --
+// starts below both, and the plot keeps a usable height at the minimum graph.
+int windows_header_rows() {
+    if (MAIN_LAYOUT_GRAPH_TOP_MARGIN_LOGICAL !=
+            MAIN_LAYOUT_GRAPH_SELECTOR_ROW_LOGICAL + MAIN_LAYOUT_GRAPH_SENSOR_ROW_LOGICAL ||
+        MAIN_LAYOUT_GRAPH_SENSOR_ROW_LOGICAL < 20 || MAIN_LAYOUT_GRAPH_SELECTOR_ROW_LOGICAL < 35)
+        return 14591;
+    // draw_graph()'s bottom margin is 55 logical px.
+    if (MAIN_LAYOUT_GRAPH_MIN_HEIGHT_LOGICAL - MAIN_LAYOUT_GRAPH_TOP_MARGIN_LOGICAL - 55 < 120)
+        return 14592;
+    return 0;
+}
+
 int run_live_sensor_tests() {
     if (int failure = voltage_estimate()) return failure;
+    if (int failure = windows_header_rows()) return failure;
     return wire_record();
 }

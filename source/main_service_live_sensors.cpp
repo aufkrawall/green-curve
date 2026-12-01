@@ -10,6 +10,8 @@
 // timer or poll loop.  A short minimum interval keeps several clients asking
 // at once from multiplying NVML calls.
 
+#include "live_sensor_strip.h"
+
 static const ULONGLONG SERVICE_LIVE_SENSOR_MIN_INTERVAL_MS = 500;
 static ULONGLONG g_serviceLiveSensorsReadTickMs = 0;
 
@@ -69,4 +71,56 @@ static ServiceLiveSensors service_live_sensors_for_snapshot() {
         if (g_app.readback.fan.rpm[fan]) live.fanRpmValidMask |= 1u << fan;
     }
     return live;
+}
+
+// The readout live_sensor_strip.h formats, from this process's state: the
+// service's own reading in the service (the --dump file), the last adopted
+// snapshot in the GUI (the graph header row).  Going through a snapshot view
+// keeps the validity rules in live_sensor_readout(), shared with Linux.
+static LiveSensorReadout live_sensor_readout_from_app() {
+    auto view = std::make_unique<ServiceSnapshot>();
+    memset(view.get(), 0, sizeof(*view));
+    view->initialized = g_app.loaded ? 1 : 0;
+    view->liveSensors = app_is_service_process() ? service_live_sensors_for_snapshot()
+                                                 : g_app.liveSensors;
+    view->gpuTemperatureValid = g_app.gpuTemperatureValid;
+    view->gpuTemperatureC = g_app.gpuTemperatureC;
+    view->fanCount = g_app.fanCount;
+    view->fanSupported = g_app.fanSupported;
+    view->powerLimitCurrentmW = g_app.powerLimitCurrentmW;
+    view->health.availableMutationDomains =
+        gpu_capability_available_domains(&g_app.gpuCapability);
+    // "No fan control" needs the probe's evidence, as on the wire.
+    view->health.capabilityDomainsPacked = gpu_capability_pack_domains(&g_app.gpuCapability);
+    view->health.capabilityMemoryTopology = (gc_u8)g_app.gpuCapability.memoryTopology;
+    for (unsigned int i = 0; i < MAX_GPU_FANS; ++i) {
+        view->fanPercent[i] = g_app.fanPercent[i];
+        view->fanRpm[i] = g_app.fanRpm[i];
+    }
+    return live_sensor_readout(view.get(), g_app.curve);
+}
+
+// The --json snapshot's live fields (one line in write_json_snapshot(), which
+// is at its size limit).  Unread values are null; the voltage is an estimate.
+// Service file commands are serialized, so one static buffer is enough.
+static const char* live_sensors_json_fields() {
+    static char json[512];
+    const LiveSensorReadout r = live_sensor_readout_from_app();
+    char gfx[16] = "null", mem[16] = "null", power[16] = "null", util[16] = "null",
+         est[16] = "null", point[16] = "null";
+    if (r.gfxValid) StringCchPrintfA(gfx, ARRAY_COUNT(gfx), "%u", r.gfxMHz);
+    if (r.memValid) StringCchPrintfA(mem, ARRAY_COUNT(mem), "%u", r.memMHz);
+    if (r.powerValid) StringCchPrintfA(power, ARRAY_COUNT(power), "%u", r.powermW);
+    if (r.utilValid) StringCchPrintfA(util, ARRAY_COUNT(util), "%u", r.utilPct);
+    if (r.volt.result == VF_VOLTAGE_ESTIMATE_OK) {
+        StringCchPrintfA(est, ARRAY_COUNT(est), "%u", r.volt.voltageMv);
+        StringCchPrintfA(point, ARRAY_COUNT(point), "%d", r.volt.pointIndex);
+    }
+    StringCchPrintfA(json, ARRAY_COUNT(json),
+        "  \"graphics_clock_mhz\": %s,\n  \"memory_clock_mhz\": %s,\n"
+        "  \"power_draw_mw\": %s,\n  \"gpu_util_pct\": %s,\n"
+        "  \"estimated_voltage_mv\": %s,\n  \"estimated_voltage_point\": %s,\n"
+        "  \"estimated_voltage_status\": \"%s\",\n  \"estimated_voltage_measured\": false,\n",
+        gfx, mem, power, util, est, point, vf_voltage_estimate_result_name(r.volt.result));
+    return json;
 }

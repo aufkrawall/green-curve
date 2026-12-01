@@ -627,6 +627,7 @@ static void gui_apply_ready_envelope(const ServiceResponse* response,
         // must not re-enable/repaint the entire editor/control tree each tick.
         sync_fan_ui_from_cached_state(redrawControls);
     }
+    gui_live_sensors_invalidate_if_changed();
     if (suppressRedraw) {
         UINT redrawFlags = RDW_INVALIDATE | RDW_ALLCHILDREN;
         if (needsFullRender || redrawControls)

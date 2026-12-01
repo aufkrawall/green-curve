@@ -1731,6 +1731,23 @@ def check_wndproc_stack_discipline(ctx, require_text, forbid_text):
                 "review session clears review in place rather than allocating a 190 KB stack temporary")
 
 
+def check_live_sensor_row(ctx, require_text, forbid_text):
+    """The Windows live sensor row repaints from adopted state and reads no
+    hardware: every adopted state (stable telemetry included) re-checks it, the
+    graph draws it, and its preference is read from config.ini once."""
+    require_text(_p(ctx, "gui_service_state.cpp"), "gui_live_sensors_invalidate_if_changed();",
+                 "every adopted service state re-checks the live sensor row")
+    require_text(_p(ctx, "ui_main_graph.cpp"), "gui_draw_live_sensor_row(hdc,",
+                 "the graph header draws the live sensor row")
+    require_text(_p(ctx, "gui_live_sensors.cpp"), "if (!g_guiLiveSensorsPrefLoaded) {",
+                 "the live sensor preference is read once, never per telemetry tick")
+    forbid_text(_p(ctx, "gui_live_sensors.cpp"), "g_nvml_api.",
+                "the GUI row formats adopted state and never reads NVML itself")
+    require_text(_p(ctx, "main_layout_policy.h"),
+                 "MAIN_LAYOUT_GRAPH_SELECTOR_ROW_LOGICAL + MAIN_LAYOUT_GRAPH_SENSOR_ROW_LOGICAL",
+                 "the graph's top margin covers both header child rows")
+
+
 def check_owner_drawn_text_is_literal(ctx, require_text, forbid_text):
     """Owner-drawn captions are literal text, never mnemonic markup.
 
@@ -1756,6 +1773,7 @@ def check_owner_drawn_text_is_literal(ctx, require_text, forbid_text):
 
 
 def check_all(ctx, require_text, forbid_text):
+    check_live_sensor_row(ctx, require_text, forbid_text)
     check_canonical_tui_documents(ctx, require_text, forbid_text)
     check_profile_draft_replacement(ctx, require_text)
     check_visibility_neutral_projection(ctx, require_text, forbid_text)

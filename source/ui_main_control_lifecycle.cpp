@@ -39,6 +39,7 @@ static void destroy_edit_controls(HWND hParent) {
     g_app.hFanModeCombo = nullptr;
     g_app.hFanCurveBtn = nullptr;
     g_app.hGpuSelectCombo = nullptr;
+    g_app.hLiveSensorsCheck = nullptr;
 }
 
 static void rebuild_edit_controls() {

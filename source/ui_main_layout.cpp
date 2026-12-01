@@ -366,6 +366,10 @@ static void main_layout_place_controls(
         gpuSelectX - gpuLabelW - dp(6), gpuSelectY + dp(3), gpuLabelW, dp(18));
     main_layout_move(&batch, g_app.hGpuSelectCombo,
         gpuSelectX, gpuSelectY, gpuSelectW, dp(220));
+    // Second header row: the live sensor toggle (gui_live_sensors.cpp).
+    main_layout_move(&batch, g_app.hLiveSensorsCheck, margin,
+        dp(MAIN_LAYOUT_GRAPH_SELECTOR_ROW_LOGICAL) + dp(1),
+        main_layout_labeled_checkbox_width(g_app.hLiveSensorsCheck, dp(20), dp(110)), dp(20));
 
     int ocY = plan.globalControlsY;
     int fieldW = dp(78);

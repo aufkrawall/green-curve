@@ -272,6 +272,7 @@ void init_dpi();
 #define PROFILE_EXPORT_ID 2050
 #define PROFILE_PREV_ID 2051
 #define PROFILE_NEXT_ID 2052
+#define LIVE_SENSORS_CHECK_ID 2053
 #define MACHINE_LOGON_MENU_RESTRICT_ID 2045
 // Base for the per-slot items in the "Shared profiles" popup menu (BASE+slot).
 #define SHARED_PROFILE_MENU_BASE 2400
@@ -421,6 +422,8 @@ struct AppData {
     HWND hProfileClearBtn;
     HWND hProfilePrevBtn;  // quick switch (gui_profile_quick_switch.cpp)
     HWND hProfileNextBtn;
+    HWND hLiveSensorsCheck;  // graph header sensor row (gui_live_sensors.cpp)
+    bool guiLiveSensorsVisible;  // config.ini [ui] live_sensors
     HWND hProfileLabel;
     HWND hProfileStateLabel;
     HWND hAppLaunchCombo;

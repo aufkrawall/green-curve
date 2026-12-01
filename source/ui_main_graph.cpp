@@ -149,6 +149,7 @@ static void draw_graph(HDC hdc, RECT* rc) {
             ? "Background service not responding. Live controls disabled."
             : "Background service not installed. Live controls disabled.";
         TextOutA(hdc, w / 2 - dp(170), h / 2 - dp(8), msg, (int)strlen(msg));
+        gui_live_sensors_forget_painted();
         RestoreDC(hdc, savedDc);
         return;
     }
@@ -158,6 +159,7 @@ static void draw_graph(HDC hdc, RECT* rc) {
         SetTextColor(hdc, COL_TEXT);
         const char* msg = "Background service running, waiting for GPU snapshot...";
         TextOutA(hdc, w / 2 - dp(150), h / 2 - dp(8), msg, (int)strlen(msg));
+        gui_live_sensors_forget_painted();
         RestoreDC(hdc, savedDc);
         return;
     }
@@ -465,6 +467,24 @@ static void draw_graph(HDC hdc, RECT* rc) {
         }
     }
     TextOutA(hdc, ml + dp(6), dp(4), info, (int)strlen(info));
+
+    // Second header row: live sensors right of their checkbox, and a ring on
+    // the VF point the voltage estimate names, so "where on the curve am I"
+    // is visible on the curve itself (estimate only: vf_voltage_estimate_policy.h).
+    unsigned int estimateMv = 0, estimateMHz = 0;
+    gui_draw_live_sensor_row(hdc, dp(MAIN_LAYOUT_SIDE_MARGIN_LOGICAL) + dp(126), w,
+                             &estimateMv, &estimateMHz);
+    POINT estimatePt = {};
+    if (estimateMv && estimateMHz && plot_point(estimateMHz, estimateMv, &estimatePt)) {
+        HPEN ringPen = CreatePen(PS_SOLID, dp(2), COL_CURVE_PINNED);
+        HPEN prevPen = (HPEN)SelectObject(hdc, ringPen);
+        HBRUSH prevBrush = (HBRUSH)SelectObject(hdc, GetStockObject(HOLLOW_BRUSH));
+        const int r = dp(7);
+        Ellipse(hdc, estimatePt.x - r, estimatePt.y - r, estimatePt.x + r + 1, estimatePt.y + r + 1);
+        SelectObject(hdc, prevBrush);
+        SelectObject(hdc, prevPen);
+        DeleteObject(ringPen);
+    }
 
     // Cleanup
     SelectObject(hdc, oldFont);

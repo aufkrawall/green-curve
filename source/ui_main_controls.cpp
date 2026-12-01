@@ -90,6 +90,7 @@ static void create_edit_controls(HWND hParent, HINSTANCE hInst) {
         gpuSelectX - gpuLabelW - dp(6), gpuSelectY + dp(3), gpuLabelW, dp(18),
         hParent, nullptr, hInst, nullptr);
     main_layout_register_static(MAIN_STATIC_GPU_LABEL, gpuLabel);
+    create_live_sensors_checkbox(hParent, hInst);
     g_app.hGpuSelectCombo = CreateWindowExA(
         0, "COMBOBOX", "",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST,

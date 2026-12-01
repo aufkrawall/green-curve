@@ -73,7 +73,8 @@ static bool is_themed_button_id(UINT id) {
 
 static bool is_themed_checkbox_id(UINT id) {
     return id == START_ON_LOGON_CHECK_ID || id == SERVICE_ENABLE_CHECK_ID ||
-           id == SHARE_ALL_USERS_CHECK_ID || is_fan_dialog_checkbox_id(id);
+           id == SHARE_ALL_USERS_CHECK_ID || id == LIVE_SENSORS_CHECK_ID ||
+           is_fan_dialog_checkbox_id(id);
 }
 
 static bool is_fan_dialog_checkbox_id(UINT id) {
@@ -101,6 +102,8 @@ static bool themed_checkbox_checked_state(UINT id, HWND hwnd) {
     if (id == START_ON_LOGON_CHECK_ID) return start_on_logon_enabled_cached();
 #endif
     if (id == SERVICE_ENABLE_CHECK_ID) return g_app.backgroundServiceInstalled;
+    // Its own source of truth, repainted on every toggle (gui_live_sensors.cpp).
+    if (id == LIVE_SENSORS_CHECK_ID) return g_app.guiLiveSensorsVisible;
     if (id == SHARE_ALL_USERS_CHECK_ID) {
         // Checked when the selected profile slot is BOTH published to the shared
         // bank AND the current all-users default logon profile (the coherent

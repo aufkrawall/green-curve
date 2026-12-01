@@ -575,6 +575,12 @@ static bool write_log_snapshot(const char* path, char* err, size_t errSize) {
     if (g_app.memOffsetRangeKnown) appendf(" (range %d..%d)", g_app.memClockOffsetMinMHz, g_app.memClockOffsetMaxMHz);
     appendf("\r\n");
     appendf("Power limit: %d%% (%d mW current / %d mW default)\r\n", g_app.powerLimitPct, g_app.powerLimitCurrentmW, g_app.powerLimitDefaultmW);
+    {   // Protocol v40 live sensors; the voltage is an estimate (live_sensor_strip.h).
+        LiveSensorStrip strip;
+        appendf("Live sensors: %s\r\n", live_sensor_strip_format(live_sensor_readout_from_app(), 200, &strip)
+            ? strip.text : "unavailable");
+        appendf("(core voltage estimated from the live VF curve and graphics clock, not measured)\r\n");
+    }
     appendf("\r\nGUI state\r\n=========\r\n");
     appendf("GUI GPU offset: %d MHz\r\n", g_app.guiGpuOffsetMHz);
     appendf("GUI GPU exclude low 70: %s\r\n", g_app.guiGpuOffsetExcludeLowCount > 0 ? "yes" : "no");
@@ -758,6 +764,7 @@ static bool write_json_snapshot(const char* path, char* err, size_t errSize) {
     append("  \"gpu_offset_mhz\": %d,\n", g_app.gpuClockOffsetkHz / 1000);
     append("  \"mem_offset_mhz\": %d,\n", mem_display_mhz_from_driver_khz(g_app.memClockOffsetkHz));
     append("  \"power_limit_pct\": %d,\n", g_app.powerLimitPct);
+    append("%s", live_sensors_json_fields());  // protocol v40 live sensors
     if (g_app.fanSupported) {
         if (g_app.fanIsAuto) append("  \"fan\": \"auto\",\n");
         else append("  \"fan\": %u,\n", g_app.fanPercent[0]);

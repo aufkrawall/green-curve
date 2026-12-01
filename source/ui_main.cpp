@@ -4,6 +4,9 @@
 // Before gui_mutation_worker.cpp: the queue drives the in-flight banner's
 // animation at both of its transitions, so the banner has to be defined first.
 #include "gui_apply_in_flight.cpp"
+// Defined in gui_live_sensors.cpp (after ui_pending_changes.cpp); the service
+// state adoption below repaints the sensor row through it.
+static void gui_live_sensors_invalidate_if_changed();
 #include "gui_mutation_worker.cpp"
 #include "gui_window_redraw.cpp"
 #include "gui_service_state.cpp"
@@ -17,6 +20,7 @@
 #include "gui_tray_visibility.cpp"
 #include "gui_selected_gpu_pnp.cpp"
 #include "ui_pending_changes.cpp"
+#include "gui_live_sensors.cpp"
 
 // ============================================================================
 // UAC Elevation

@@ -22,13 +22,17 @@ enum {
     MAIN_LAYOUT_GRAPH_PREFERRED_HEIGHT_LOGICAL = 420,
     MAIN_LAYOUT_GRAPH_MAX_HEIGHT_LOGICAL = 520,
     // The strip at the top of the graph area that carries no plot content.  It
-    // is draw_graph()'s top margin AND the row the GPU selector sits in, which
-    // is not a coincidence: the selector is a CHILD window, so it paints OVER
-    // the parent instead of being clipped by it.  Anything the parent draws up
-    // here ends up with the combo sitting inside it -- exactly how the
-    // in-flight banner first shipped, with the GPU selection bleeding through
-    // it.  One constant so the two cannot drift apart.
-    MAIN_LAYOUT_GRAPH_TOP_MARGIN_LOGICAL = 35,
+    // is draw_graph()'s top margin AND holds two rows of child windows: the GPU
+    // selector row, then the live sensor row (the "Live sensors" checkbox and
+    // the readout beside it, gui_live_sensors.cpp).  Not a coincidence: a
+    // CHILD window paints OVER the parent instead of being clipped by it, so
+    // anything the parent draws up here ends up with a control sitting inside
+    // it -- exactly how the in-flight banner first shipped, with the GPU
+    // selection bleeding through it.  One constant so they cannot drift apart.
+    MAIN_LAYOUT_GRAPH_SELECTOR_ROW_LOGICAL = 35,
+    MAIN_LAYOUT_GRAPH_SENSOR_ROW_LOGICAL = 22,
+    MAIN_LAYOUT_GRAPH_TOP_MARGIN_LOGICAL =
+        MAIN_LAYOUT_GRAPH_SELECTOR_ROW_LOGICAL + MAIN_LAYOUT_GRAPH_SENSOR_ROW_LOGICAL,
 };
 
 struct MainLayoutPlan {

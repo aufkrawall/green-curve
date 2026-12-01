@@ -5,6 +5,15 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2026-12-01: Windows live sensor row in the graph header
+
+- Second graph-header row under the GPU selector: "Live sensors" checkbox
+  (`[ui] live_sensors`), the shared readout beside it, and a ring on the
+  estimated VF point. `MAIN_LAYOUT_GRAPH_TOP_MARGIN_LOGICAL` now covers both
+  child rows so the in-flight banner and plot start below them. Details:
+  windows-ui-layout.md, "Live sensor row in the graph header".
+- Not verified on screen (no GDI automation); compiled and gated only.
+
 ## 2026-12-01: Linux TUI live sensor strip and live exports
 
 - Header row 2 (right of the GPU selector) shows the strip on every tab; `i`

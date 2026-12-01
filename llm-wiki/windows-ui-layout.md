@@ -1,5 +1,43 @@
 # Windows UI layout
 
+## Live sensor row in the graph header (2026-12-01)
+
+Source anchors: `source/gui_live_sensors.cpp`, `source/main_layout_policy.h`
+(`MAIN_LAYOUT_GRAPH_SELECTOR_ROW_LOGICAL`, `MAIN_LAYOUT_GRAPH_SENSOR_ROW_LOGICAL`),
+`source/ui_main_graph.cpp` (`draw_graph()`), `source/gui_service_state.cpp`
+(`gui_live_sensors_invalidate_if_changed()` after every adopted state).
+
+- **Where and why.** The graph header grew a second row (22 logical px) under
+  the GPU selector row: a themed "Live sensors" checkbox at the left, the
+  shared readout (`live_sensor_strip.h`, the same text the Linux TUI shows)
+  beside it, and a light-blue ring on the VF point the voltage estimate names.
+  It sits directly above the curve being edited and stays visible while the VF
+  grid and every scalar field below are edited; the graph absorbs the height
+  (it flexes 260..520 px), so no feature row moved. The checkbox is a child
+  window, so the row is part of `MAIN_LAYOUT_GRAPH_TOP_MARGIN_LOGICAL`
+  (selector row + sensor row): the in-flight banner and the plot both start
+  below it, the same reason the selector row was folded in originally.
+- **Toggle.** Unchecked hides the readout and the ring; the row and checkbox
+  stay. Remembered as `[ui] live_sensors` (default 1), read once per process
+  and written only on a click.
+- **Data and cadence.** Values come from the 1 s GUI telemetry the window
+  already requests (protocol v40 record, gpu-backend.md "Live sensors and the
+  estimated core voltage"); the estimate uses the GUI's own VF table
+  (`g_app.curve`). After each adopted state the row is invalidated only when
+  its text changed, and the graph only when the estimated point moved.
+  Unread values are drawn as `--` in the label colour; the voltage is always
+  `~N mV est. (pt N)`.
+- Diagnostics: `gui live sensors: preference loaded/shown/hidden` lines; the
+  service logs which readings work. The `--dump` file gains a `Live sensors:`
+  line and `--json` gains `graphics_clock_mhz`, `estimated_voltage_mv` and
+  related fields (null when unread, `estimated_voltage_measured: false`),
+  through `live_sensor_readout_from_app()` in `main_service_live_sensors.cpp`.
+- Tests: header-row policy 14591-14592 (`tests/live_sensor_tests.cpp`);
+  `check_live_sensor_row()` in `tools/ui_gates.py` pins the repaint hook, the
+  draw call, the read-once preference and that the row never reads NVML.
+- Not verified on screen: rendering at 100-200% scaling, the ring position, and
+  the checkbox's focus/keyboard behaviour (no GDI automation in the harness).
+
 ## UTF-8 to UTF-16 Win32 text rendering and logon status (2026-11-24)
 
 Source anchors: `source/platform.h`, `source/ui_control_projection.h`,

@@ -33,7 +33,7 @@ Quick profile switching while tuning, Linux readback warnings that are accurate 
 
 ### New
 
-- **Live sensors in the Linux TUI:** the header shows clocks, temperature, power, fan and an estimated core voltage on every tab (`i` toggles); `--dump-live` and `--json-live` include them.
+- **Live sensors:** clocks, temperature, power, fan and an estimated core voltage stay visible while editing (Windows graph header, Linux TUI header; toggleable), and `--dump-live`/`--json-live` include them.
 - **Quick profile switching:** `<` and `>` beside the slot (Windows profile row, Linux TUI footer or the `[` and `]` keys) load the previous or next saved profile in one step.
 
 ### Improved

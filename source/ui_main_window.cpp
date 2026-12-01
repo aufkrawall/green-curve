@@ -540,6 +540,8 @@ static GC_NOINLINE bool handle_main_window_command(HWND hwnd, WPARAM wParam) {
         open_fan_curve_dialog();
     } else if (LOWORD(wParam) == XBAR_ADVANCED_BTN_ID && HIWORD(wParam) == BN_CLICKED) {
         open_xbar_dialog();
+    } else if (LOWORD(wParam) == LIVE_SENSORS_CHECK_ID && HIWORD(wParam) == BN_CLICKED) {
+        gui_live_sensors_toggle();
     } else if (LOWORD(wParam) == START_ON_LOGON_CHECK_ID && HIWORD(wParam) == BN_CLICKED) {
         return handle_main_window_start_on_logon_click();
     } else if (LOWORD(wParam) == SHARE_ALL_USERS_CHECK_ID && HIWORD(wParam) == BN_CLICKED) {
