@@ -150,20 +150,28 @@ void draw_footer(TuiCanvas* c) {
     c->hline(1, bar.y, out->width, TUI_STYLE_BORDER);
 
     int y = bar.y;
+    // Quick switch: [<] SLOT n [>] loads the previous/next saved slot in one
+    // step on every tab (keys [ and ]); SLOT n itself opens the Profiles tab.
+    char profile[64] = {};
+    snprintf(profile, sizeof(profile), "SLOT %d", vm.currentSlot);
     if (out->breakpoint == TUI_BREAKPOINT_COMPACT) {
         c->button(TuiRect{2, y, 12, 1}, "REFRESH", ACTION_REFRESH);
         c->button(TuiRect{15, y, 17, 1}, "RESET GPU", ACTION_APPLY_RESET);
+        c->button(TuiRect{33, y, 3, 1}, "<", ACTION_SLOT_QUICK_LOAD, 0, -1);
+        c->button(TuiRect{37, y, 8, 1}, profile, ACTION_TAB_SET, 0,
+                  TUI_TAB_PROFILES);
+        c->button(TuiRect{46, y, 3, 1}, ">", ACTION_SLOT_QUICK_LOAD, 0, 1);
         c->button(TuiRect{out->width - 22, y, 16, 1}, "APPLY",
                   ACTION_APPLY, 0, 0, vm.dirty && vm.draftAttached);
         c->button(TuiRect{out->width - 5, y, 4, 1}, "Q", ACTION_QUIT);
     } else {
-        char profile[64] = {};
-        snprintf(profile, sizeof(profile), "SLOT %d", vm.currentSlot);
-        c->button(TuiRect{2, y, 10, 1}, profile, ACTION_TAB_SET, 0,
+        c->button(TuiRect{2, y, 3, 1}, "<", ACTION_SLOT_QUICK_LOAD, 0, -1);
+        c->button(TuiRect{6, y, 10, 1}, profile, ACTION_TAB_SET, 0,
                   TUI_TAB_PROFILES);
-        c->button(TuiRect{13, y, 10, 1}, "LOAD", ACTION_LOAD);
-        c->button(TuiRect{24, y, 10, 1}, "SAVE", ACTION_SAVE);
-        c->button(TuiRect{35, y, 10, 1}, "CLEAR", ACTION_CLEAR_PROFILE);
+        c->button(TuiRect{17, y, 3, 1}, ">", ACTION_SLOT_QUICK_LOAD, 0, 1);
+        c->button(TuiRect{21, y, 9, 1}, "LOAD", ACTION_LOAD);
+        c->button(TuiRect{31, y, 9, 1}, "SAVE", ACTION_SAVE);
+        c->button(TuiRect{41, y, 9, 1}, "CLEAR", ACTION_CLEAR_PROFILE);
         c->button(TuiRect{out->width - 48, y, 12, 1}, "RESET GPU",
                   ACTION_APPLY_RESET);
         c->button(TuiRect{out->width - 35, y, 11, 1}, "REFRESH",
@@ -178,7 +186,7 @@ void draw_footer(TuiCanvas* c) {
         (vm.service && vm.service->state.gpuPhase != SERVICE_GPU_PHASE_READY
             ? TUI_STYLE_ORANGE : TUI_STYLE_MUTED);
     c->text(2, out->height - 1, out->width - 3, status, statusStyle);
-    const char* help = "Tab/Shift+Tab focus • Enter edit • wheel/PgUp/PgDn scroll • Ctrl+PgUp/PgDn tabs • F1 help";
+    const char* help = "Tab/Shift+Tab focus • Enter edit • [ ] switch slot • wheel/PgUp/PgDn scroll • Ctrl+PgUp/PgDn tabs • F1 help";
     if (out->width >= 140)
         c->text(out->width / 2, out->height - 1, out->width / 2 - 2,
                 help, TUI_STYLE_DIM, true);

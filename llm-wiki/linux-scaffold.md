@@ -2083,7 +2083,9 @@ invariant now lives in the full `linux_tui_layout*` family:
   traversal; Enter/Space edits or activates; Page Up/Down virtual-scrolls the
   current table; Ctrl+Page Up/Down switches tabs; Home/End selects the first/last
   VF point; F1 opens help; `g`, `s`, `l`, `r`, `1`..`5`, `q` provide direct
-  actions. Numeric fields accept direct typing plus arrow stepping.
+  actions, and `[`/`]` load the previous/next saved slot in one step (the
+  footer's `[<] SLOT n [>]`, config-profiles.md "Quick profile slot
+  switching"). Numeric fields accept direct typing plus arrow stepping.
 - **Intent and hardware are separate:** startup adopts the daemon's active
   Green Curve intent for editable target fields, but active intent is ownership
   metadata, not evidence that another controller has not overwritten hardware.

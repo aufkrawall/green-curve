@@ -433,16 +433,22 @@ static void main_layout_place_controls(
 
     main_layout_move(&batch, g_app.hProfileLabel,
         margin, plan.profileY + dp(4), dp(72), dp(18));
+    // Quick switch: < combo > (gui_profile_quick_switch.cpp), then Load/Save/Clear.
+    main_layout_move(&batch, g_app.hProfilePrevBtn,
+        margin + dp(76), plan.profileY, dp(26), dp(28));
     main_layout_move(&batch, g_app.hProfileCombo,
-        margin + dp(76), plan.profileY, dp(156), comboDropH);
+        margin + dp(106), plan.profileY, dp(156), comboDropH);
+    main_layout_move(&batch, g_app.hProfileNextBtn,
+        margin + dp(266), plan.profileY, dp(26), dp(28));
+    const int profileButtonsX = margin + dp(304);
     main_layout_move(&batch, g_app.hProfileLoadBtn,
-        margin + dp(244), plan.profileY, smallButtonW, dp(28));
+        profileButtonsX, plan.profileY, smallButtonW, dp(28));
     main_layout_move(&batch, g_app.hProfileSaveBtn,
-        margin + dp(244) + smallButtonW + smallGap, plan.profileY, smallButtonW, dp(28));
+        profileButtonsX + smallButtonW + smallGap, plan.profileY, smallButtonW, dp(28));
     main_layout_move(&batch, g_app.hProfileClearBtn,
-        margin + dp(244) + (smallButtonW + smallGap) * 2,
+        profileButtonsX + (smallButtonW + smallGap) * 2,
         plan.profileY, smallButtonW, dp(28));
-    int stateX = margin + dp(244) + (smallButtonW + smallGap) * 3 + dp(12);
+    int stateX = profileButtonsX + (smallButtonW + smallGap) * 3 + dp(12);
     main_layout_move(&batch, g_app.hProfileStateLabel,
         stateX, plan.profileY + dp(4),
         main_layout_max_int(dp(140), plan.contentWidth - stateX - margin), dp(18));

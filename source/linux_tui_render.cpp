@@ -644,7 +644,7 @@ void tui_handle_event(TuiState* state, const TuiInputEvent& event) {
         case TUI_INPUT_F1:
             state->tab = TUI_TAB_PROFILES;
             snprintf(state->status, sizeof(state->status),
-                     "Help: every pointer action has keyboard parity; use Tab and Enter");
+                     "Help: every pointer action has keyboard parity; use Tab and Enter; [ and ] load the previous/next saved slot");
             break;
         default: break;
     }

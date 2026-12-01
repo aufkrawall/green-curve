@@ -137,6 +137,9 @@ enum ActionType {
     ACTION_STARTUP_POLICY_OPEN,
     ACTION_STARTUP_POLICY_SET,
     ACTION_STARTUP_POLICY_CANCEL,
+    // Footer quick switch: load the previous (-1) / next (+1) saved slot in
+    // one step, through Load's unsaved-draft confirmation.
+    ACTION_SLOT_QUICK_LOAD,
 };
 
 struct TuiRect {

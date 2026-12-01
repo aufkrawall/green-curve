@@ -320,6 +320,12 @@ static void update_profile_action_buttons() {
         saved && profileEdit && !captureOpen);
     gui_set_window_enabled_if_changed(g_app.hProfileSaveBtn, localEdit && profileEdit);
     gui_set_window_enabled_if_changed(g_app.hProfileCombo, localEdit);
+    // Quick switch (gui_profile_quick_switch.cpp) needs a saved slot to load.
+    bool anySaved = false;
+    for (int s = 1; s <= CONFIG_NUM_SLOTS && !anySaved; ++s)
+        anySaved = profile_slot_is_saved_cached(s);
+    gui_set_window_enabled_if_changed(g_app.hProfilePrevBtn, anySaved && localEdit);
+    gui_set_window_enabled_if_changed(g_app.hProfileNextBtn, anySaved && localEdit);
     gui_set_window_enabled_if_changed(g_app.hAutoProfilesBtn, localEdit);
     // Re-asserted from the cached count with the SAME expression its owner
     // (update_share_all_users_check_state) uses.  That function runs after this

@@ -12,6 +12,7 @@ static void destroy_edit_controls(HWND hParent) {
         LONG_PTR id = GetWindowLongPtr(child, GWLP_ID);
         if (id != APPLY_BTN_ID && id != REFRESH_BTN_ID && id != RESET_BTN_ID && id != LICENSE_BTN_ID
             && id != PROFILE_COMBO_ID && id != PROFILE_LOAD_ID && id != PROFILE_SAVE_ID && id != PROFILE_CLEAR_ID
+            && id != PROFILE_PREV_ID && id != PROFILE_NEXT_ID
             && id != APP_LAUNCH_COMBO_ID && id != LOGON_COMBO_ID
             && id != PROFILE_LABEL_ID && id != PROFILE_STATE_ID && id != APP_LAUNCH_LABEL_ID
             && id != LOGON_LABEL_ID && id != PROFILE_STATUS_ID && id != START_ON_LOGON_CHECK_ID

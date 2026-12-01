@@ -78,6 +78,7 @@ under the cursor; later launches restore the last validated normal placement.
 | `source/gui_selected_gpu_pnp.cpp` | Exact selected-device presentation invalidation and GDI retirement cue |
 | `source/entry.cpp` | Main-window creation from the centered/restored placement policy |
 | `source/ui_theme_metrics.h` / `source/ui_theme_checkbox.cpp` | Canonical DPI-scaled checkbox box/inset/gap metrics, the labeled-checkbox hit width, the shared dark owner-draw renderer, and the caption-width fit |
+| `source/gui_profile_quick_switch.cpp` | Profile-row `<`/`>` quick switch around the slot combo; loads the previous/next saved slot through the Load command (config-profiles.md, "Quick profile slot switching") |
 | `source/app_shared.cpp` | Per-Monitor-V2 process-awareness request with legacy fallback |
 | `source/xbar_dialog.cpp` | Advanced XBAR dialog geometry and themed controls; converts desired client size to the outer `CreateWindowExA` frame |
 

@@ -13,6 +13,8 @@
 #include "auto_apply_failure_notice_policy.h"
 #include "profile_save_policy.h"
 #include "linux_tui_profile_load.h"
+#include "linux_tui_slot_state.h"
+#include "profile_slot_cycle_policy.h"
 #include "linux_tui_transfer.h"
 #include "profile_slot_io_linux.h"
 #include "profile_document_slot.h"
@@ -395,6 +397,67 @@ void tui_cancel_edit(TuiState* state) {
     snprintf(state->status, sizeof(state->status), "Edit cancelled");
 }
 
+namespace {
+// One read path for every Load: the footer, the Profiles tab and the quick
+// switch.  Imported profiles load like any other slot; captures bound to
+// curve voltages map onto the shown GPU's live curve.
+bool read_profile_slot_for_load(TuiState* state, int slot, DesiredSettings& loaded,
+                                char* why, size_t size) {
+    LinuxProfileSlotIO io; ProfileCodecError error; bool found = false;
+    auto source = std::make_unique<ProfileDocument>();
+    if (!profile_document_slot_load(io, state->configPath, slot, *source, found, error)) {
+        snprintf(why, size, "%s", error.message); return false;
+    }
+    if (!found) return load_profile_from_config_path(state->configPath, slot, &loaded, why, size);
+    auto live = std::make_unique<ProfileDestinationTopology>();
+    const auto& snapshot = state->service.snapshot;
+    const bool haveLive = state->serviceOnline && profile_destination_from_vf_curve(snapshot.curve,
+        vf_floor_topology_compute(snapshot.curve, snapshot.freqOffsets, VF_NUM_POINTS), *live);
+    const bool repairedFlatTailOffset =
+        !profile_document_requires_destination(*source) &&
+        profile_indexed_document_has_legacy_flat_tail_offset_artifact(*source);
+    if (!profile_slot_document_runtime(*source, haveLive ? live.get() : nullptr, loaded, why, size)) return false;
+    if (repairedFlatTailOffset) {
+        linux_debug_logf("profile load: slot %d repaired legacy flat-tail graphics offset artifact "
+                         "(rawOffsetHz=%lld exclude=%d lockCi=%d lockMHz=%u -> 0 MHz)",
+            slot, source->graphicsOffset.offsetHz,
+            source->graphicsOffset.exclusionPolicy == PROFILE_EXCLUDE_LEGACY_COUNT
+                ? source->graphicsOffset.excludeLowCount : 0,
+            loaded.lockCi, loaded.lockMHz);
+    }
+    normalize_desired_settings_for_ui(&loaded);
+    linux_debug_logf("profile load: slot %d converted portable record live=%d", slot, haveLive ? 1 : 0);
+    return true;
+}
+
+void request_profile_slot_load(TuiState* state, int slot) {
+    tui_request_profile_load_slot(*state, slot,
+        [&](int target, DesiredSettings& loaded, char* why, size_t size) {
+            return read_profile_slot_for_load(state, target, loaded, why, size);
+        },
+        [](TuiState& draft) { bind_current_draft(&draft); tui_recompute_dirty(&draft); });
+}
+
+// Quick switch: step to the previous/next SAVED slot and load it in one
+// action, through the same read and unsaved-draft confirmation as Load.
+void quick_switch_profile_slot(TuiState* state, int direction) {
+    bool saved[CONFIG_NUM_SLOTS + 1] = {};
+    LinuxProfileSlotIO io;
+    tui_profile_slots_saved(io, state->configPath, saved);
+    const int target = profile_slot_cycle_saved(state->currentSlot, direction,
+                                                CONFIG_NUM_SLOTS, saved);
+    linux_debug_logf("profile-draft: quick switch from=%d direction=%d target=%d",
+                     state->currentSlot, direction, target);
+    if (target == 0) {
+        snprintf(state->status, sizeof(state->status),
+                 "No saved profile slot to switch to; save one first");
+        return;
+    }
+    request_profile_slot_load(state, target);
+}
+
+}  // namespace
+
 void tui_handle_character(TuiState* state, char character) {
     if (!state) return;
     if (state->edit.active) {
@@ -413,6 +476,12 @@ void tui_handle_character(TuiState* state, char character) {
             break;
         case 'r': case 'R':
             tui_apply_action(state, ClickAction{0,0,0,0,ACTION_REFRESH,0,0,0});
+            break;
+        case '[':
+            tui_apply_action(state, ClickAction{0,0,0,0,ACTION_SLOT_QUICK_LOAD,0,-1,0});
+            break;
+        case ']':
+            tui_apply_action(state, ClickAction{0,0,0,0,ACTION_SLOT_QUICK_LOAD,0,1,0});
             break;
         case '1': case '2': case '3': case '4': case '5':
             state->currentSlot = character - '0';
@@ -558,44 +627,19 @@ void tui_apply_action(TuiState* state, const ClickAction& action) {
             toggle_fan_zero_rpm(state);
             break;
         case ACTION_SLOT_DELTA:
-            state->currentSlot = clamp_int(state->currentSlot + action.value,
-                                           1, CONFIG_NUM_SLOTS);
+            // Cycles 1..CONFIG_NUM_SLOTS like the footer quick switch.
+            state->currentSlot = profile_slot_cycle(state->currentSlot,
+                                                    action.value, CONFIG_NUM_SLOTS);
             snprintf(state->status, sizeof(state->status),
                      "Selected profile slot %d; press Load to stage it",
                      state->currentSlot);
             break;
-        case ACTION_LOAD: {
-            tui_request_profile_load(*state, [&](int slot, DesiredSettings& loaded, char* why, size_t size) {
-                LinuxProfileSlotIO io; ProfileCodecError error; bool found = false;
-                auto source = std::make_unique<ProfileDocument>();
-                if (!profile_document_slot_load(io, state->configPath, slot, *source, found, error)) {
-                    snprintf(why, size, "%s", error.message); return false;
-                }
-                if (!found) return load_profile_from_config_path(state->configPath, slot, &loaded, why, size);
-                // Imported profiles load like any other slot; captures bound to
-                // curve voltages map onto the shown GPU's live curve.
-                auto live = std::make_unique<ProfileDestinationTopology>();
-                const auto& snapshot = state->service.snapshot;
-                const bool haveLive = state->serviceOnline && profile_destination_from_vf_curve(snapshot.curve,
-                    vf_floor_topology_compute(snapshot.curve, snapshot.freqOffsets, VF_NUM_POINTS), *live);
-                const bool repairedFlatTailOffset =
-                    !profile_document_requires_destination(*source) &&
-                    profile_indexed_document_has_legacy_flat_tail_offset_artifact(*source);
-                if (!profile_slot_document_runtime(*source, haveLive ? live.get() : nullptr, loaded, why, size)) return false;
-                if (repairedFlatTailOffset) {
-                    linux_debug_logf("profile load: slot %d repaired legacy flat-tail graphics offset artifact "
-                                     "(rawOffsetHz=%lld exclude=%d lockCi=%d lockMHz=%u -> 0 MHz)",
-                        slot, source->graphicsOffset.offsetHz,
-                        source->graphicsOffset.exclusionPolicy == PROFILE_EXCLUDE_LEGACY_COUNT
-                            ? source->graphicsOffset.excludeLowCount : 0,
-                        loaded.lockCi, loaded.lockMHz);
-                }
-                normalize_desired_settings_for_ui(&loaded);
-                linux_debug_logf("profile load: slot %d converted portable record live=%d", slot, haveLive ? 1 : 0);
-                return true;
-            }, [](TuiState& draft) { bind_current_draft(&draft); tui_recompute_dirty(&draft); });
+        case ACTION_LOAD:
+            request_profile_slot_load(state, state->currentSlot);
             break;
-        }
+        case ACTION_SLOT_QUICK_LOAD:
+            quick_switch_profile_slot(state, action.value);
+            break;
         case ACTION_SAVE: {
             char error[256] = {};
             if (!save_profile_to_config_path(state->configPath,

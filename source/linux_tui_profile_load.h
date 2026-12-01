@@ -24,22 +24,29 @@ static inline void tui_install_profile_load(TuiState& state, const DesiredSettin
         snprintf(state.status, sizeof(state.status), "Loaded slot %d locally; daemon is offline, so Apply remains detached", slot);
     linux_debug_logf("profile-draft: staged source=load slot=%d attached=%d", slot, state.draftAttached ? 1 : 0);
 }
+// Load `slot` into the editor.  currentSlot changes only when the record is
+// actually installed: a failed read or a kept draft leaves the selection where
+// it was, so a quick switch the user declined cannot retarget Save.
 template<class Read, class Bind>
-static inline void tui_request_profile_load(TuiState& state, Read read, Bind bind) {
+static inline void tui_request_profile_load_slot(TuiState& state, int slot, Read read, Bind bind) {
     auto loaded = std::make_unique<DesiredSettings>(); char error[256]{};
-    if (!read(state.currentSlot, *loaded, error, sizeof(error))) {
+    if (!read(slot, *loaded, error, sizeof(error))) {
         snprintf(state.status, sizeof(state.status), "Profile load failed: %.220s", error);
-        linux_debug_logf("profile-draft: load failed slot=%d", state.currentSlot);
+        linux_debug_logf("profile-draft: load failed slot=%d", slot);
         return;
     }
     if (state.dirty || state.edit.active) {
-        state.pendingProfile = *loaded; state.pendingProfileSlot = state.currentSlot;
+        state.pendingProfile = *loaded; state.pendingProfileSlot = slot;
         state.profileLoadPending = true; state.profileLoadPresented = false; state.focusIndex = 1;
         snprintf(state.status, sizeof(state.status), "Unsaved draft: confirm Discard and load or Keep draft");
-        linux_debug_logf("profile-draft: replacement pending slot=%d", state.currentSlot);
+        linux_debug_logf("profile-draft: replacement pending slot=%d", slot);
         return;
     }
-    tui_install_profile_load(state, *loaded, state.currentSlot, bind);
+    tui_install_profile_load(state, *loaded, slot, bind);
+}
+template<class Read, class Bind>
+static inline void tui_request_profile_load(TuiState& state, Read read, Bind bind) {
+    tui_request_profile_load_slot(state, state.currentSlot, read, bind);
 }
 template<class Bind>
 static inline void tui_finish_profile_load(TuiState& state, bool discard, Bind bind) {

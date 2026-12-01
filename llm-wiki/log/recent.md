@@ -5,6 +5,18 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2026-12-01: Quick profile slot switching (Windows and Linux)
+
+- Same notebook report asked for faster profile switching while tuning.
+  `<`/`>` around the slot on the Windows profile row and in the TUI footer
+  (keys `[`/`]`) load the previous/next saved slot through the ordinary Load
+  path, unsaved-draft confirmation included. The selected slot moves only when
+  the load completes. Pure step policy `profile_slot_cycle_policy.h`; tests
+  14550-14562 (`tests/profile_slot_switch_tests.cpp`). Details:
+  config-profiles.md, "Quick profile slot switching".
+- Not verified on screen: the Windows buttons' rendering/enablement and the
+  TUI footer in a real terminal (layout matrix and executed load helpers only).
+
 ## 2026-12-01: Wide TUI layout keeps click targets off graph rows
 
 - Same notebook report: with the terminal maximized (wide breakpoint) the VF

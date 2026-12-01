@@ -1,11 +1,12 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 aufkrawall
 // SPDX-License-Identifier: MIT
 
-GC_NOINLINE static void gui_profile_load_command() {
+// Load `slot` into the editor.  The combo follows only after a successful load
+// (refresh_profile_controls_from_config() below), so a quick switch the user
+// declines at the unsaved-draft prompt leaves the selected slot unchanged.
+GC_NOINLINE static void gui_profile_load_slot_command(int slot) {
     do {
-        int slot = (int)SendMessageA(g_app.hProfileCombo, CB_GETCURSEL, 0, 0);
-        if (slot < 0) slot = CONFIG_DEFAULT_SLOT - 1;
-        slot += 1;
+        if (slot < 1 || slot > CONFIG_NUM_SLOTS) break;
         if (!is_profile_slot_saved(g_app.configPath, slot)) {
             set_profile_status_text("Slot %d is empty. Save a profile first.", slot);
             break;
@@ -39,6 +40,12 @@ GC_NOINLINE static void gui_profile_load_command() {
         set_profile_status_text("Loaded slot %d into the GUI. GPU settings were not applied.", slot);
         invalidate_main_window();
     } while (false);
+}
+
+GC_NOINLINE static void gui_profile_load_command() {
+    int slot = (int)SendMessageA(g_app.hProfileCombo, CB_GETCURSEL, 0, 0);
+    if (slot < 0) slot = CONFIG_DEFAULT_SLOT - 1;
+    gui_profile_load_slot_command(slot + 1);
 }
 
 GC_NOINLINE static void gui_profile_save_command() {

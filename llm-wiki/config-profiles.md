@@ -1,5 +1,45 @@
 # Config and Profiles
 
+## Quick profile slot switching (2026-12-01)
+
+Source anchors: `source/profile_slot_cycle_policy.h`,
+`source/linux_tui_profile_load.h` (`tui_request_profile_load_slot()`),
+`source/linux_tui_actions.cpp` (`quick_switch_profile_slot()`),
+`source/linux_tui_layout.cpp` (`draw_footer()`),
+`source/gui_profile_quick_switch.cpp`, `source/gui_profile_commands.cpp`
+(`gui_profile_load_slot_command()`), `tests/profile_slot_switch_tests.cpp`
+(14550-14562).
+
+Asked for by a notebook user tuning undervolts: changing the active slot
+needed the Profiles tab (Linux) or the combo plus Load (Windows).
+
+- **One step, saved slots only.** `<`/`>` load the previous/next SAVED slot,
+  wrapping 1..`CONFIG_NUM_SLOTS` and skipping empty slots
+  (`profile_slot_cycle_saved()`); with one saved slot it is reloaded, with none
+  the status line says so and nothing loads. Selecting an empty slot to save
+  into stays on the Profiles tab arrows (now also wrapping,
+  `profile_slot_cycle()`), keys `1`..`5`, or the Windows combo.
+- **Load's own path.** Both platforms call the ordinary Load with an explicit
+  slot, so profile-document conversion, the unsaved-draft confirmation and the
+  "GPU settings were not applied" semantics are unchanged; nothing is written
+  to the GPU until Apply.
+- **The selection moves only on a successful load.** The TUI's
+  `currentSlot` changes inside `tui_install_profile_load()`, and the Windows
+  combo follows `selected_slot` after the load; a declined confirmation or a
+  failed read leaves the old slot selected, so a following Save cannot land in
+  a slot the user only switched past.
+- **Placement.** Linux TUI footer on every tab: `[<] [SLOT n] [>]` at the left
+  of the action row (compact: between RESET GPU and APPLY), keys `[` and `]`
+  (free before; F1 and the wide footer help name them). Windows: owner-drawn
+  `<` and `>` either side of the profile combo; Load/Save/Clear and the state
+  label shift right by 60 logical px, which the 1180 px base canvas absorbs.
+  Enabled only while a slot is saved and no capture or write is in flight.
+  No Windows keyboard accelerator (the main window has no accelerator table;
+  edits own the focus).
+- Diagnostics: `profile-draft: quick switch from=N direction=D target=T`
+  (Linux debug log) and `profile quick switch: ...` (Windows debug log), then
+  the ordinary load lines.
+
 ## Unattended explicit-scope profile validation on Windows (2026-11-24)
 
 Source anchors: `source/profile_explicit_state_policy.h`,

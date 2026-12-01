@@ -1120,6 +1120,9 @@ int run_intent_readback_inert_tests();
 // Linux TUI: no click target right of a graph glyph on the same row
 // (tests/tui_graph_row_hit_tests.cpp, 14530-14549).
 int run_tui_graph_row_hit_tests();
+// Quick profile slot switching: cycle policy, explicit-slot load and the TUI
+// footer controls (tests/profile_slot_switch_tests.cpp, 14550-14569).
+int run_profile_slot_switch_tests();
 // Legacy base_plus_gpu_offset locked-tail provenance and ownership matching
 // (tests/profile_lock_tail_ownership_tests.cpp, 12400-12427).
 int run_profile_lock_tail_ownership_tests();
@@ -2924,6 +2927,10 @@ static int run_all_tests(int argc, char** argv) {
     if (int graphRowHitFailure = run_tui_graph_row_hit_tests()) {
         fprintf(stderr, "TUI graph-row hit-target regression failed: %d\n", graphRowHitFailure);
         return graphRowHitFailure;
+    }
+    if (int slotSwitchFailure = run_profile_slot_switch_tests()) {
+        fprintf(stderr, "Quick profile slot switch regression failed: %d\n", slotSwitchFailure);
+        return slotSwitchFailure;
     }
     if (int lockTailOwnershipFailure = run_profile_lock_tail_ownership_tests()) {
         fprintf(stderr, "Profile lock-tail ownership regression failed: %d\n", lockTailOwnershipFailure);

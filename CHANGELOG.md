@@ -29,7 +29,11 @@
 
 ## Unreleased
 
-Linux readback warnings are now accurate on hard pins and on notebooks without power or fan control, and the maximized TUI is clickable everywhere.
+Quick profile switching while tuning, Linux readback warnings that are accurate on hard pins and on notebooks without power or fan control, and a maximized TUI that is clickable everywhere.
+
+### New
+
+- **Quick profile switching:** `<` and `>` beside the slot (Windows profile row, Linux TUI footer or the `[` and `]` keys) load the previous or next saved profile in one step.
 
 ### Improved
 
