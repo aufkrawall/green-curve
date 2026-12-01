@@ -57,6 +57,7 @@ Live sensors and quick profile switching while tuning, Linux readback warnings t
 ### Improved
 
 - **Linux readback warnings name the domain:** the TUI header and the live dump now say which settings are partial or overridden.
+- **Quieter Linux daemon log:** an open TUI or GUI no longer writes two journal lines per second; repeated client connections are summarized every 10 minutes.
 
 ### Fixed
 

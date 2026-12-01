@@ -24,6 +24,7 @@
 // What the bucket cannot ration on a single-threaded loop: time spent waiting
 // on a stalled peer, repaid in time.
 #include "linux_daemon_stall_policy.h"
+#include "linux_daemon_peer_log.h"
 #include "linux_mutation_authority.h"
 #include "profile_persistence_policy.h"
 // The platform-neutral "replay the complete active intent" request builder the
@@ -581,12 +582,18 @@ static void handle_request(LinuxGpuController& ctl, const ServiceRequest* wireRe
     pl_mutex_unlock(&g_lock);
 }
 
-static void log_peer(int connFd) {
+static void daemon_peer_log_line(void*, const char* line) {
+    dlog("%s", line);
+}
+
+// One connection per request: repeats from the same peer are summarized
+// (linux_daemon_peer_log.h) so a polling client cannot flood the journal.
+static void log_peer(int connFd, DaemonPeerLog* peers, unsigned long long nowMs) {
     struct ucred cred;
     socklen_t len = sizeof(cred);
     if (getsockopt(connFd, SOL_SOCKET, SO_PEERCRED, &cred, &len) == 0) {
-        dlog("daemon: connection from pid=%d uid=%d primary_gid=%d\n",
-             (int)cred.pid, (int)cred.uid, (int)cred.gid);
+        const DaemonPeerId peer = {(int)cred.pid, (int)cred.uid, (int)cred.gid};
+        daemon_peer_log_observe(peers, peer, nowMs, daemon_peer_log_line, nullptr);
     }
 }
 

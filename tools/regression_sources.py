@@ -107,6 +107,7 @@ REGRESSION_SOURCES = (
     'vf_stock_base_tests.cpp',
     'linux_read_request_tests.cpp',
     'xbar_read_log_tests.cpp',
+    'linux_repeat_log_tests.cpp',
     'clk_domain_dump_tests.cpp',
     'linux_clk_domain_dump_tests.cpp',
     'linux_tui_gpu_target_tests.cpp',

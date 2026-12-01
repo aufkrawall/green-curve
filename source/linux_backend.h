@@ -34,6 +34,7 @@
 #include "fan_request_policy.h"
 #include "service_inert_request_domains.h"
 #include "debug_log_steady_state_policy.h"
+#include "linux_backend_reselect_log.h"
 #include "nvapi_client_lock_table.h"
 #include "platform.h"
 
@@ -118,6 +119,9 @@ struct LinuxGpuState {
     unsigned int xbarSchemaStatus;
     // Repeat suppression for the per-refresh ClkDomains read; reset on rebind.
     gc_log_steady::Tracker xbarReadLog;
+    // Repeat suppression for routine same-adapter re-selection without a
+    // stored UUID (every client state poll); reset on rebind.
+    gc_log_steady::Tracker reselectLog;
     // Repeat gate for passive-capture client-lock lines; per GPU, and
     // mutable because capture reads a const state.
     mutable NvapiClientLocksLogGate clientLocksLog;

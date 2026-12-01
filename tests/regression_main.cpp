@@ -1164,6 +1164,9 @@ int run_linux_read_request_tests();
 // A polled ClkDomains reader logs a repeated refusal once
 // (tests/xbar_read_log_tests.cpp, 7730-7739).
 int run_xbar_read_log_tests();
+// Per-request Linux daemon lines are summarized per peer / per binding
+// (tests/linux_repeat_log_tests.cpp, 14900-14919).
+int run_linux_repeat_log_tests();
 int run_clk_domain_dump_tests();
 int run_linux_clk_domain_dump_tests();
 // The Linux TUI writes only to the selected GPU once it is shown, and a hold
@@ -3037,6 +3040,7 @@ static int run_all_tests(int argc, char** argv) {
     }
     if (int readFailure = run_linux_read_request_tests()) return readFailure;
     if (int xbarLogFailure = run_xbar_read_log_tests()) return xbarLogFailure;
+    if (int repeatLogFailure = run_linux_repeat_log_tests()) return repeatLogFailure;
     if (int domainDumpFailure = run_clk_domain_dump_tests()) return domainDumpFailure;
     if (int linuxDumpFailure = run_linux_clk_domain_dump_tests()) return linuxDumpFailure;
     if (int visibilityFailure = run_vf_point_visibility_tests()) {

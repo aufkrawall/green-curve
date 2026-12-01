@@ -374,6 +374,23 @@ def check_debug_log(ctx, require_text, forbid_text):
                  "the daemon publishes the log descriptor to its own breadcrumb copy")
     require_text(daemon_cpp, "if (!linux_debug_log_is_enabled()) return;",
                  "daemon diagnostics route through the shared debug sink")
+    # Per-request lines are summarized, not repeated once per client poll.
+    serve_h = _p(ctx, "linux_daemon_serve.h")
+    discovery_cpp = _p(ctx, "linux_backend_discovery.cpp")
+    require_text(daemon_cpp, "daemon_peer_log_observe(peers, peer, nowMs",
+                 "the per-connection peer line goes through the per-peer repeat tracker")
+    forbid_text(daemon_cpp, 'dlog("daemon: connection from pid=',
+                "a polling client must not log one peer line per request")
+    require_text(serve_h, "log_peer(conn, &peerLog, monotonic_ms())",
+                 "the accept loop owns the peer repeat table")
+    require_text(serve_h, "daemon_peer_log_sweep(&peerLog, monotonic_ms()",
+                 "watchdog wakeups retire peers that stopped connecting")
+    require_text(serve_h, "daemon_peer_log_flush(&peerLog",
+                 "shutdown reports pending peer repeat counts")
+    require_text(discovery_cpp, "linux_backend_log_same_adapter_reselect(&g->reselectLog,",
+                 "routine same-adapter re-selection is summarized per binding")
+    forbid_text(discovery_cpp, 'lb_log("linux_backend: restore identity uuid=%s\\n"',
+                "the select fast path must not log once per state poll")
     # The breadcrumb must stay async-signal-safe: write(2) only, no formatting.
     for forbidden in ("snprintf", "fprintf", "strsignal"):
         forbid_text(breadcrumb_h, forbidden,

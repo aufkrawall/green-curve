@@ -647,6 +647,21 @@ once, stamped by `[meta] linux_mem_migrated`:
   for invariants. Correct physical frequencies and VF edits are now reported
   working on GP102 with driver 580.196.07; advanced domains remain unverified.
 
+- **Per-request daemon lines summarized (2026-12-01).** Every client request
+  is one socket connection, and every state read naming a GPU re-selects it,
+  so an open TUI (1 Hz poll) logged `daemon: connection from pid=...` and
+  `linux_backend: restore identity uuid=fallback` once per second each. The
+  peer line now goes through a per-peer table owned by the accept loop
+  (`linux_daemon_peer_log.h`: first connection in full, `steady`/`idle`/
+  `evicted`/`final` summaries with connection gaps); the routine re-selection
+  without a stored UUID goes through a per-binding steady-state tracker
+  (`LinuxGpuState::reselectLog`, `linux_backend_reselect_log.h`). The old
+  `uuid=fallback` there only meant "the request carried no UUID", not a failed
+  identity check. Restores with a stored UUID keep logging every time as
+  `restore identity uuid=<verdict> stored=1 observed=<0|1>`. Table in
+  [debug tools](debug-tools.md#steady-state-summaries-and-verbose-mode-added-2026-10-17);
+  tests `14900-14919`; gates in `check_debug_log()` (`tools/linux_gates.py`).
+
 - **ClkDomains refusals logged once (2026-10-29).** Every daemon state read
   refreshes XBAR/SYS/VIDEO through `linux_xbar_refresh()`. Pascal answers the
   V2 ClkDomains request without the pinned entry markers, so the journal used

@@ -185,6 +185,8 @@ static int daemon_serve_until_stopped(LinuxGpuController& ctl, int srv) {
         dlog("daemon: no reserved descriptor; fd exhaustion recovery is degraded\n");
 
     int exitStatus = 0;
+    // Owned by this loop alone; see linux_daemon_peer_log.h.
+    DaemonPeerLog peerLog = {};
     // poll() covers the listener and the shutdown self-pipe together, so
     // SIGTERM breaks the wait without a timeout, and one stalled peer cannot
     // hold the loop hostage before it is even accepted.
@@ -213,6 +215,9 @@ static int daemon_serve_until_stopped(LinuxGpuController& ctl, int srv) {
         // would otherwise never hit its timeout branch and would be killed for
         // doing its job.
         linux_systemd_notify_watchdog();
+        // Watchdog wakeups also retire peers that stopped connecting, so a
+        // closed client reports its final repeat count without new traffic.
+        daemon_peer_log_sweep(&peerLog, monotonic_ms(), daemon_peer_log_line, nullptr);
         if (ready == 0) continue;
         if (g_shutdownPipe[0] >= 0 && (waiters[1].revents & POLLIN)) {
             dlog("daemon: stop signal received; shutting down\n");
@@ -249,7 +254,7 @@ static int daemon_serve_until_stopped(LinuxGpuController& ctl, int srv) {
             break;
         }
         set_nonblocking(conn);
-        log_peer(conn);
+        log_peer(conn, &peerLog, monotonic_ms());
         ServiceRequest req;
         // Metered BEFORE the request is read, so a peer that floods spends its
         // own budget rather than the backlog's.  The charge happens after the
@@ -287,6 +292,7 @@ static int daemon_serve_until_stopped(LinuxGpuController& ctl, int srv) {
         }
         close(conn);
     }
+    daemon_peer_log_flush(&peerLog, daemon_peer_log_line, nullptr);
     if (reservedFd >= 0) close(reservedFd);
     return exitStatus;
 }

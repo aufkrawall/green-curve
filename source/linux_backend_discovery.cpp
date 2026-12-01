@@ -577,6 +577,10 @@ static bool linux_backend_bind_discovered(LinuxGpuState* g, LinuxDriverContext* 
     return g->nvmlReady;
 }
 
+static void linux_backend_reselect_log_line(void*, const char* line) {
+    lb_log("%s", line);
+}
+
 bool linux_backend_select_target(LinuxGpuState* g,
                                  const GpuAdapterInfo* target,
                                  char* err, size_t errSize, GpuLocationRole role,
@@ -608,9 +612,9 @@ bool linux_backend_select_target(LinuxGpuState* g,
             g->adapterUuids[current] = observed;
             if (uuidVerdict && linux_gpu_uuid_valid(uuid) && linux_gpu_uuid_valid(&observed))
                 *uuidVerdict = LINUX_GPU_UUID_MATCHED;
-            lb_log("linux_backend: restore identity uuid=%s\n",
-                linux_gpu_uuid_valid(uuid) && linux_gpu_uuid_valid(&observed)
-                    ? "matched" : "fallback");
+            linux_backend_log_same_adapter_reselect(&g->reselectLog,
+                linux_gpu_uuid_valid(uuid), linux_gpu_uuid_valid(&observed),
+                pl_monotonic_ms(), linux_backend_reselect_log_line, nullptr);
             return true;
         }
     }

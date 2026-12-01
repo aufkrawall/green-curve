@@ -264,6 +264,26 @@ rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
   including a differential check of the new counter against the old one over
   228 strings under ASan/UBSan.
 
+## 2026-12-01: Linux daemon logged two lines per client poll
+
+- Observed: with the TUI open, the daemon journal carried one
+  `daemon: connection from pid=...` and one
+  `linux_backend: restore identity uuid=fallback` line per second (222 of
+  each in a few minutes); every Apply in the same session succeeded.
+- Cause: one socket connection per request, and the
+  `linux_backend_select_target()` fast path logging on every state read. The
+  `fallback` verdict only meant the poll carried no stored UUID.
+- Fix: per-peer connection table in the accept loop and a per-binding
+  steady-state tracker for routine re-selection; stored-UUID restores still
+  log every time. See linux-scaffold.md ("Per-request daemon lines
+  summarized").
+- Also asked: the TUI's `Service ... instance <large number>` is a random
+  64-bit per-start nonce (`daemon_service_instance_id()`, `getrandom()`), used
+  to reject mutations prepared against an earlier daemon; its size is
+  expected.
+- Open: the hardware check of the new summary lines needs the rebuilt
+  package installed and the daemon restarted.
+
 ## 2026-12-01: Power-only Apply lost the slot tick (Windows)
 
 - Observed: after a logon apply of an `absolute_with_origin` slot, a
