@@ -5,6 +5,35 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2026-12-02: clang-tidy ratchet failed on the new live sensor strip header
+
+- Observed: the `windows` job failed in "Static analysis ratchet" on the
+  2026-12-01 `main` pushes, with one finding outside the baseline:
+  `source/live_sensor_strip.h:117:68` `clang-analyzer-security.ArrayBound`,
+  "Out of bound access to memory after the end of the string literal". The
+  `linux` job passed; the finding landed with the live strip commit
+  (`15d3f5a`), the first change since the last green run.
+- Root cause: a false positive, not a defect. `live_sensor_display_columns()`
+  walked its `const char*` with
+  `for (const unsigned char* p = ...; p && *p; ++p)`, and the formatter calls
+  it with the separator literals `""`, `" "` and `"  "`. clang-analyzer's
+  string-literal extent stops before the terminator and it does not constrain
+  the terminator's load, so the walk reads as one element past the literal.
+- Fixed in code, not baselined: the counter is now an indexed loop
+  (`for (size_t i = 0; text[i]; ++i)`) with one up-front null guard, which also
+  removes the `p &&` that re-tested an invariant on every iteration. Assertion
+  14626 pins "", " ", two spaces, ASCII, the 2-byte degree sign, a 4-byte
+  sequence and `nullptr`; a mutated counter fails it.
+- Gate gap recorded: `--header-filter` does not suppress analyzer path
+  diagnostics, so `source/*.h` code an analyzer check can reach is in the
+  analyzed surface even though ordinary header warnings stay out. Verified with
+  the pinned LLVM 22.1.6 clang-tidy; see testing.md ("Static analysis and CI
+  release gates").
+- Reproduced and verified locally on the pinned Windows clang-tidy (the local
+  run printed the identical five findings and the same one new finding),
+  including a differential check of the new counter against the old one over
+  228 strings under ASan/UBSan.
+
 ## 2026-12-01: Power-only Apply lost the slot tick (Windows)
 
 - Observed: after a logon apply of an `absolute_with_origin` slot, a

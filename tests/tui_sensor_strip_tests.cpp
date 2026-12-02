@@ -108,6 +108,14 @@ int formatter(const StripFixture& f) {
         if (text.find("mV") != std::string::npos && text.find("est") == std::string::npos)
             return 14607;
     }
+    // The column counter behind those budgets: one column per UTF-8 leading
+    // byte, none for a continuation byte, and (a null or empty string) zero.
+    if (live_sensor_display_columns("") != 0 || live_sensor_display_columns(" ") != 1 ||
+        live_sensor_display_columns("  ") != 2 ||
+        live_sensor_display_columns("GPU 1200 MHz") != 12 ||
+        live_sensor_display_columns("62\xC2\xB0" "C") != 4 ||        // degree sign: 2 bytes
+        live_sensor_display_columns("\xF0\x9F\x8E\xAE") != 1 ||      // 4-byte sequence
+        live_sensor_display_columns(nullptr) != 0) return 14626;
     // The TUI's minimum strip (72 columns wide: 34 usable) keeps clock,
     // estimate, temperature and power.
     if (!live_sensor_strip_format(r, 34, &strip) || strip.segmentCount < 4 ||

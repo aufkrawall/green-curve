@@ -112,10 +112,15 @@ struct LiveSensorStrip {
     LiveSensorStripSegment segments[LIVE_SENSOR_SEG_COUNT];
 };
 
+// One column per UTF-8 leading byte, none for a continuation byte.  Indexed
+// rather than a walking pointer: clang-analyzer's string-literal extent
+// excludes the terminator, so a pointer walk over the separators the formatter
+// passes ("", " ", "  ") reads as out of bounds.
 static inline int live_sensor_display_columns(const char* text) {
+    if (!text) return 0;
     int columns = 0;
-    for (const unsigned char* p = (const unsigned char*)text; p && *p; ++p)
-        if ((*p & 0xC0) != 0x80) ++columns;
+    for (size_t i = 0; text[i]; ++i)
+        if (((unsigned char)text[i] & 0xC0) != 0x80) ++columns;
     return columns;
 }
 

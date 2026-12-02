@@ -3299,6 +3299,28 @@ holds the matching source guards, in `tools/static_analysis.py` because build.py
 stays under its size ratchet. End-to-end verification is in
 [build.md](build.md#cross-version-portability-2026-07-30).
 
+**`--header-filter` does not cover analyzer diagnostics (2026-12-02).** "`.h`
+headers stay out" holds for ordinary checks only. Against the pinned LLVM
+22.1.6 `llvm-mingw/bin/clang-tidy.exe`, one header carrying both a
+`bugprone-branch-clone` and a `clang-analyzer-security.ArrayBound` reports only
+the analyzer finding; the branch clone is suppressed as the filter promises.
+That is what broke the `windows` job on the 2026-12-01 `main` pushes:
+`live_sensor_display_columns()` in `live_sensor_strip.h` walked a `const char*`
+with `for (const unsigned char* p = ...; p && *p; ++p)`, and the formatter hands
+it the separator literals `""` / `" "` / `"  "`. clang-analyzer's string-literal
+extent stops before the terminator and it does not constrain the load of the
+terminator, so it reads the walk as one element past the end of the literal --
+a false positive, answered in code (indexed `for (size_t i = 0; text[i]; ++i)`
+loop plus one up-front null guard, which also drops the `p &&` that tested an
+invariant every iteration) rather than with a baseline entry. Treat
+`source/*.h` code that a `clang-analyzer-*` check can reach as in scope: write a
+byte walk as an index loop, do not expect the baseline and the filter to absorb
+it, and expect only the local `--tidy` run to say so before CI does. Assertion
+14626 pins what the counter returns for `""`, `" "`, two spaces, ASCII, the
+2-byte degree sign, a 4-byte sequence and `nullptr`; a reverted pointer walk
+keeps that test green and re-arms the analyzer finding, because the test
+translation unit calls the counter with the same literals.
+
 For `main` pushes and pull requests, CI runs the ratchet and bounded fuzzing on
 both native hosts. It also runs the actual full packaging commands (`--target windows` and
 `--target linux`), so archive/setup assembly and exact manifest verification
