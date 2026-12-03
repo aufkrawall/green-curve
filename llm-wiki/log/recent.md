@@ -5,6 +5,30 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2026-12-03: 0.33.0 release preparation and updater dry run (not yet published)
+
+- Turned the accumulated `## Unreleased` notes into `## 0.33.0` (346 words,
+  11 bullets; one bullet shortened to fit the 240-character limit), refreshed
+  the download block and the `0.32.0...0.33.0` compare link. `VERSION`, both
+  Arch `pkgver`s, the README examples and the index row now say 0.33.0; the
+  Arch remote digests still name 0.32.0 until publication.
+- New `tests/update_release_033_tests.cpp` (`14290-14295`) plus restore-decide
+  `14296-14298`: every public release 0.23 through 0.32.0 is eligible on both
+  architectures, `0.33`/`0.33.0` are current, `0.33.1` and `0.34` are refused.
+- A full local build produced fresh 0.33.0 Windows x64 and ARM64 setups, `.7z`
+  archives, Linux tarballs and eight distribution packages. A 0.33.0 v1
+  manifest rendered from those exact setup bytes (both architectures,
+  floorless) and the production policy header returned the expected decision
+  matrix. A 0.33.1 hop-2 model returned `AVAILABLE` for 0.33.0, `UP_TO_DATE`
+  for 0.33.1 and `REJECTED` for 0.34, so the two-hop chain is consistent.
+- Full `python build.py --test` reaches the compiled suite but stops at the
+  documented restricted-token DACL fixture (6606); the focused policy harness
+  passes all cases. Nothing was published: `origin/main`, the 0.32.0 release
+  with its 34 assets, the live v1/v2 signatures and the installed seen version
+  are unchanged, and no tag or workflow run was created.
+- Open: the ECDSA signing steps and the live two-hop GUI checks were not run in
+  this environment; they remain for the release turn.
+
 ## 2026-12-02: clang-tidy ratchet failed on the new live sensor strip header
 
 - Observed: the `windows` job failed in "Static analysis ratchet" on the
