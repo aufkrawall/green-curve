@@ -27,7 +27,7 @@
 
 # Changelog
 
-## Unreleased
+## 0.33.0
 
 Live sensors and quick profile switching while tuning, Linux readback warnings that are accurate on hard pins and on notebooks without power or fan control, and a maximized TUI that is clickable everywhere.
 
@@ -43,7 +43,7 @@ Live sensors and quick profile switching while tuning, Linux readback warnings t
 ### Fixed
 
 - **Windows power limit changes on an applied profile:** changing only the power limit no longer reapplies the whole curve or nudges the lock to the live boost clock, so the tray keeps the profile ticked.
-- **Windows Apply after loading a profile:** Apply now applies the loaded slot when it is not exactly what is running, instead of answering "No changes to apply"; when there is truly nothing to do, it says so on the status line instead of an error dialog.
+- **Windows Apply after loading a profile:** Apply applies the loaded slot when it is not exactly what is running; a true no-change is reported on the status line instead of an error dialog.
 - **Linux hard pin status:** the TUI and live dump no longer report "HW OVERRIDDEN" when the GPU's temperature changes after a hard-pinned profile is applied.
 - **Linux notebooks without power or fan control:** applying a saved profile no longer leaves the TUI showing "READBACK PARTIAL".
 - **Linux TUI in a maximized window:** buttons next to the VF and fan graphs click where they are drawn again, also in terminals that render graph characters with a fallback font.
@@ -54,9 +54,11 @@ Existing configuration and profiles remain compatible. App and background servic
 
 ### Downloads and verification
 
-These changes are in development; no new public release has been published. Current downloads and verification information remain in the latest release section below.
+- **Windows:** use the setup installer to install or upgrade, or `.7z` for a portable copy.
+- **Linux:** install the package for your distribution, or extract `.tar.xz` and run `greencurve-setup.sh`.
+- **Verification:** packages include SHA-256 files and [GitHub build attestations](https://github.com/aufkrawall/green-curve/attestations); verify with `gh attestation verify <artifact> --repo aufkrawall/green-curve`.
 
-**Full changelog:** [0.32.0...HEAD](https://github.com/aufkrawall/green-curve/compare/0.32.0...HEAD)
+**Full changelog:** [0.32.0...0.33.0](https://github.com/aufkrawall/green-curve/compare/0.32.0...0.33.0)
 
 ## 0.32.0
 
