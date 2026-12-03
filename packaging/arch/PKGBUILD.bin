@@ -27,7 +27,7 @@ source_aarch64=("$url/releases/download/$pkgver/greencurve-$pkgver-linux-arm64.t
 # tag or account then produced a package that installed silently as root with
 # nothing local to notice.  These are the digests the release pipeline already
 # emits as the .sha256 sidecar beside each archive -- bump them with the version.
-# Remote digests verified for release: 0.32.0
+# Remote digests verified for release: 0.33.0
 # Repin every remote digest from the published release bytes, then set this
 # line to pkgver. Until then makepkg rejects the pkgver downloads.
 sha256sums=(
@@ -37,8 +37,8 @@ sha256sums=(
     '70df9616dbba8cd76600dca962432813f2a4562175a8f322cc0c103a760b82e0'
     'b834cc7fc3a5614a65b55f2d1c49c73927bf7d512b7ebb4fb9a02c1408ef19d1'
 )
-sha256sums_x86_64=('2d3bc2595d08a9f1d08622cf6ff51dccf77cca64bd68001815ad57e291604476')
-sha256sums_aarch64=('c00c2291f3ac8bdef99e21c2edc76058978d31df188737780fbef262ee616255')
+sha256sums_x86_64=('42e85414886f8aaa1e1f7fdd5cb8057639f761d9e9f0d8ef286533506ab4cf9a')
+sha256sums_aarch64=('f9266b052739e0932086f2b3f63153bbbcfdea3615a2ad9120a494fec50270ba')
 
 package() {
     local _gc_arch

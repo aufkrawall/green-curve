@@ -1708,6 +1708,33 @@ be started, the closed GUIs are not relaunched.
 
 ## Last verified
 
+- 2026-12-03 (**0.33.0 released**): stable tag `0.33.0` targets
+  `4fb0e20c593fec8c708be2bcda53759eeb6b1a06` (SSH-signed, verified `valid`);
+  CI `47124558404` (all 5 jobs) and release workflow `47130538479` passed. All
+  34 release assets are published (30 workflow assets including signed RPMs and
+  attestations, plus 4 offline-signed updater assets). `tools/release_post.py`
+  verified both GitHub-built installers' `.sha256` digests and exact-commit
+  `release.yml` provenance before signing the floorless v1 manifest (`475`
+  bytes, SHA-256 `37fdd8c10127a8c36fe1cd693d8feb0b0c7241b8d927e6f827260bc18cdbc127`,
+  `.sig` `01d12c07f01ccdde54a2e642c2e34e890397b45e94cb59451da5c302c0be5c52`) and
+  v2 freshness envelope (`524` bytes, SHA-256
+  `afcf21f207d7f5d8355b200b9adfd84aee30a463024ad3b4c71199ab769c45dd`, `.sig`
+  `ec970e87d0881868fb825bf9f4ef88682a9608085f6280a1d5200df2644365b6`, issued
+  `1796309822`, expires `1798901822` / `2027-01-02 14:57 UTC`).
+  Published x64 setup: size `2771273`, SHA-256
+  `817ffd0d4813732ceea521adade2f2a9dc3712c3ca3208a0d79a1a79861c0a46`.
+  Published ARM64 setup: size `4080969`, SHA-256
+  `4acacfbae26fe8797575fda769a699b3e9d19a1cf0c09927f5c144d0caa7d3cf`.
+  Anonymous delivery checks through `releases/latest/download` verified both
+  signatures, exact byte equality, both installer sizes/hashes, allowlisted
+  `release-assets.githubusercontent.com` redirects, and exact `CHANGELOG.md`
+  body parity. The C++ `update_manifest_policy.h` harness against the live
+  fetched manifest returned `AVAILABLE` (`2`) for every public release
+  `0.23`..`0.32.0` (all spellings) on both `x64` and `arm64`, `UP_TO_DATE` (`1`)
+  for `0.33`/`0.33.0`, and `REJECTED` (`0`) for `0.33.1`/`0.34`. The live 2-hop
+  GUI simulation was not re-run for this release; the checks above are the
+  deterministic updater verification.
+
 - 2026-11-28 (**0.32.0 released**): stable tag `0.32.0` targets
   `00a2e8683ea2b82550faa2acf5c0aa8bdec73be6` (SSH-signed, verified `valid`);
   CI `46146378842` (all 5 jobs) and release workflow `46148965991` passed. All

@@ -5,7 +5,25 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
-## 2026-12-03: 0.33.0 release preparation and updater dry run (not yet published)
+## 2026-12-03: Stable 0.33.0 released with signed updater manifests and repinned Arch digests
+
+- Released `0.33.0` from `4fb0e20c593fec8c708be2bcda53759eeb6b1a06` after all
+  5 CI jobs passed (`47124558404`); release workflow `47130538479` signed the
+  RPMs, attested all artifacts, created the SSH-signed tag (verified `valid`),
+  published 30 assets, and posted `Provenance & Attestation` `success`.
+- `tools/release_post.py` (`--dry-run` then live) verified both installers'
+  checksums and exact-commit `release.yml` provenance, signed floorless v1 and
+  v2 manifests (expires `2027-01-02 14:57 UTC`), uploaded all 4 updater assets
+  (34 total), and passed anonymous delivery, installer hash/redirect, and
+  `CHANGELOG.md` body checks.
+- C++ `update_manifest_policy.h` harness against the live manifest confirmed
+  `AVAILABLE` (`2`) for every public release `0.23`..`0.32.0` on both `x64`
+  and `arm64`, `UP_TO_DATE` (`1`) for `0.33`/`0.33.0`, and `REJECTED` (`0`) for
+  `0.33.1`/`0.34`.
+- Repinned `packaging/arch/PKGBUILD` and `packaging/arch/PKGBUILD.bin` remote
+  SHA-256 digests from the published `0.33.0` release assets.
+
+## 2026-12-03: 0.33.0 release preparation and updater dry run
 
 - Turned the accumulated `## Unreleased` notes into `## 0.33.0` (346 words,
   11 bullets; one bullet shortened to fit the 240-character limit), refreshed
@@ -26,8 +44,9 @@ rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
   passes all cases. Nothing was published: `origin/main`, the 0.32.0 release
   with its 34 assets, the live v1/v2 signatures and the installed seen version
   are unchanged, and no tag or workflow run was created.
-- Open: the ECDSA signing steps and the live two-hop GUI checks were not run in
-  this environment; they remain for the release turn.
+- The ECDSA signing steps and the live two-hop GUI checks were blocked in the
+  restricted environment at that point; the signing was completed by the
+  release above, the GUI hops were not re-run.
 
 ## 2026-12-02: clang-tidy ratchet failed on the new live sensor strip header
 
