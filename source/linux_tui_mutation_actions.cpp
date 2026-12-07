@@ -99,6 +99,7 @@ void apply_to_gpu(TuiState* state) {
     bind_current_draft(state);
     state->dirty = false;
     state->loadedProfile = false;
+    tui_slot_record_forget(&state->slotRecord);
     snprintf(state->status, sizeof(state->status), "%s",
              result[0] ? result : "Applied staged settings");
 }
@@ -157,6 +158,7 @@ void reset_gpu(TuiState* state) {
     bind_current_draft(state);
     state->dirty = false;
     state->loadedProfile = false;
+    tui_slot_record_forget(&state->slotRecord);
     snprintf(state->status, sizeof(state->status), "%s",
              result[0] ? result : "GPU reset to driver defaults");
 }

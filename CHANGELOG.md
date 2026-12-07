@@ -27,6 +27,15 @@
 
 # Changelog
 
+## Unreleased
+
+Switching profiles in the Linux TUI no longer reports false differences or asks about edits nobody made.
+
+### Fixed
+
+- **Linux TUI profile switching:** loading the profile the GPU already runs no longer says the values differ or enables Apply.
+- **Linux TUI unsaved-edit prompt:** switching away from a loaded profile only asks when it was actually edited, and the status line says a loaded profile is not applied yet.
+
 ## 0.33.0
 
 Live sensors and quick profile switching while tuning, Linux readback warnings that are accurate on hard pins and on notebooks without power or fan control, and a maximized TUI that is clickable everywhere.

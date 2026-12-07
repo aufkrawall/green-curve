@@ -5,6 +5,25 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2026-12-07: Linux TUI loaded-slot verdict and unsaved-edit prompt
+
+- Same notebook report, after the quick-switch build: switching back to the
+  running slot showed staged differences and enabled Apply, and switching
+  after any load asked to discard edits nobody made.
+- Root causes: the dirty flag field-compared a loaded slot with the daemon's
+  projected, scope-rewritten intent, which never matches; and the Load prompt
+  used that same "differs from the GPU" flag as "unsaved".
+- Fix: a loaded slot asks the shared intent matcher (moved out of the Windows
+  unity build into `desired_active_intent_match.h`; the Windows function
+  delegates, gates repointed) after dropping inert unwritable domains on both
+  sides; a clean loaded slot stays in the editor; the prompt compares with the
+  record last loaded from or saved to a slot; the load status says "not
+  applied". Details: config-profiles.md, "Linux TUI loaded-slot verdict and
+  unsaved-edit baseline". Tests 14710-14739; 9200/9202 now make a real edit.
+- Not verified in a real terminal or against a live daemon; the harness runs
+  the production apply-preparation, scope-upgrade, merge and scoped-plan
+  policies instead.
+
 ## 2026-12-03: Stable 0.33.0 released with signed updater manifests and repinned Arch digests
 
 - Released `0.33.0` from `4fb0e20c593fec8c708be2bcda53759eeb6b1a06` after all

@@ -1165,6 +1165,10 @@ int run_linux_clk_domain_dump_tests();
 // (tests/linux_tui_gpu_target_tests.cpp, 7400-7409 and 7430-7439).
 int run_linux_tui_gpu_target_tests();
 int run_tui_profile_load_tests();
+// A loaded slot the daemon already runs is not a pending change, and only edits
+// since a load ask before the next one (tests/tui_loaded_slot_tests.cpp,
+// 14710-14739).
+int run_tui_loaded_slot_tests();
 int run_profile_document_slot_tests();
 int run_profile_editor_check_tests();
 int run_tui_capture_context_tests();
@@ -3047,6 +3051,9 @@ static int run_all_tests(int argc, char** argv) {
     }
     if (int loadFailure = run_tui_profile_load_tests()) {
         fprintf(stderr, "regression assertion failed: code %d\n", loadFailure); return loadFailure;
+    }
+    if (int loadedSlotFailure = run_tui_loaded_slot_tests()) {
+        fprintf(stderr, "regression assertion failed: code %d\n", loadedSlotFailure); return loadedSlotFailure;
     }
     if (int documentFailure = run_profile_document_slot_tests()) {
         fprintf(stderr, "regression assertion failed: code %d\n", documentFailure); return documentFailure;

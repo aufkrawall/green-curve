@@ -7,22 +7,29 @@
 
 // Freeze the loaded record before asking. Confirmation never rereads another
 // process's newer file generation, writes a slot or invokes the daemon.
+// Loading never writes the GPU; every status line says so, because the quick
+// switch made "did that apply it?" a natural question.
 template<class Bind>
 static inline void tui_install_profile_load(TuiState& state, const DesiredSettings& loaded, int slot, Bind bind) {
     state.desired = loaded; state.currentSlot = slot; state.edit = {}; state.loadedProfile = true;
+    tui_slot_record_note(&state.slotRecord, slot, state.desired);
     bind(state);
-    if (state.draftAttached)
-        snprintf(state.status, sizeof(state.status), "Loaded slot %d into the staged editor", slot);
+    if (state.draftAttached && !state.dirty)
+        snprintf(state.status, sizeof(state.status), "Loaded slot %d; the GPU already runs it", slot);
+    else if (state.draftAttached)
+        snprintf(state.status, sizeof(state.status),
+                 "Loaded slot %d into the editor, not applied yet; APPLY (g) writes it to the GPU", slot);
     else if (state.serviceOnline) {
         const gc_u32 requested = service_desired_mutation_domains(&state.desired);
         const gc_u32 missing = service_snapshot_missing_mutation_domains(&state.desired, &state.service.snapshot);
         snprintf(state.status, sizeof(state.status),
-            "Loaded slot %d, but its draft is detached (requested=0x%02x missing=0x%02x); unavailable/mixed Apply remains blocked",
+            "Loaded slot %d, not applied: its draft is detached (requested=0x%02x missing=0x%02x); unavailable/mixed Apply remains blocked",
             slot, (unsigned)requested, (unsigned)missing);
     }
     else
-        snprintf(state.status, sizeof(state.status), "Loaded slot %d locally; daemon is offline, so Apply remains detached", slot);
-    linux_debug_logf("profile-draft: staged source=load slot=%d attached=%d", slot, state.draftAttached ? 1 : 0);
+        snprintf(state.status, sizeof(state.status), "Loaded slot %d locally, not applied; daemon is offline, so Apply remains detached", slot);
+    linux_debug_logf("profile-draft: staged source=load slot=%d attached=%d dirty=%d",
+                     slot, state.draftAttached ? 1 : 0, state.dirty ? 1 : 0);
 }
 // Load `slot` into the editor.  currentSlot changes only when the record is
 // actually installed: a failed read or a kept draft leaves the selection where
@@ -35,7 +42,14 @@ static inline void tui_request_profile_load_slot(TuiState& state, int slot, Read
         linux_debug_logf("profile-draft: load failed slot=%d", slot);
         return;
     }
-    if (state.dirty || state.edit.active) {
+    // Ask only for edits a load would lose: a slot loaded but not applied is
+    // dirty against the GPU and still saved (linux_tui_draft_origin.h).
+    const bool unsaved = tui_draft_has_unsaved_edits(state.desired, state.slotRecord,
+                                                     state.dirty, state.edit.active);
+    linux_debug_logf("profile-draft: load request slot=%d unsaved=%d dirty=%d edit=%d record=%d recordSlot=%d",
+                     slot, unsaved ? 1 : 0, state.dirty ? 1 : 0, state.edit.active ? 1 : 0,
+                     state.slotRecord.valid ? 1 : 0, state.slotRecord.slot);
+    if (unsaved) {
         state.pendingProfile = *loaded; state.pendingProfileSlot = slot;
         state.profileLoadPending = true; state.profileLoadPresented = false; state.focusIndex = 1;
         snprintf(state.status, sizeof(state.status), "Unsaved draft: confirm Discard and load or Keep draft");

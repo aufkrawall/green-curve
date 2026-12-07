@@ -183,7 +183,12 @@ template<class IO> static inline bool tui_transfer_run(TuiState& state, IO& stor
         state.startupSnapshotState = STARTUP_SNAPSHOT_STATE_UNKNOWN;
     const bool imported = v.importing;
     std::string slots;
-    for (int slot : options.slots) slots += (slots.empty() ? "" : ", ") + std::to_string(slot);
+    for (int slot : options.slots) {
+        slots += (slots.empty() ? "" : ", ") + std::to_string(slot);
+        // The editor's slot was replaced: its copy may now be the only one.
+        if (imported && tui_slot_record_slot_rewritten(&state.slotRecord, slot))
+            linux_debug_logf("tui-draft: import rewrote slot %d; editor copy is now unsaved", slot);
+    }
     tui_transfer_cancel(state);
     std::snprintf(state.status, sizeof(state.status), imported ? "Imported into slot %s; Load a slot to edit it" :
         "Exported slot %s to the file", slots.c_str());

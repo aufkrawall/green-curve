@@ -51,12 +51,14 @@ static int run() {
     s.edit.active = false; s.dirty = false;
     tui_request_profile_load(s, read, bind);
     if (s.profileLoadPending || binds != 2 || desired_memory_hz(s.desired) != 9000000) return 9199;
-    s.dirty = true; tui_request_profile_load(s, read, bind); s.profileLoadPresented = true;
+    // Dirty alone no longer asks once a slot is loaded (it may just be unapplied);
+    // an edit since the load does.
+    s.desired.powerLimitPct = 55; s.dirty = true; tui_request_profile_load(s, read, bind); s.profileLoadPresented = true;
     key.type = TUI_INPUT_TAB;
     if (!tui_profile_load_event(s, key, ACTION_NONE, answer) || s.focusIndex != 0) return 9200;
     key.type = TUI_INPUT_ENTER;
     if (!tui_profile_load_event(s, key, ACTION_NONE, answer) || s.profileLoadPending || binds != 3) return 9201;
-    tui_request_profile_load(s, read, bind); s.profileLoadPresented = true; key.type = TUI_INPUT_MOUSE;
+    s.desired.powerLimitPct = 56; tui_request_profile_load(s, read, bind); s.profileLoadPresented = true; key.type = TUI_INPUT_MOUSE;
     if (!tui_profile_load_event(s, key, ACTION_PROFILE_LOAD_KEEP, answer) || s.profileLoadPending || binds != 3) return 9202;
     for (const auto size : {TuiRect{0,0,72,24}, TuiRect{0,0,100,32}, TuiRect{0,0,160,48}}) {
         TuiViewModel vm{}; vm.desired = &s.desired; vm.currentSlot = 3; vm.focusIndex = 1;

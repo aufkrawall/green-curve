@@ -906,6 +906,12 @@ def check_service_profile_identity_survives_a_delta_apply(ctx, require_text,
     require_text(_p(ctx, "desired_settings_helpers.cpp"),
                  "return desired_active_intent_matches(profile, active, detail, detailSize, relaxedOwnershipRead);",
                  "the Windows profile/active-intent check delegates to the shared matcher")
+    require_text(_p(ctx, "linux_tui_draft_origin.h"),
+                 "desired_active_intent_matches(&profile, &active, detail, detailSize, true)",
+                 "the Linux TUI's loaded-slot verdict uses the shared intent matcher")
+    require_text(_p(ctx, "linux_tui_profile_load.h"),
+                 "tui_draft_has_unsaved_edits(state.desired, state.slotRecord,",
+                 "a TUI Load asks only for edits since the slot record, not for an unapplied slot")
 
     # An ad-hoc active intent that uniquely describes one saved personal slot
     # resolves to that slot on both the service and GUI indicator sides, while

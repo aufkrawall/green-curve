@@ -15,6 +15,7 @@
 #include "profile_capture_proposals.h"
 #include "linux_tui_review_context.h"
 #include "fan_fault_notice_policy.h"
+#include "linux_tui_draft_origin.h"
 
 #include <string>
 #include <vector>
@@ -39,6 +40,10 @@ struct TuiState {
     LinuxTuiDraftBinding draftBinding;
     bool dirty;
     bool loadedProfile;
+    // The record the editor last read from or wrote to a slot; a Load asks
+    // before replacing the editor only when the draft differs from it
+    // (linux_tui_draft_origin.h).
+    TuiSlotRecord slotRecord;
     bool profileLoadPending;
     bool profileLoadPresented;
     int pendingProfileSlot;

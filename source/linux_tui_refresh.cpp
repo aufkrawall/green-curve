@@ -364,10 +364,22 @@ static bool tui_refresh_from_daemon(TuiState* state, bool userRequested,
     const GpuAdapterInfo* active = selected_adapter(next);
     if (active) state->targetGpu = *active;
 
-    if (!hadDirtyDraft) {
+    // A clean loaded slot is one the daemon already runs.  It stays in the
+    // editor as loaded rather than being swapped for the daemon's projection
+    // of it, so a Save cannot silently rewrite the slot in another shape; a
+    // new GPU or daemon generation still replaces it with the live state.
+    const bool keepLoadedSlot = !hadDirtyDraft && state->loadedProfile && bindingStillValid;
+    if (!hadDirtyDraft && !keepLoadedSlot) {
+        if (state->loadedProfile || state->slotRecord.valid)
+            linux_debug_logf("tui-draft: clean editor follows live state "
+                             "(slot=%d loaded=%d record=%d binding=%d)", state->currentSlot,
+                             state->loadedProfile ? 1 : 0, state->slotRecord.valid ? 1 : 0,
+                             bindingStillValid ? 1 : 0);
         desired_from_live_response(next, &state->desired);
         state->acceptedDesired = state->desired;
         state->dirty = false;
+        state->loadedProfile = false;
+        tui_slot_record_forget(&state->slotRecord);
         bind_current_draft(state);
         if (!wasOnline || state->selectedPoint < 0 ||
             state->selectedPoint >= VF_NUM_POINTS ||

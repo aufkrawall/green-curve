@@ -348,10 +348,22 @@ unsigned long long tui_monotonic_ms() {
            (unsigned long long)now.tv_nsec / 1000000ULL;
 }
 
+// A loaded slot the daemon already runs is not a pending change, although its
+// fields never equal the projected accepted intent (linux_tui_draft_origin.h).
 void tui_recompute_dirty(TuiState* state) {
     if (!state) return;
-    state->dirty = !desired_settings_equal(
-        &state->desired, &state->acceptedDesired);
+    const bool wasDirty = state->dirty;
+    bool slotRuns = false;
+    char detail[192] = {};
+    state->dirty = tui_draft_dirty(state->desired, state->acceptedDesired,
+        state->loadedProfile, state->serviceOnline, state->service,
+        &slotRuns, detail, sizeof(detail));
+    // Change-gated: the refresh tick recomputes this once a second.
+    if (wasDirty != state->dirty)
+        linux_debug_logf("tui-draft: dirty %d->%d loaded=%d slot=%d slotRuns=%d detail=%s",
+                         wasDirty ? 1 : 0, state->dirty ? 1 : 0,
+                         state->loadedProfile ? 1 : 0, state->currentSlot,
+                         slotRuns ? 1 : 0, detail[0] ? detail : "-");
 }
 void tui_answer_profile_load(TuiState* state, bool discard) {
     if (state) tui_finish_profile_load(*state, discard,
@@ -554,6 +566,8 @@ void tui_apply_action(TuiState* state, const ClickAction& action) {
         case ACTION_CAPTURE_ACCEPT:
             (void)tui_capture_accept(*state, [&](int slot, const DesiredSettings& record, char* error, size_t size) {
                 if (!save_profile_to_config_path(state->configPath, slot, &record, error, size)) return false;
+                if (tui_slot_record_slot_rewritten(&state->slotRecord, slot))
+                    linux_debug_logf("tui-draft: capture rewrote slot %d; editor copy is now unsaved", slot);
                 sync_startup_snapshot_after_profile_write(state, slot, false);
                 return true;
             });
@@ -696,6 +710,9 @@ void tui_apply_action(TuiState* state, const ClickAction& action) {
                     state->service.snapshot.curve, state->service.snapshot.freqOffsets,
                     componentKHz, &firstOmitted);
             }
+            // The editor now matches what the slot holds: switching away
+            // loses nothing, even before an Apply.
+            tui_slot_record_note(&state->slotRecord, state->currentSlot, state->desired);
             linux_debug_logf("profile-save: slot=%d source=staged-draft draftCurve=%d"
                              " omittedProgrammedPoints=%d firstOmitted=ci%d\n",
                              state->currentSlot, draftHasCurve ? 1 : 0, omitted,
@@ -721,6 +738,9 @@ void tui_apply_action(TuiState* state, const ClickAction& action) {
                 set_daemon_failure(state, "Profile clear failed", error);
                 break;
             }
+            if (tui_slot_record_slot_rewritten(&state->slotRecord, state->currentSlot))
+                linux_debug_logf("tui-draft: slot %d cleared; editor copy is now unsaved",
+                                 state->currentSlot);
             snprintf(state->status, sizeof(state->status),
                      "Cleared profile slot %d", state->currentSlot);
             sync_startup_snapshot_after_profile_write(state,
@@ -731,6 +751,7 @@ void tui_apply_action(TuiState* state, const ClickAction& action) {
             state->desired = state->acceptedDesired;
             state->dirty = false;
             state->loadedProfile = false;
+            tui_slot_record_forget(&state->slotRecord);
             bind_current_draft(state);
             snprintf(state->status, sizeof(state->status),
                      "Discarded staged changes and restored accepted live intent");

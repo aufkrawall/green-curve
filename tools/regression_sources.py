@@ -109,6 +109,7 @@ REGRESSION_SOURCES = (
     'linux_clk_domain_dump_tests.cpp',
     'linux_tui_gpu_target_tests.cpp',
     'tui_profile_load_tests.cpp',
+    'tui_loaded_slot_tests.cpp',
     'profile_document_slot_tests.cpp',
     'profile_editor_check_tests.cpp',
     'tui_capture_context_tests.cpp',

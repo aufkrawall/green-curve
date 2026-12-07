@@ -1,5 +1,67 @@
 # Config and Profiles
 
+## Linux TUI loaded-slot verdict and unsaved-edit baseline (2026-12-07)
+
+Source anchors: `source/linux_tui_draft_origin.h` (`tui_draft_dirty()`,
+`tui_loaded_slot_matches_active()`, `tui_project_inert_domains()`,
+`tui_draft_has_unsaved_edits()`, `TuiSlotRecord`),
+`source/desired_active_intent_match.h` (`desired_active_intent_matches()`),
+`source/linux_tui_actions.cpp` (`tui_recompute_dirty()`, Save/Clear/capture),
+`source/linux_tui_profile_load.h`, `source/linux_tui_refresh.cpp`,
+`source/linux_tui_transfer.h`, `tests/tui_loaded_slot_tests.cpp` (14710-14739).
+
+Reported from a Pascal notebook with the quick switch: switching from slot 2
+to another slot and back showed `STAGED` / "staged values differ from accepted
+intent" and enabled Apply although slot 2 was running, and every switch after
+a load asked to discard unsaved edits nobody had made.
+
+- **A field compare cannot recognise a loaded slot.** The TUI's accepted
+  intent is the daemon's intent normalized and projected onto the domains the
+  GPU can write (`desired_from_live_response()`), which strips the
+  board-default power limit and Auto fan every saved slot carries on a board
+  without power or fan control. Applying a loaded slot also rewrites how it is
+  stored: the TUI prepares a replacement, and the daemon upgrades a legacy
+  request to an explicit scope when the previous intent holds exact fields and
+  drops reset-before-apply (`daemon_prepare_apply_ownership()`). Test 14732
+  pins that even a symmetric projection leaves the scope different.
+- **Rule: a loaded slot asks the intent matcher.** `tui_draft_dirty()` keeps
+  the exact field compare and, only for a loaded slot with the daemon online,
+  treats the draft as clean when `tui_loaded_slot_matches_active()` says the
+  daemon's raw intent is the slot. Both sides first drop requests in domains
+  the board cannot write that are inert (board-default power, Auto fan without
+  a controllable fan) or absent; a real request in a missing domain is kept,
+  so a slot with a power limit the board cannot set still reads as different
+  (14718). The matcher is the Windows tray-tick predicate, moved from
+  `desired_settings_helpers.cpp` into `desired_active_intent_match.h`
+  (relaxed ownership read, no live-curve tolerance).
+- **A clean loaded slot stays in the editor.** The 1 Hz refresh used to
+  replace any clean editor with the daemon's projection; a clean loaded slot
+  with a valid draft binding now keeps its own record (so Save cannot rewrite
+  the slot in the projected shape), and only a new GPU/daemon generation
+  replaces it with the live state, clearing `loadedProfile` and the record.
+- **Unsaved means "differs from the slot record", not "differs from the
+  GPU".** `TuiSlotRecord` is the editor content as last loaded from or saved
+  to a slot. A Load asks first only for an open field edit or a draft that
+  differs from that record; without a record (live state, after Apply, Reset
+  or Reset draft) the old rule holds (dirty). Clear, a capture or an import
+  into the record's slot forgets the record, since the editor may then hold
+  the only copy.
+- **Load says it did not apply.** The status line reads "Loaded slot N into
+  the editor, not applied yet; APPLY (g) writes it to the GPU", or "the GPU
+  already runs it" for the running slot.
+- Diagnostics: `tui-draft: dirty A->B loaded= slot= slotRuns= detail=`
+  (change-gated; the detail is the matcher's first mismatch),
+  `profile-draft: load request slot= unsaved= dirty= edit= record= recordSlot=`,
+  `profile-draft: staged source=load slot= attached= dirty=`,
+  `tui-draft: clean editor follows live state (...)`, and one line when Clear,
+  capture or import makes the editor copy unsaved.
+- Gates: `tools/ui_gates.py` pins the Windows wrapper's delegation, the TUI's
+  matcher call and the Load's unsaved check; the existing ownership and XBAR
+  message gates now read `desired_active_intent_match.h`.
+- Open: verified with the production policies in the harness and by mutation
+  (field compare, no inert projection, old dirty prompt, plain projection each
+  fail a case); not yet verified in a real terminal against a live daemon.
+
 ## Quick profile slot switching (2026-12-01)
 
 Source anchors: `source/profile_slot_cycle_policy.h`,
@@ -29,8 +91,10 @@ combo already reaches any slot in one step and the arrows crowded the row.
   "may I overwrite this slot?" but would send a quick switch into empty slots.
 - **Load's own path.** The quick switch calls the ordinary Load with an
   explicit slot, so profile-document conversion, the unsaved-draft
-  confirmation and the "GPU settings were not applied" semantics are
-  unchanged; nothing is written to the GPU until Apply.
+  confirmation and the "not applied" semantics are shared; nothing is written
+  to the GPU until Apply. Since 2026-12-07 the confirmation fires only for
+  edits since the slot record, not for a slot that is merely unapplied (see
+  "Linux TUI loaded-slot verdict and unsaved-edit baseline").
 - **The selection moves only on a successful load.** `currentSlot` changes
   inside `tui_install_profile_load()`; a declined confirmation or a failed
   read leaves the old slot selected, so a following Save cannot land in a
