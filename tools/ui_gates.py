@@ -895,12 +895,17 @@ def check_service_profile_identity_survives_a_delta_apply(ctx, require_text,
     require_text(_p(ctx, "config_profiles.cpp"),
                  "desired_clear_explicit_lock_tail_projection_flags(",
                  "inferred locks clear stale projection flags on the lock tail")
-    require_text(_p(ctx, "desired_settings_helpers.cpp"),
+    require_text(_p(ctx, "desired_active_intent_match.h"),
                  "profile_ownership_lock_tail_mismatch_allowed(",
                  "relaxed ownership checks use the shared lock-tail equivalence policy")
-    require_text(_p(ctx, "desired_settings_helpers.cpp"),
+    require_text(_p(ctx, "desired_active_intent_match.h"),
                  "profile_ownership_projected_point_mismatch_allowed(",
                  "relaxed ownership checks treat GPU-offset projected and absent points as equivalent on replacing scopes")
+    # One intent matcher for the Windows tray tick / no-change Apply verdict and
+    # the Linux TUI's loaded-slot verdict, so the platforms cannot disagree.
+    require_text(_p(ctx, "desired_settings_helpers.cpp"),
+                 "return desired_active_intent_matches(profile, active, detail, detailSize, relaxedOwnershipRead);",
+                 "the Windows profile/active-intent check delegates to the shared matcher")
 
     # An ad-hoc active intent that uniquely describes one saved personal slot
     # resolves to that slot on both the service and GUI indicator sides, while

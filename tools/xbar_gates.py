@@ -165,10 +165,10 @@ def check_xbar_profile_contract(ctx, require_text, forbid_text):
     gui_state_cpp = _p(ctx, "config_profiles_gui_state.cpp")
     live_cpp = _p(ctx, "main_gpu_state.cpp")
     sync_cpp = _p(ctx, "main_state_sync.cpp")
-    helpers_cpp = _p(ctx, "desired_settings_helpers.cpp")
     lifecycle_h = _p(ctx, "service_lifecycle_policy.h")
     windows_merge_cpp = _p(ctx, "config_profiles_ui.cpp")
-    helpers_cpp = _p(ctx, "desired_settings_helpers.cpp")
+    # The profile/active-intent matcher (shared by Windows and the Linux TUI).
+    helpers_cpp = _p(ctx, "desired_active_intent_match.h")
     linux_profiles_cpp = _p(ctx, "linux_port_profiles.cpp")
     telemetry_h = _p(ctx, "xbar_telemetry.h")
 

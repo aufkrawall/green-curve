@@ -1615,7 +1615,7 @@ Source anchors: `source/desired_curve_intent.h` (`desired_curve_point_kind_name(
 `source/config_profile_repair.cpp`, `source/config_profiles.cpp`,
 `source/linux_port_profiles.cpp`, `source/gpu_backend_apply_targets.h`,
 `source/profile_ownership_policy.h` (`profile_ownership_lock_tail_mismatch_allowed()`),
-`source/desired_settings_helpers.cpp`,
+`source/desired_active_intent_match.h` (matcher; `desired_settings_helpers.cpp` wraps it),
 `tests/profile_lock_tail_ownership_tests.cpp` (12400-12427, 12433-12447),
 `tests/regression_main.cpp` (12428-12432), `tools/ui_gates.py`.
 
@@ -1667,7 +1667,7 @@ Source anchors: `source/profile_curve_semantics.h`
 `source/profile_legacy_ini.h`, `source/profile_ownership_policy.h`
 (`profile_ownership_scope_replaces_curve_points()`,
 `profile_ownership_projected_point_mismatch_allowed()`),
-`source/desired_settings_helpers.cpp`, `source/config_profiles_ui.cpp`,
+`source/desired_active_intent_match.h`, `source/config_profiles_ui.cpp`,
 `tests/regression_main.cpp` (12560-12575),
 `tests/profile_legacy_ini_tests.cpp` (12576-12579),
 `tests/profile_lock_tail_ownership_tests.cpp` (12580-12595),

@@ -3,7 +3,7 @@
 // Legacy base_plus_gpu_offset locked-tail provenance and profile ownership
 // matching across GUI Load->Apply, legacy/imported slots, and restart
 // snapshots (cases 12400-12425).
-#include <stdarg.h>
+
 #include <stdio.h>
 #include <string.h>
 
@@ -15,23 +15,8 @@
 
 namespace {
 
-static int clamp_percent(int value) {
-    return value < 0 ? 0 : (value > 100 ? 100 : value);
-}
-
-static void set_message(char* dst, size_t dstSize, const char* fmt, ...) {
-    if (!dst || dstSize == 0) return;
-    if (!fmt) {
-        dst[0] = '\0';
-        return;
-    }
-    va_list args;
-    va_start(args, fmt);
-    vsnprintf(dst, dstSize, fmt, args);
-    va_end(args);
-    dst[dstSize - 1] = '\0';
-}
-
+// The matcher lives in desired_active_intent_match.h; this wrapper is the
+// Windows entry point the GUI and service call.
 #include "desired_settings_helpers.cpp"
 
 DesiredSettings make_locked_slot_base() {

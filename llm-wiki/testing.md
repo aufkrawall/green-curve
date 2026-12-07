@@ -173,7 +173,8 @@ this fixture as well as the production planner.
   read to REFUSE a fan-curve profile against an unclaimed fan (it used to assert
   the match), and 12739 keeps the Auto-profile match.
 - `tests/profile_lock_tail_ownership_tests.cpp` (`12580-12595`) executes
-  `source/profile_ownership_policy.h` and `source/desired_settings_helpers.cpp`:
+  `source/profile_ownership_policy.h` and the matcher in
+  `source/desired_active_intent_match.h` (via `desired_settings_helpers.cpp`):
   the pure `profile_ownership_projected_point_mismatch_allowed()` and
   `profile_ownership_scope_replaces_curve_points()` tables plus the end-to-end
   imported-slot upgrade-transfer scenario (57 zero-MHz projected points vs 0
@@ -184,7 +185,7 @@ this fixture as well as the production planner.
 - `tools/ui_gates.py` pins the Windows/Linux INI writer and reader helpers,
   `PROFILE_READ_FOR_OWNERSHIP` in `main_settings_transfer.cpp`, and
   `profile_ownership_projected_point_mismatch_allowed()` in
-  `desired_settings_helpers.cpp`. Live installer upgrade replay across an
+  `desired_active_intent_match.h`. Live installer upgrade replay across an
   in-place install remains manual/hardware-verified.
 
 ## Client/service GPU selection agreement (2026-11-19)
@@ -3071,7 +3072,7 @@ The table below names the physical source shard that owns each rule:
 | `build.py` | `_verify_cached_tool_binary` | Cached toolchains are verified against pinned executable digests. The self-test in `run_build_script_regression_tests()` drives the tamper path deliberately and passes `mismatch_expected=True`, so a green run never prints an `ERROR:` digest-mismatch line — that line must stay rare enough to mean something |
 | `main_service_admin_client.cpp` | `wait_for_helper_process_bounded` | Elevated helper waits are bounded |
 | `profile_startup_policy.h` / `main_startup_profiles.cpp` | `STARTUP_EDITOR_SOURCE_LIVE_SNAPSHOT` / `show_live_gpu_state_for_disabled_app_launch` | Disabled app-start shows the current service snapshot; selected saved intent requires explicit Load |
-| `desired_settings_helpers.cpp` | `desired_settings_match_active_service_intent` | App-start profile can be compared to service active desired intent |
+| `desired_settings_helpers.cpp` | `desired_settings_match_active_service_intent` | App-start profile can be compared to service active desired intent (wraps `desired_active_intent_matches()` in `desired_active_intent_match.h`, which the Linux TUI's loaded-slot verdict also uses) |
 | `main_startup_profiles.cpp` | `already active in background service; skipping reset-before-apply` | App-start auto-load skips disruptive reset/apply when the service already owns the same intent |
 | `main_startup_profiles.cpp` | order: `desired_settings_match_active_service_intent(&desired` before `desired.resetOcBeforeApply = true;` | App-start active-service match is checked before reset-before-apply |
 | `gpu_backend_apply.cpp` | `attempting driver write anyway` | Explicit memory offsets outside reported range are attempted |
@@ -3176,7 +3177,7 @@ The table below names the physical source shard that owns each rule:
 | `gpu_core.h` / `service_protocol.h` | `GpuAdapterInfo` / `targetGpu` | Protocol carries GPU identity |
 | `gpu_backend_apply.cpp` | `reset_oc_before_gui_apply` | GUI OC applies reset prior OC baseline before applying |
 | `ui_main_window.cpp` / `profile_save_policy.h` | `profile_save_uses_gui_capture` | Profile Save uses live hardware defaults only when neither the editor nor the applied state owns curve/lock intent; an applied pin/curve uses the GUI capture so the saved slot keeps matching the active profile and the tray tick survives |
-| `desired_settings_helpers.cpp` / `profile_ownership_policy.h` | `profile_ownership_fan_mismatch_allowed` | The post-apply/ownership checks ignore an unclaimed fan domain only when the profile's fan is Auto (12737-12738: a Fixed/Curve profile never matches); the strict pre-write profile claim check still requires full fan equality |
+| `desired_active_intent_match.h` / `profile_ownership_policy.h` | `profile_ownership_fan_mismatch_allowed` | The post-apply/ownership checks ignore an unclaimed fan domain only when the profile's fan is Auto (12737-12738: a Fixed/Curve profile never matches); the strict pre-write profile claim check still requires full fan equality |
 | `app_shared.h` | `guiHasUserModifiedValues` | Flag reset in populate_desired_into_gui, set in EN_CHANGE handlers; prevents stale loaded-profile values from being saved |
 | `main_runtime_gpu.cpp` | `resetOcBeforeApply = true` | GUI OC capture sends explicit reset-before-apply target |
 | `main_runtime_nvml.cpp` | `nvml_select_device_for_selected_gpu` | NVML/NVAPI matching prefers selected GPU PCI identity |

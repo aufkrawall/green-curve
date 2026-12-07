@@ -564,7 +564,8 @@ under the cursor; later launches restore the last validated normal placement.
   `gui_apply_no_change_from_loaded_slot()` in `main_runtime_capture.cpp`).
   The field diff compares the lock within one VF grid step, the tray tick and
   the service's ownership record compare exactly
-  (`desired_settings_match_active_service_intent()`, drift-free
+  (`desired_settings_match_active_service_intent()`, a wrapper of the shared
+  `desired_active_intent_matches()` the Linux TUI also uses, drift-free
   `PROFILE_READ_FOR_OWNERSHIP` read). When the slot is not exactly the active
   intent the Apply is sent FULL as the loaded slot; when it is, nothing is
   sent and the status line says "Slot N is already active". Shared slots,
