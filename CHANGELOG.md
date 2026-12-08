@@ -33,7 +33,8 @@ Flat-tail locks now say which clocks work instead of leaving you to guess, and s
 
 ### Improved
 
-- **Lock clock guidance:** a lock that cannot apply now names the clock range that works at that voltage, or Pin when that would hold the clock.
+- **Lock clock guidance:** a lock that cannot apply now names the clock range that works at that voltage and offers to set one, or to switch to Pin.
+- **Lock tooltips:** hovering a lock checkbox shows the clocks that point can be flattened or pinned at.
 
 ### Fixed
 

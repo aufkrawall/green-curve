@@ -20,6 +20,7 @@
 // helper the logon one runs.  Included here because that is where they were
 // defined before the split, so the amalgamated ordering is byte-identical.
 #include "ui_main_context_menus.cpp"
+#include "ui_lock_window_tooltip.cpp"
 
 // ============================================================================
 // Main Window
@@ -1027,6 +1028,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_COMMAND:
             if (!handle_main_window_command(hwnd, wParam)) break;
             return 0;
+
+        case WM_NOTIFY:
+            if (gui_lock_tooltip_notify(lParam)) return 0;
+            break;
 
         case WM_CONTEXTMENU: {
             // Owner-drawn lock checkboxes forward WM_CONTEXTMENU here with

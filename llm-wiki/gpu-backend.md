@@ -1069,8 +1069,8 @@ value), `source/vf_tail_floor_runtime.h` (Windows lifetime, `config.ini`
   resolves a new user path, or by the first plan (Apply). The snapshot and the
   hover text read memory only (`vf_tail_floor_current_khz()`), never the file.
 - **Use.** `apply_curve_plan_input()` sets `tailFloorKHz`, so the pre-write
-  precheck and the post-reset backstop refuse an unreachable flatten before
-  any write. The failed apply that learned the
+  precheck, the post-reset backstop and the GUI draft check refuse an
+  unreachable flatten before any write. The failed apply that learned the
   depth re-plans over the same baseline and replaces the per-point mismatch
   with the planner message. Writes are unchanged: the tail is still written
   at the range minimum (the measured depth is never written).
@@ -1091,7 +1091,8 @@ value), `source/vf_tail_floor_runtime.h` (Windows lifetime, `config.ini`
   effective=... spread=... reached=...`, `tail floor: measurement
   learned|cleared|unchanged`, `tail floor: loaded|learned|adopted from service
   ...`, `curve-plan: ... tailFloor=... measured=... window=[model:]X..Y MHz
-  pinFits=...`, `curve target mismatch: ci=... stockKnown=...`.
+  pinFits=...`, `curve-window: phase=gui-draft ...`, `curve target mismatch:
+  ci=... stockKnown=...`, `lock tooltip: ci=... flattenLow=... high=...`.
 - **Open questions / stale-risk:** the depth is reasoned to be the driver's
   per-point offset clamp at the scalar range minimum (-1000 MHz plus one
   7.5 MHz bin); whether it also holds for points outside a flatten tail is

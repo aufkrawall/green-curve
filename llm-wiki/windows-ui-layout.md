@@ -913,7 +913,11 @@ Open questions: the real window has not been exercised at 80 listed points
 Source anchors: `source/ui_curve_prepare.cpp`, `source/ui_main_apply.cpp`
 (`apply_changes()`), `source/curve_prefix_repair.h`,
 `source/curve_prefix_repair_message.h`, `tests/curve_prefix_repair_tests.cpp`
-(7900-7939), `tools/apply_ceiling_gates.py`.
+(7900-7939), `tools/apply_ceiling_gates.py`; the lock window offer and hover
+text: `source/curve_plan_suggestion.h`, `source/ui_lock_window_tooltip.cpp`,
+`tests/vf_tail_floor_tests.cpp` (14660-14685). Open question: the offer
+dialog and hover text are covered by pure tests only, not clicked in the real
+window yet.
 
 - After `capture_gui_apply_settings()` and before the high-OC gate, a
   reset-first manual Apply with a lock is planned with the exact input the
@@ -944,6 +948,30 @@ Source anchors: `source/ui_curve_prepare.cpp`, `source/ui_main_apply.cpp`
 - Diagnostics: `curve-plan: phase=gui-draft ...` and `curve-prepare:
   phase=gui-draft status=... changed=... span=... limiting=...` plus up to 8
   `curve-prepare: point ...` lines.
+- **Lock window offer (2026-12-08).** A REFUSED plan whose only proven
+  issues are the lock's own (tail unreachable, anchor above/below range) no
+  longer goes to the service: `gui_curve_window_intercept()` shows the
+  planner message and the fix `curve_plan_suggest_fix()` derives from the
+  plan's clock window (gpu-backend.md, "Clock window" and "Measured
+  flatten-tail depth"): set the lock to the nearest clock that works (a tail
+  bound gets 15 MHz of headroom for a temperature bin), or switch to Pin when
+  the flatten tail cannot come down to the requested clock but the anchor can
+  be pinned. Both possible: Yes/No/Cancel; one: Yes/No. "Set" types the anchor
+  row's MHz field (moved by the same amount as the lock, so a tracked
+  GPU-offset component is kept); "Pin" sets the lock mode as the lock menu
+  does. Nothing is applied; the status line says to review and press Apply.
+  Declining cancels the Apply. No offer: the request goes to the service,
+  which refuses before any write. Diagnostic: `curve-window: phase=gui-draft
+  ...`.
+- **Lock checkbox hover text (2026-12-08).** The lock tooltip text is
+  supplied on demand (`LPSTR_TEXTCALLBACKA`, `WM_NOTIFY`/`TTN_GETDISPINFOA` in
+  `ui_lock_window_tooltip.cpp`): the how-to plus that point's clock window
+  (`curve_anchor_window_khz()` over the GUI's stock-base estimate, the VF range
+  and the published flatten depth), e.g. "At 800 mV no flat tail is possible
+  on this GPU: the tail cannot drop below 2182 MHz (measured driver limit), but
+  this point reaches at most 2162 MHz. A pin works up to 2162 MHz." Without a
+  measured depth it names only the upper end. Computed per hover, never per
+  snapshot.
 - Gates: the intercept precedes `gui_mutation_queue_apply()`; the file names
   no writer (`gui_mutation_queue_`, `apply_desired_settings`, `nvapi_`,
   `nvml_`, `service_request_`).

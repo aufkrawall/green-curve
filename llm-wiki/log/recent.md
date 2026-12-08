@@ -22,10 +22,13 @@ rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
   VF topology and driver build, and the planner judges FLATTEN tails with it
   (pre-write precheck, post-reset backstop, GUI draft); protocol v41 carries
   it to the GUI. Plans return the anchor's clock window and pin fit;
-  messages state the window and a pin alternative; post-write mismatch text
-  uses the real stock clock in MHz. Details: gpu-backend.md, "Measured
-  flatten-tail depth". Tests 14630-14689.
-- Not verified on hardware yet: the learn -> refuse-before-write path. Linux neither measures nor uses the depth (shared wording only).
+  messages state the window and a pin alternative; the GUI offers "set to the
+  nearest working clock" or "switch to Pin" on Apply and shows the window in
+  the lock tooltip; post-write mismatch text uses the real stock clock in MHz.
+  Details: gpu-backend.md, "Measured flatten-tail depth"; windows-ui-layout.md,
+  "Lock window offer". Tests 14630-14689.
+- Not verified on hardware yet: the learn -> refuse-before-write -> offer
+  path. Linux neither measures nor uses the depth (shared wording only).
 
 ## 2026-12-07: Linux TUI loaded-slot verdict and unsaved-edit prompt
 

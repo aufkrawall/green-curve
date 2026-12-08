@@ -489,11 +489,8 @@ static void create_lock_tooltips(HWND hParent) {
     SendMessageA(tip, TTM_SETMAXTIPWIDTH, 0, (LPARAM)dp(320));
     SendMessageA(tip, TTM_SETDELAYTIME, TTDT_AUTOPOP, (LPARAM)MAKELONG(15000, 0));
     apply_tooltip_theme(tip);
-    static const char* kLockTip =
-        "Lock this point's GPU clock.\r\n"
-        "Left-click cycles: off -> flatten -> pin.\r\n"
-        "Right-click to choose the mode directly.\r\n"
-        "Flatten (check) caps the tail; Pin (dot) hard-locks via NVML.";
+    // Text on demand (ui_lock_window_tooltip.cpp): the how-to plus the clocks
+    // that point can lock at, computed when the tip is shown.
     for (int vi = 0; vi < g_app.numVisible; vi++) {
         if (!g_app.hLocks[vi]) continue;
         TOOLINFOA ti = {};
@@ -501,7 +498,7 @@ static void create_lock_tooltips(HWND hParent) {
         ti.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
         ti.hwnd = hParent;
         ti.uId = (UINT_PTR)g_app.hLocks[vi];
-        ti.lpszText = (LPSTR)kLockTip;
+        ti.lpszText = LPSTR_TEXTCALLBACKA;
         SendMessageA(tip, TTM_ADDTOOLA, 0, (LPARAM)&ti);
     }
     // The three overclock edits are recreated in the same pass as the lock
