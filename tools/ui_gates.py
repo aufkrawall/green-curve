@@ -467,6 +467,24 @@ def check_pending_changes(ctx, require_text, forbid_text):
     require_text(_p(ctx, "ui_main_window.cpp"), "g_app.guiLockTracksAnchor = false;",
                  "a typed anchor edit ends tracking, which the lock offer relies on")
 
+    # The service must load any stored flatten-tail depth before the first
+    # snapshot reaches the GUI (both on startup path resolution and on pipe
+    # requests without gating on userPathsChanged, which is false once startup
+    # already cached the session's paths).
+    ctx.require_text_in_operation(
+        _p(ctx, "main_service_runtime_identity.cpp"),
+        "static bool service_resolve_active_user_paths_for_startup(",
+        "vf_tail_floor_load_if_needed();",
+        "service startup loads the stored flatten-tail depth once user paths resolve")
+    pipe_cpp = _p(ctx, "main_service_pipe.cpp")
+    require_text(pipe_cpp, "vf_tail_floor_load_if_needed();",
+                 "service pipe requests ensure the stored flatten-tail depth is loaded")
+    forbid_text(pipe_cpp, "if (userPathsChanged) vf_tail_floor_load_if_needed();",
+                "service pipe tail-floor loading is not gated on userPathsChanged")
+    require_text(_p(ctx, "vf_tail_floor_runtime.h"),
+                 "vf_tail_floor_should_load_from_config(",
+                 "tail-floor loading uses the tested per-path zero-I/O predicate")
+
     # The apply path and the editor's diff must reach the same lock verdict, or a
     # greyed Apply could hide work the apply path would still do -- and both need
     # the VF-grid tolerance, without which re-loading the applied profile looked

@@ -710,6 +710,21 @@ int point_limit_cases() {
     return 0;
 }
 
+int load_gate_cases() {
+    // 14800-14804: zero-I/O per-config-path load predicate.  An unloaded path
+    // loads even when userPathsChanged is false; the same path skips; a user
+    // switch reloads; an adopted GUI client and an empty path never read disk.
+    if (!vf_tail_floor_should_load_from_config(false, "C:\\a\\config.ini", "")) return 14800;
+    if (vf_tail_floor_should_load_from_config(false, "C:\\a\\config.ini", "C:\\a\\config.ini"))
+        return 14801;
+    if (!vf_tail_floor_should_load_from_config(false, "C:\\b\\config.ini", "C:\\a\\config.ini"))
+        return 14802;
+    if (vf_tail_floor_should_load_from_config(true, "C:\\a\\config.ini", "")) return 14803;
+    if (vf_tail_floor_should_load_from_config(false, "", "") ||
+        vf_tail_floor_should_load_from_config(false, nullptr, "")) return 14804;
+    return 0;
+}
+
 }  // namespace
 
 int run_vf_tail_floor_tests() {
@@ -722,5 +737,6 @@ int run_vf_tail_floor_tests() {
     if (int failure = drift_cases()) return failure;
     if (int failure = drift_mismatch_cases()) return failure;
     if (int failure = point_limit_cases()) return failure;
+    if (int failure = load_gate_cases()) return failure;
     return 0;
 }

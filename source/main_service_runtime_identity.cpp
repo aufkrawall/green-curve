@@ -648,6 +648,7 @@ static bool service_resolve_active_user_paths_for_startup(const char* context) {
         set_default_config_path();
     }
     refresh_service_debug_logging_from_config();
+    vf_tail_floor_load_if_needed();
     char readyConfigToken[32] = {};
     gc_log_path_token(g_app.configPath, readyConfigToken, sizeof(readyConfigToken));
     debug_log("service user paths ready%s%s: session=%lu config=%s\n",

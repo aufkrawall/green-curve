@@ -30,31 +30,57 @@ static void vf_tail_floor_log(const char* what, const VfTailFloor& f) {
 }
 
 // Once per config path (the service re-points it on a user switch).  Zero
-// steady-state I/O: the path compare is the only per-call cost.
+// steady-state I/O: the path compare under g_appLock is the only per-call cost.
 static void vf_tail_floor_load_if_needed() {
-    if (g_app.vfTailFloorAdopted || !g_app.configPath[0]) return;
-    if (strcmp(s_vfTailFloorLoadedFrom, g_app.configPath) == 0) return;
+    char configPath[MAX_PATH] = {};
+    EnterCriticalSection(&g_appLock);
+    const bool load = vf_tail_floor_should_load_from_config(
+        g_app.vfTailFloorAdopted, g_app.configPath, s_vfTailFloorLoadedFrom);
+    if (load) StringCchCopyA(configPath, ARRAY_COUNT(configPath), g_app.configPath);
+    LeaveCriticalSection(&g_appLock);
+    if (!load) return;
     char buf[160] = {};
     HANDLE configMutex = nullptr;
-    if (!enter_config_storage_lock(&configMutex)) return;
+    if (!enter_config_storage_lock(&configMutex)) {
+        debug_log("tail floor: config lock unavailable while loading; will retry\n");
+        return;
+    }
     gc_GetPrivateProfileStringUtf8(VF_TAIL_FLOOR_CONFIG_SECTION, VF_TAIL_FLOOR_CONFIG_KEY, "",
-        buf, sizeof(buf), g_app.configPath);
+        buf, sizeof(buf), configPath);
     leave_config_storage_lock(configMutex);
-    StringCchCopyA(s_vfTailFloorLoadedFrom, ARRAY_COUNT(s_vfTailFloorLoadedFrom), g_app.configPath);
     trim_ascii(buf);
     VfTailFloor stored = {};
     if (buf[0] && !vf_tail_floor_parse(buf, &stored)) {
         debug_log("tail floor: ignoring unreadable stored record (%u chars)\n",
             (unsigned int)strlen(buf));
     }
-    g_app.vfTailFloor = stored;
-    if (stored.valid) vf_tail_floor_log("loaded", stored);
+    bool applied = false;
+    EnterCriticalSection(&g_appLock);
+    if (!g_app.vfTailFloorAdopted && strcmp(g_app.configPath, configPath) == 0) {
+        StringCchCopyA(s_vfTailFloorLoadedFrom, ARRAY_COUNT(s_vfTailFloorLoadedFrom), configPath);
+        g_app.vfTailFloor = stored;
+        applied = true;
+    }
+    LeaveCriticalSection(&g_appLock);
+    if (applied) {
+        if (stored.valid) vf_tail_floor_log("loaded", stored);
+        else debug_log("tail floor: no stored record for current config\n");
+    }
 }
 
 static void vf_tail_floor_persist() {
-    if (g_app.vfTailFloorAdopted || !g_app.configPath[0]) return;
+    char configPath[MAX_PATH] = {};
+    VfTailFloor snapshot = {};
+    EnterCriticalSection(&g_appLock);
+    const bool canPersist = !g_app.vfTailFloorAdopted && g_app.configPath[0] != '\0';
+    if (canPersist) {
+        StringCchCopyA(configPath, ARRAY_COUNT(configPath), g_app.configPath);
+        snapshot = g_app.vfTailFloor;
+    }
+    LeaveCriticalSection(&g_appLock);
+    if (!canPersist) return;
     char value[160] = {};
-    const bool store = vf_tail_floor_format(g_app.vfTailFloor, value, sizeof(value));
+    const bool store = vf_tail_floor_format(snapshot, value, sizeof(value));
     HANDLE configMutex = nullptr;
     if (!enter_config_storage_lock(&configMutex)) {
         debug_log("tail floor: config lock unavailable; record kept in memory only\n");
@@ -64,13 +90,17 @@ static void vf_tail_floor_persist() {
         char section[192] = {};
         StringCchPrintfA(section, ARRAY_COUNT(section), "%s=%s%c%c",
             VF_TAIL_FLOOR_CONFIG_KEY, value, '\0', '\0');
-        gc_WritePrivateProfileSectionUtf8(VF_TAIL_FLOOR_CONFIG_SECTION, section, g_app.configPath);
+        gc_WritePrivateProfileSectionUtf8(VF_TAIL_FLOOR_CONFIG_SECTION, section, configPath);
     } else {
         gc_WritePrivateProfileStringUtf8(VF_TAIL_FLOOR_CONFIG_SECTION, nullptr, nullptr,
-            g_app.configPath);
+            configPath);
     }
     leave_config_storage_lock(configMutex);
-    StringCchCopyA(s_vfTailFloorLoadedFrom, ARRAY_COUNT(s_vfTailFloorLoadedFrom), g_app.configPath);
+    EnterCriticalSection(&g_appLock);
+    if (!g_app.vfTailFloorAdopted && strcmp(g_app.configPath, configPath) == 0) {
+        StringCchCopyA(s_vfTailFloorLoadedFrom, ARRAY_COUNT(s_vfTailFloorLoadedFrom), configPath);
+    }
+    LeaveCriticalSection(&g_appLock);
     debug_log("tail floor: %s config record\n", store ? "stored" : "cleared");
 }
 
