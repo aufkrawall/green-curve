@@ -958,10 +958,21 @@ window yet.
   inside either limit, gpu-backend.md "Stock-drift headroom"; a window
   narrower than that gets no clock offer), or switch to Pin when
   the flatten tail cannot come down to the requested clock but the anchor can
-  be pinned. Both possible: Yes/No/Cancel; one: Yes/No. "Set" types the anchor
-  row's MHz field (moved by the same amount as the lock, so a tracked
-  GPU-offset component is kept); "Pin" sets the lock mode as the lock menu
-  does. Nothing is applied; the status line says to review and press Apply.
+  be pinned. Both possible: Yes/No/Cancel; one: Yes/No. "Set" types the
+  offered clock itself into the anchor row's MHz field; "Pin" sets the lock
+  mode as the lock menu does. The typed edit ends anchor tracking (the
+  EN_CHANGE handler clears `guiLockTracksAnchor`), so the lock becomes that
+  absolute clock. The offer was planned against capture's target, which
+  already includes a tracking lock's pending GPU-offset delta, so the clock
+  is typed as-is. (Until 2026-12-08 the field was moved by offer minus
+  request from the tracked base, which dropped the offset: a 2410 MHz edge
+  offer under a pending +1000 MHz offset from point 56 left an absolute
+  1410 MHz lock.) `gui_curve_window_set_clock()` then reads the draft's
+  resolved target and logs `curve-window: lock field ci= typed= resolved=
+  request= draftBefore= tracked=a->b`, adding `MISMATCH` and warning the
+  user when the editor disagrees. The same applies to the edge and estimate
+  offers (`tools/ui_gates.py`; tests 14798-14799 in `regression_main.cpp`
+  pin the pending-target contract). Nothing is applied; the status line says to review and press Apply.
   Declining cancels the Apply. No offer: the request goes to the service,
   which refuses before any write. Diagnostic: `curve-window: phase=gui-draft
   ...`.

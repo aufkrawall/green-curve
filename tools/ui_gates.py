@@ -452,6 +452,20 @@ def check_pending_changes(ctx, require_text, forbid_text):
     require_text(pending_cpp, "g_app.guiLockTracksAnchor",
                  "the resolved lock target consults tracks-anchor, so the "
                  "preview matches Apply's offset-adjusted target")
+    # An accepted lock offer types its clock into the anchor field, and that
+    # typed edit ends tracking: the field must hold the offered clock itself.
+    # Moving a tracked base by (offer - request) dropped the GPU-offset
+    # component (a 2410 MHz offer under +1000 MHz became a 1410 MHz lock).
+    # The resolved draft target is checked against the offer afterwards.
+    prepare_cpp = _p(ctx, "ui_curve_prepare.cpp")
+    require_text(prepare_cpp, 'StringCchPrintfA(text, ARRAY_COUNT(text), "%u", clockMHz);',
+                 "an accepted lock offer types the offered clock itself")
+    require_text(prepare_cpp, "const unsigned int resolved = gui_pending_graph_lock_target_mhz();",
+                 "an accepted lock offer checks the draft's resolved lock target")
+    forbid_text(prepare_cpp, "(int)clockMHz - (int)desired->lockMHz",
+                "an accepted lock offer never moves a tracked base by the offer delta")
+    require_text(_p(ctx, "ui_main_window.cpp"), "g_app.guiLockTracksAnchor = false;",
+                 "a typed anchor edit ends tracking, which the lock offer relies on")
 
     # The apply path and the editor's diff must reach the same lock verdict, or a
     # greyed Apply could hide work the apply path would still do -- and both need

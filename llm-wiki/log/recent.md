@@ -5,6 +5,23 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2026-12-08: Accepted lock offers keep a pending GPU offset
+
+- Report: flatten at 820 mV (stock 1425 MHz), GPU offset +1000 MHz from
+  point 56, Apply. The edge offer proposed 2410 MHz (limit 2425) and "Yes"
+  said "Lock set to 2410 MHz", but the editor held an absolute 1410 MHz lock.
+- Root cause: the offer typed the tracked anchor base moved by offer minus
+  request (1425 + 2410 - 2425). The typed edit itself ends tracking, so the
+  pending offset no longer applied to the lock. All three offers (window,
+  edge, estimate) shared that setter. Found from the debug log
+  (`lockTarget=1410 tracks=0` right after the offer).
+- Fix: type the offered clock itself, then check the draft's resolved
+  target (`curve-window: lock field ... typed= resolved=`, `MISMATCH` and a
+  warning when they differ). ui_gates.py pins it; tests 14798-14799 pin the
+  pending-target contract it relies on. The Win32 field path itself has no
+  unit harness; the gate fails on the old formula.
+- No changelog entry: the offers are not released yet.
+
 ## 2026-12-08: Lock and point offers over a curve that carries offsets
 
 - Gap: with offsets programmed (an applied profile, a global offset through

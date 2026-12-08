@@ -12705,6 +12705,18 @@ static int run_all_tests_middle([[maybe_unused]] char** argv) {
         if (gui_pending_lock_target_mhz(true, true, 2482, 2482, true, 475, 500) != 2507) return 3214;
     }
 
+    // An accepted lock offer (window, edge or estimate) types its clock into
+    // the anchor field, which ends tracking.  The offer was planned against
+    // the tracked target (stock 1425 MHz at 820 mV plus a pending +1000 MHz
+    // offset from point 56 = 2425); typed as-is, the absolute lock resolves to
+    // the offered 2410 whatever the offset does.  The regression typed the
+    // tracked base moved by (offer - request), 1410, which then resolved to an
+    // absolute 1410 MHz lock.  ui_gates.py pins the GUI side of this contract.
+    {
+        if (gui_pending_lock_target_mhz(true, true, 1425, 1425, true, 0, 1000) != 2425) return 14798;
+        if (gui_pending_lock_target_mhz(true, true, 2410, 1425, false, 0, 1000) != 2410) return 14799;
+    }
+
     // The VF graph's frequency axis is derived from the plotted data instead
     // of a fixed 500..3400 MHz band.  The regression: with a high pending or
     // applied clock (e.g. 3450 MHz from a large GPU offset) the fixed ceiling

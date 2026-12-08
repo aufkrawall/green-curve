@@ -32,20 +32,51 @@ static void gui_curve_prepare_log_line(const char* line) {
 // (curve_plan_suggestion.h).  An accepted offer
 // edits the draft through the ordinary user paths; nothing is applied until
 // Apply is pressed again.
-static bool gui_curve_window_set_clock(const DesiredSettings* desired, unsigned int clockMHz) {
+//
+// The offer is planned against capture's lock target, which already carries
+// any GPU-offset component a tracking lock adds (desired->lockMHz).  The typed
+// edit makes the lock absolute (EN_CHANGE clears guiLockTracksAnchor), and an
+// absolute lock resolves to its field as-is, so the field takes the offered
+// clock itself.  Moving the field by (offer - request) instead kept the
+// tracking lock's pre-offset base and dropped the component: under a pending
+// +1000 MHz offset a 2410 MHz offer became an absolute 1410 MHz lock.
+//
+// Returns the lock target the draft resolves to afterwards, or 0 when the
+// field could not be typed (the draft untouched).
+static unsigned int gui_curve_window_set_clock(const DesiredSettings* desired,
+                                               unsigned int clockMHz) {
     const int vi = g_app.lockedVi;
-    if (vi < 0 || vi >= g_app.numVisible || !g_app.hEditsMhz[vi]) return false;
-    const int ci = g_app.visibleMap[vi];
-    // The field may hold the anchor before a GPU-offset component the lock
-    // tracks: move it by the same amount the lock has to move.
-    const int fieldMHz = g_app.guiDraft.attached && g_app.guiDraft.curveValueValid[ci]
-        ? (int)g_app.guiDraft.curveMHz[ci] : (int)g_app.lockedFreq;
-    const int nextMHz = fieldMHz + ((int)clockMHz - (int)desired->lockMHz);
-    if (fieldMHz <= 0 || nextMHz <= 0) return false;
+    if (vi < 0 || vi >= g_app.numVisible || !g_app.hEditsMhz[vi] || clockMHz == 0) return 0;
+    const bool trackedBefore = g_app.guiLockTracksAnchor;
+    const unsigned int draftBefore = gui_pending_graph_lock_target_mhz();
     char text[16] = {};
-    StringCchPrintfA(text, ARRAY_COUNT(text), "%d", nextMHz);
+    StringCchPrintfA(text, ARRAY_COUNT(text), "%u", clockMHz);
     SetWindowTextA(g_app.hEditsMhz[vi], text);  // EN_CHANGE: a typed edit
-    return true;
+    const unsigned int resolved = gui_pending_graph_lock_target_mhz();
+    debug_log("curve-window: lock field ci=%d typed=%u resolved=%u request=%u draftBefore=%u"
+              " tracked=%d->%d%s\n", g_app.visibleMap[vi], clockMHz, resolved, desired->lockMHz,
+        draftBefore, trackedBefore ? 1 : 0, g_app.guiLockTracksAnchor ? 1 : 0,
+        resolved == clockMHz ? "" : " MISMATCH");
+    return resolved;
+}
+
+// Places an accepted lock clock, telling the user when the editor did not
+// take it.  The draft is untouched only when the field could not be typed.
+static bool gui_curve_window_place_clock(const DesiredSettings* desired, unsigned int clockMHz) {
+    const unsigned int resolved = gui_curve_window_set_clock(desired, clockMHz);
+    if (resolved == clockMHz) return true;
+    if (resolved == 0) {
+        gc_message_box(g_app.hMainWnd, "The lock clock could not be placed in the editor, so"
+            " the draft was not changed. Refresh and try again.", "Adjust Lock",
+            MB_OK | MB_ICONWARNING);
+        return false;
+    }
+    char message[256] = {};
+    StringCchPrintfA(message, ARRAY_COUNT(message), "The editor's lock now reads %u MHz instead"
+        " of the offered %u MHz. Check the lock before pressing Apply.", resolved, clockMHz);
+    gc_message_box(g_app.hMainWnd, message, "Adjust Lock", MB_OK | MB_ICONWARNING);
+    set_profile_status_text("Check the lock clock in the editor before pressing Apply.");
+    return false;
 }
 
 static void gui_curve_window_use_pin() {
@@ -117,12 +148,7 @@ static bool gui_curve_offer_rows(const DesiredSettings* desired, const CurvePlan
 static bool gui_curve_take_fixes(const DesiredSettings* desired, const CurvePlanSuggestion& s,
                                  const int* pointRows, const char* what) {
     if (s.setClock) {
-        if (!gui_curve_window_set_clock(desired, s.clockMHz)) {
-            gc_message_box(g_app.hMainWnd, "The lock clock could not be placed in the editor, so"
-                " the draft was not changed. Refresh and try again.", "Adjust Lock",
-                MB_OK | MB_ICONWARNING);
-            return false;
-        }
+        if (!gui_curve_window_place_clock(desired, s.clockMHz)) return false;
         record_ui_action("%s: set lock ci=%d to %u MHz (was %u)", what, desired->lockCi,
             s.clockMHz, desired->lockMHz);
     }
@@ -309,15 +335,11 @@ GC_NOINLINE static bool gui_curve_edge_intercept(const DesiredSettings* desired,
         return false;
     }
     if (answer == IDYES) {
-        if (gui_curve_window_set_clock(desired, o.clockMHz)) {
+        if (gui_curve_window_place_clock(desired, o.clockMHz)) {
             record_ui_action("lock edge: set lock ci=%d to %u MHz (was %u, limit %u)",
                 desired->lockCi, o.clockMHz, plan.lockMHz, o.limitMHz);
             set_profile_status_text("Lock set to %u MHz in the draft. Review, then press Apply.",
                 o.clockMHz);
-        } else {
-            gc_message_box(g_app.hMainWnd, "The lock clock could not be placed in the editor, so"
-                " the draft was not changed. Refresh and try again.", "Adjust Lock",
-                MB_OK | MB_ICONWARNING);
         }
         return true;
     }
