@@ -484,6 +484,12 @@ def check_pending_changes(ctx, require_text, forbid_text):
     require_text(_p(ctx, "vf_tail_floor_runtime.h"),
                  "vf_tail_floor_should_load_from_config(",
                  "tail-floor loading uses the tested per-path zero-I/O predicate")
+    require_text(_p(ctx, "gpu_backend_apply.cpp"),
+                 "(desired->resetOcBeforeApply && !wroteIncomingGpuScalar) ? originalCurveFreqkHz : nullptr",
+                 "mismatch wording treats originalCurveFreqkHz as stock only when no scalar offset shifted it")
+    require_text(_p(ctx, "gpu_backend_apply_tail_floor.h"),
+                 "if (wroteIncomingGpuScalar)",
+                 "tail-floor measurement skips baselines shifted by a dedicated scalar GPU offset")
     # Post-refusal Adjust Lock offers run only after manual Apply failure and
     # verify the editor draft still matches before overwriting any field.
     ctx.require_text_in_operation(

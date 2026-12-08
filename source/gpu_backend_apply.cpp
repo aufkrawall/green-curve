@@ -915,7 +915,7 @@ static bool apply_desired_settings_service(const DesiredSettings* desired,
                     lockMode, lockCi, detailOut, detailOutSize);
                 return apply_verify_curve_targets(&verifyDesired, explicitCurveMask, targetCurveOffsets,
                     curveRequest, gpuPolicyViaCurveBatch, hasLock, lockMode, lockedTailMask, lockMhz,
-                    detailOut, detailOutSize, desired->resetOcBeforeApply ? originalCurveFreqkHz : nullptr);
+                    detailOut, detailOutSize, (desired->resetOcBeforeApply && !wroteIncomingGpuScalar) ? originalCurveFreqkHz : nullptr);
             };
             // The correction loop, the post-correction monotonic check and the
             // boost tallies all read the request through this one struct.
@@ -1123,7 +1123,7 @@ static bool apply_desired_settings_service(const DesiredSettings* desired,
                         originalCurveFrequencyExact && originalCurveExact ? originalCurveFreqHz : nullptr,
                         originalCurveFrequencyExact && originalCurveExact ? originalCurveOffsetsHz : nullptr,
                         apply_lock_pretail_provenance_mode(offsetInVfTable, desired->resetOcBeforeApply != 0),
-                        desired->hasGpuOffset ? desiredActiveGpuOffsetExcludeLowCount : 0,
+                        desired->hasGpuOffset ? desiredActiveGpuOffsetExcludeLowCount : 0, wroteIncomingGpuScalar,
                         curveVerifyDetail, sizeof(curveVerifyDetail));
                 // After the correction loop, apply post-correction handling.
                 // Log if the curve request converged but the batch verification

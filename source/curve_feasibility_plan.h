@@ -520,7 +520,7 @@ static inline void curve_plan_set_window(CurvePlanResult* r, long long anchorBas
     if (uniformFlatten && r->tailLowerBoundHz > low) {
         low = r->tailLowerBoundHz;
         r->windowLowFromTail = true;
-        r->windowLowShown = r->tailFloorMeasured || tailRefused;
+        r->windowLowShown = (r->tailFloorMeasured || tailRefused) && low > 0;
     } else if (absoluteLowHz != LLONG_MIN) {
         if (absoluteLowHz > low) low = absoluteLowHz;
         if (absoluteHighHz < r->windowHighHz) r->windowHighHz = absoluteHighHz;

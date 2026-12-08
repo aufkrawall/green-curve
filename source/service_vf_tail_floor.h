@@ -24,8 +24,8 @@ struct ServiceVfTailFloor {
 static_assert(sizeof(ServiceVfTailFloor) == 16, "ServiceVfTailFloor is a fixed wire record");
 
 // The deepest written value any range this application builds can produce,
-// with margin: a record outside it is not a measurement of ours.
-enum { SERVICE_VF_TAIL_FLOOR_WIRE_MIN_KHZ = -10000000 };
+// with margin: shared with vf_tail_floor_policy.h so disk and wire agree.
+enum { SERVICE_VF_TAIL_FLOOR_WIRE_MIN_KHZ = VF_TAIL_FLOOR_MIN_WRITTEN_KHZ };
 
 static inline bool service_vf_tail_floor_wire_valid(const ServiceVfTailFloor* r) {
     if (!r) return false;
@@ -33,7 +33,7 @@ static inline bool service_vf_tail_floor_wire_valid(const ServiceVfTailFloor* r)
     if (r->valid == 0)
         return r->effectiveMinKHz == 0 && r->writtenKHz == 0 && r->samples == 0;
     if (r->valid != 1 || r->writtenKHz < SERVICE_VF_TAIL_FLOOR_WIRE_MIN_KHZ ||
-        r->samples > 1024u) return false;
+        r->samples > (gc_u32)VF_TAIL_FLOOR_MAX_SAMPLES) return false;
     VfTailFloor f = {};
     f.valid = true;
     f.effectiveMinKHz = r->effectiveMinKHz;

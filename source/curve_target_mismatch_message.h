@@ -56,12 +56,21 @@ static inline void curve_target_mismatch_format(const CurveTargetMismatch& m,
     // instead of inventing a range violation.
     if (m.stockKnown && m.programmedKHz < 0 && m.actualMHz > m.targetMHz &&
         appliedKHz > m.programmedKHz + CURVE_TARGET_MISMATCH_DRIVER_SLACK_KHZ) {
-        snprintf(out, outSize,
-            "%s stays at %u MHz instead of %u MHz: the driver lowers it only %d MHz below"
-            " its stock %u MHz, although %+d MHz is programmed",
-            label, m.actualMHz, m.targetMHz, -curve_target_mismatch_mhz(appliedKHz),
-            (unsigned int)curve_target_mismatch_mhz(baseKHz),
-            curve_target_mismatch_mhz(m.programmedKHz));
+        if (appliedKHz < 0) {
+            snprintf(out, outSize,
+                "%s stays at %u MHz instead of %u MHz: the driver lowers it only %d MHz below"
+                " its stock %u MHz, although %+d MHz is programmed",
+                label, m.actualMHz, m.targetMHz, -curve_target_mismatch_mhz(appliedKHz),
+                (unsigned int)curve_target_mismatch_mhz(baseKHz),
+                curve_target_mismatch_mhz(m.programmedKHz));
+        } else {
+            snprintf(out, outSize,
+                "%s stays at %u MHz instead of %u MHz: the driver did not lower it below"
+                " its stock %u MHz, although %+d MHz is programmed",
+                label, m.actualMHz, m.targetMHz,
+                (unsigned int)curve_target_mismatch_mhz(baseKHz),
+                curve_target_mismatch_mhz(m.programmedKHz));
+        }
         return;
     }
     // The point already carries a range limit and the target was inside the

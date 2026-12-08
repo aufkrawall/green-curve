@@ -46,17 +46,22 @@ static void apply_first_batch_flatten_tally(const DesiredSettings& verifyDesired
         lockMhz, *flattenApplied, *flattenFailed, firstFailedCi, firstFailedMHz);
 }
 
-// After a FLATTEN that did not verify.  Needs the post-reset baseline: without
-// a reset the originals carry the outgoing profile's shape, not stock.
+// After a FLATTEN that did not verify.  Needs an unshifted post-reset stock
+// baseline: without a reset the originals carry the outgoing profile's shape,
+// and after a dedicated scalar write they carry that scalar offset, not stock.
 // Rewrites `detail` only when the measured depth explains the refusal.
 static void apply_tail_floor_after_flatten(const DesiredSettings* desired, int lockCi,
     unsigned int lockMhz, const bool* lockedTailMask, const bool* originalCurvePopulated,
     const int* originalCurveFreqkHz, const int* originalCurveOffsets,
     const unsigned int* originalCurveVoltUv, const gc_i64* originalFreqHz,
     const gc_i64* originalOffsetsHz, ApplyLockPretailProvenance provenance,
-    int excludeLow, char* detail, size_t detailSize) {
+    int excludeLow, bool wroteIncomingGpuScalar, char* detail, size_t detailSize) {
     if (!desired->resetOcBeforeApply) {
         debug_log("tail floor: not measured (no reset-to-stock baseline in this apply)\n");
+        return;
+    }
+    if (wroteIncomingGpuScalar) {
+        debug_log("tail floor: not measured (baseline carries a dedicated scalar GPU offset)\n");
         return;
     }
     int stockKHz[VF_NUM_POINTS] = {};

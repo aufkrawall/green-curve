@@ -25,6 +25,7 @@
 // shallower than the range minimum, and vf_tail_floor_effective_khz() never
 // returns a value below the range.
 
+#include <ctype.h>
 #include <limits.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -40,6 +41,10 @@ enum {
     // A tail point within this of the plateau collapsed onto it and carries
     // no depth evidence (the strict lock-tail verification tolerance).
     VF_TAIL_FLOOR_PLATEAU_TOL_KHZ = 8000,
+    // Shared bounds for both config.ini persistence and protocol v41 wire
+    // validation so a record loaded from disk is never rejected on the wire.
+    VF_TAIL_FLOOR_MIN_WRITTEN_KHZ = -10000000,
+    VF_TAIL_FLOOR_MAX_SAMPLES = 1024,
 };
 
 struct VfTailFloorMeasurement {
@@ -137,7 +142,10 @@ struct VfTailFloor {
 
 static inline bool vf_tail_floor_record_sane(const VfTailFloor& f) {
     return f.valid && f.effectiveMinKHz < 0 && f.writtenKHz < 0 &&
-        f.effectiveMinKHz > f.writtenKHz && f.samples >= VF_TAIL_FLOOR_MIN_SAMPLES;
+        f.writtenKHz >= VF_TAIL_FLOOR_MIN_WRITTEN_KHZ &&
+        f.effectiveMinKHz > f.writtenKHz &&
+        f.samples >= VF_TAIL_FLOOR_MIN_SAMPLES &&
+        f.samples <= VF_TAIL_FLOOR_MAX_SAMPLES;
 }
 
 static inline bool vf_tail_floor_matches(const VfTailFloor& f, unsigned int topologyKey,
@@ -166,6 +174,12 @@ static inline VfTailFloorUpdate vf_tail_floor_update(VfTailFloor* stored,
     unsigned int driverVersionMs, unsigned int driverVersionLs) {
     if (!stored || !m.measured) return VF_TAIL_FLOOR_UPDATE_NONE;
     if (!m.driverLimited) {
+        // Clear a stored limit only when the written negative depth actually
+        // took effect.  A non-negative median (e.g. driver ignored the write
+        // or stock rose) is not proof that the written floor holds.
+        if (m.effectiveMinKHz >= 0 ||
+            m.effectiveMinKHz > m.writtenKHz + VF_TAIL_FLOOR_LIMITED_SLACK_KHZ)
+            return VF_TAIL_FLOOR_UPDATE_NONE;
         const bool had = vf_tail_floor_matches(*stored, topologyKey, driverVersionMs,
                                                driverVersionLs);
         if (!had) return VF_TAIL_FLOOR_UPDATE_NONE;
@@ -207,7 +221,7 @@ static inline bool vf_tail_floor_format(const VfTailFloor& f, char* out, size_t 
 static inline bool vf_tail_floor_parse_field(const char** p, int base, long long lo,
                                              long long hi, char separator, long long* out) {
     const char* s = *p;
-    if (!s || !*s || *s == ',' || *s == ' ' || *s == '+') return false;
+    if (!s || !*s || *s == ',' || *s == '+' || isspace((unsigned char)*s)) return false;
     char* end = nullptr;
     const long long v = strtoll(s, &end, base);
     if (end == s || v < lo || v > hi || *end != separator) return false;

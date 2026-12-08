@@ -174,6 +174,9 @@ int record_cases() {
         "1, abcd1234,1,1,-1005000,-2500000,10",         // whitespace
         "1,abcd1234,1,1,+5,-2500000,10",                // sign / positive depth
         "1,abcd1234,4294967296,1,-1005000,-2500000,10", // driver word out of range
+        "1,\tabcd1234,1,1,-1005000,-2500000,10",        // tab whitespace
+        "1,abcd1234,1,1,-1005000,-10000001,10",         // written below wire bound
+        "1,abcd1234,1,1,-1005000,-2500000,1025",        // samples above wire bound
     };
     for (const char* bad : rejected) {
         VfTailFloor f = {};
@@ -722,6 +725,53 @@ int load_gate_cases() {
     if (vf_tail_floor_should_load_from_config(true, "C:\\a\\config.ini", "")) return 14803;
     if (vf_tail_floor_should_load_from_config(false, "", "") ||
         vf_tail_floor_should_load_from_config(false, nullptr, "")) return 14804;
+    // 14816-14819: review follow-ups -- non-negative tail readback never clears
+    // a stored limit; mismatch text with appliedKHz >= 0 has no double negative;
+    // zero tailLowerBoundHz does not claim a visible lower window limit.
+    {
+        VfTailFloor stored = {};
+        vf_tail_floor_update(&stored, measure_log_case(), 0xABCD1234u, 0x20000u, 5u);
+        static Table t;
+        rtx5070_stock(&t);
+        static Readback rb;
+        readback_for(t, 56, 1162000u, 0, &rb);  // live == stock (delta 0)
+        const VfTailFloorMeasurement zeroDelta = vf_tail_floor_measure(
+            rb.stock, rb.live, rb.programmed, rb.tail, VF_NUM_POINTS, 56, 1162000, -2500000);
+        if (!zeroDelta.measured || zeroDelta.driverLimited || zeroDelta.effectiveMinKHz != 0 ||
+            vf_tail_floor_update(&stored, zeroDelta, 0xABCD1234u, 0x20000u, 5u) !=
+                VF_TAIL_FLOOR_UPDATE_NONE || !stored.valid) return 14816;
+        readback_for(t, 56, 1162000u, 15000, &rb);  // live > stock (delta +15 MHz)
+        const VfTailFloorMeasurement roseDelta = vf_tail_floor_measure(
+            rb.stock, rb.live, rb.programmed, rb.tail, VF_NUM_POINTS, 56, 1162000, -2500000);
+        if (!roseDelta.measured || roseDelta.driverLimited || roseDelta.effectiveMinKHz <= 0 ||
+            vf_tail_floor_update(&stored, roseDelta, 0xABCD1234u, 0x20000u, 5u) !=
+                VF_TAIL_FLOOR_UPDATE_NONE || !stored.valid) return 14817;
+        // Mismatch wording when the driver did not lower below stock at all.
+        CurveTargetMismatch mm = {};
+        mm.ci = 68;
+        mm.lockTail = true;
+        mm.voltMV = 875;
+        mm.actualMHz = 2220;
+        mm.targetMHz = 1162;
+        mm.stockKnown = true;
+        mm.stockKHz = 2205000;
+        mm.liveKHz = 2220000;
+        mm.programmedKHz = -2500000;
+        mm.rangeKnown = true;
+        mm.rangeMinKHz = -2500000;
+        mm.rangeMaxKHz = 1000000;
+        char text[256] = {};
+        curve_target_mismatch_format(mm, text, sizeof(text));
+        if (!strstr(text, "the driver did not lower it below its stock 2205 MHz") ||
+            strstr(text, "only -")) return 14818;
+        // Zero tailLowerBoundHz with measured floor and anchor+min < 0 keeps
+        // windowLowShown false.
+        static Table low;
+        rtx5070_stock(&low);
+        for (int i = 56; i < 127; ++i) low.curve[i].freq_kHz = 900000u;
+        const CurvePlanResult lowR = plan_rtx(low, flatten_request(56, 900), -1005000);
+        if (!lowR.windowValid || lowR.windowLowHz != 0 || lowR.windowLowShown) return 14819;
+    }
     return 0;
 }
 
