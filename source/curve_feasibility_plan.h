@@ -507,9 +507,11 @@ static inline void curve_plan_set_window(CurvePlanResult* r, long long anchorBas
     bool uniformFlatten, bool tailRefused, long long absoluteLowHz,
     long long absoluteHighHz) {
     r->pinFits = anchorAdjustmentHz >= minimumHz && anchorAdjustmentHz <= maximumHz;
-    const long long driftHz = (long long)VF_STOCK_DRIFT_MARGIN_KHZ * 1000LL;
-    r->pinHolds = anchorAdjustmentHz >= minimumHz + driftHz &&
-        anchorAdjustmentHz <= maximumHz - driftHz;
+    const long long holdMarginHz = (long long)(VF_STOCK_DRIFT_MARGIN_KHZ +
+        (r->evidence == CURVE_PLAN_EVIDENCE_STOCK_ESTIMATE ? VF_STOCK_ESTIMATE_MARGIN_KHZ : 0)) *
+        1000LL;
+    r->pinHolds = anchorAdjustmentHz >= minimumHz + holdMarginHz &&
+        anchorAdjustmentHz <= maximumHz - holdMarginHz;
     if (anchorBaseHz <= 0) return;
     r->windowValid = true;
     r->windowHighHz = anchorBaseHz + maximumHz;

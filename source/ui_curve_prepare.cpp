@@ -254,10 +254,10 @@ GC_NOINLINE static bool gui_curve_estimate_intercept(const DesiredSettings* desi
     CurvePlanSuggestion s = curve_plan_suggest_fix(plan);
     gui_curve_window_verify(in, &s);
     debug_log("curve-window: phase=gui-estimate lockCi=%d lockMHz=%u setClock=%d clock=%u"
-              " points=%d lockedVi=%d\n", plan.lockCi, plan.lockMHz, s.setClock ? 1 : 0,
-        s.clockMHz, s.pointFixCount, g_app.lockedVi);
+              " usePin=%d points=%d lockedVi=%d\n", plan.lockCi, plan.lockMHz,
+        s.setClock ? 1 : 0, s.clockMHz, s.usePin ? 1 : 0, s.pointFixCount, g_app.lockedVi);
     // Not a clear miss, or nothing that fixes it: the service decides.
-    if (!s.setClock && s.pointFixCount == 0) return false;
+    if (!curve_plan_suggestion_any(s)) return false;
     int pointRows[CURVE_PLAN_MAX_POINT_LIMITS] = {};
     if (!gui_curve_offer_rows(desired, s, pointRows)) return false;
     constexpr size_t kMessageSize = 2048;
@@ -267,19 +267,36 @@ GC_NOINLINE static bool gui_curve_estimate_intercept(const DesiredSettings* desi
     char fixes[256] = {};
     curve_plan_format_fixes(s, plan.lockMode == LOCK_MODE_HARD ? "pin" : "flat tail", fixes,
         sizeof(fixes));
-    curve_plan_appendf(message, kMessageSize,
-        "\n\nYes: set %s in the editor.\nNo: apply as asked. Apply checks it exactly after"
-        " resetting the curve; if it cannot work, the GPU is left at default settings.\nCancel:"
-        " change nothing.", fixes);
+    if (fixes[0]) {
+        curve_plan_appendf(message, kMessageSize,
+            "\n\nYes: set %s in the editor.\nNo: apply as asked. Apply checks it exactly after"
+            " resetting the curve; if it cannot work, the GPU is left at default settings."
+            "\nCancel: change nothing.", fixes);
+    } else {
+        curve_plan_appendf(message, kMessageSize,
+            "\n\nYes: switch this lock to Pin (hard lock) at %u MHz in the editor (Pin holds a"
+            " fixed clock through NVML).\nNo: apply as asked. Apply checks it exactly after"
+            " resetting the curve; if it cannot work, the GPU is left at default settings."
+            "\nCancel: change nothing.", s.pinMHz);
+    }
     const int answer = gc_message_box(g_app.hMainWnd, message, "Adjust Lock",
         MB_YESNOCANCEL | MB_ICONQUESTION);
     if (answer == IDYES) {
-        gui_curve_take_fixes(desired, s, pointRows, "estimate offer");
+        if (fixes[0]) {
+            gui_curve_take_fixes(desired, s, pointRows, "estimate offer");
+        } else {
+            gui_curve_window_use_pin();
+            record_ui_action("estimate offer: pin ci=%d at %u MHz instead of flatten",
+                desired->lockCi, s.pinMHz);
+            set_profile_status_text("Lock switched to Pin at %u MHz in the draft. Review, then"
+                " press Apply.", s.pinMHz);
+        }
         return true;
     }
     if (answer == IDNO) {
         record_ui_action("estimate offer: applying as asked (lock ci=%d %u MHz, %d point fix(es)"
-            " offered)", desired->lockCi, desired->lockMHz, s.pointFixCount);
+            " offered, pin=%d)", desired->lockCi, desired->lockMHz, s.pointFixCount,
+            s.usePin ? 1 : 0);
         return false;
     }
     record_ui_action("estimate offer cancelled (lock ci=%d %u MHz)", desired->lockCi,

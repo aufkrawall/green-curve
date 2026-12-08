@@ -16,7 +16,8 @@
 // clock; the GUI re-plans that request (curve_plan_suggestion_replan()) and
 // offers it only when the planner no longer refuses it.  Over a stock
 // estimate (curve_plan_estimate.h) only clear misses get an offer, its clocks
-// keep the estimate's error as extra headroom, and nothing is pinned.  An accepted lock
+// keep the estimate's error as extra headroom, and a pin is offered only when
+// no flat-tail clock holds at that voltage.  An accepted lock
 // closer to a window limit than the stock clock drifts gets an edge offer
 // instead (curve_plan_edge_offer()); the user may still apply it as asked.
 
@@ -97,8 +98,8 @@ static inline bool curve_plan_estimate_clear_miss(const CurvePlanResult& r,
 static inline CurvePlanSuggestion curve_plan_suggest_fix(const CurvePlanResult& r) {
     CurvePlanSuggestion s = {};
     // Over a stock estimate nothing is proven: every issue must be one the
-    // offer fixes and a clear miss, and no pin is offered (Apply as asked
-    // takes the third button there).
+    // offer fixes and a clear miss; a pin is offered only when no flat-tail
+    // clock holds at that voltage (Apply as asked takes the third button).
     const bool estimated = curve_plan_estimated(r);
     if (estimated ? r.disposition != CURVE_PLAN_NEEDS_FRESH_BASELINE &&
                     r.disposition != CURVE_PLAN_REFUSED
@@ -133,7 +134,7 @@ static inline CurvePlanSuggestion curve_plan_suggest_fix(const CurvePlanResult& 
             s.clockMHz = target;
         }
     }
-    if (s.pointFixCount == 0 && !estimated && curve_plan_pin_would_hold(r)) {
+    if (s.pointFixCount == 0 && (!estimated || !s.setClock) && curve_plan_pin_would_hold(r)) {
         s.usePin = true;
         s.pinMHz = r.lockMHz;
     }

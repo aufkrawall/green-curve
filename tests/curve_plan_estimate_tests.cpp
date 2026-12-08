@@ -177,6 +177,40 @@ int estimate_cases() {
                        " them exactly after its reset.";
     const size_t n = strlen(small);
     if (n < strlen(tail) || strcmp(small + n - strlen(tail), tail) != 0) return 14797;
+    // 14805-14809: Pin over a stock estimate when no flat-tail clock holds at
+    // that voltage (800 mV ci=56: tail floor 2182 > anchor max 2162).
+    r = plan_estimate(c, flatten_request(56, 1162));
+    s = curve_plan_suggest_fix(r);
+    curve_plan_format_message(r, false, message, sizeof(message));
+    if (s.setClock || !s.usePin || s.pinMHz != 1162 || s.pointFixCount != 0 ||
+        !strstr(message, "Pin (hard lock) can hold 1162 MHz at 800 mV")) return 14805;
+    // 14806: when a flat-tail clock holds (820 mV ci=59: 2227..2380 MHz), the
+    // estimate offer keeps the 3-button clock choice and does not add Pin.
+    r = plan_estimate(c, flatten_request(59, 1725));
+    s = curve_plan_suggest_fix(r);
+    if (!s.setClock || s.clockMHz != 2227 || s.usePin) return 14806;
+    // 14807: over a stock estimate pinHolds keeps the full 45 MHz headroom
+    // (15 drift + 30 estimate): 2130 MHz at 800 mV (32 MHz below 2162) fits
+    // but does not hold; 2110 MHz (52 MHz below 2162) holds and offers Pin.
+    r = plan_estimate(c, flatten_request(56, 2130));
+    if (!r.pinFits || r.pinHolds || curve_plan_suggestion_any(curve_plan_suggest_fix(r)))
+        return 14807;
+    r = plan_estimate(c, flatten_request(56, 2110));
+    s = curve_plan_suggest_fix(r);
+    if (!r.pinHolds || s.setClock || !s.usePin || s.pinMHz != 2110) return 14807;
+    // 14808: an out-of-range typed point below the lock alongside an impossible
+    // flat tail gets no Pin offer (Pin would leave that point failing).
+    DesiredSettings badPt = flatten_request(56, 2110);
+    badPt.hasCurvePoint[50] = true;
+    badPt.curvePointMHz[50] = 1900;  // stock ~638 MHz: clear +1000 MHz miss, below 2110 lock
+    if (curve_plan_suggestion_any(curve_plan_suggest_fix(plan_estimate(c, badPt)))) return 14808;
+    // 14809: at 810 mV (ci=57, window 2182..2245 MHz, too narrow for 45 MHz
+    // headroom), 2160 MHz has pinHolds=1 but misses the 2182 MHz tail estimate
+    // by only 22 MHz (inside 30 MHz) -> no offer; 2140 MHz misses by 42 MHz -> Pin.
+    r = plan_estimate(c, flatten_request(57, 2160));
+    if (!r.pinHolds || curve_plan_suggestion_any(curve_plan_suggest_fix(r))) return 14809;
+    s = curve_plan_suggest_fix(plan_estimate(c, flatten_request(57, 2140)));
+    if (s.setClock || !s.usePin || s.pinMHz != 2140) return 14809;
     return 0;
 }
 
