@@ -22,9 +22,10 @@ static void gui_curve_prepare_log_line(const char* line) {
     debug_log("%s", line ? line : "");
 }
 
-// The lock's own constraints (tail reach, anchor range): offer the nearest
-// clock that works at this voltage, or a pin when the flat tail cannot come
-// down to the requested clock (curve_plan_suggestion.h).  An accepted offer
+// The lock's own constraints (tail reach, anchor range) and typed points
+// beyond the offset range: offer the nearest clock that holds at each, or a
+// pin when the flat tail cannot come down to the requested clock
+// (curve_plan_suggestion.h).  An accepted offer
 // edits the draft through the ordinary user paths; nothing is applied until
 // Apply is pressed again.
 static bool gui_curve_window_set_clock(const DesiredSettings* desired, unsigned int clockMHz) {
@@ -53,34 +54,86 @@ static void gui_curve_window_use_pin() {
     invalidate_main_window();
 }
 
+// The editor row of each point fix, all or none.
+static bool gui_curve_point_fix_rows(const CurvePlanSuggestion& s, int* rows) {
+    for (int k = 0; k < s.pointFixCount; ++k) {
+        rows[k] = -1;
+        for (int vi = 0; vi < g_app.numVisible; ++vi) {
+            if (g_app.visibleMap[vi] == s.pointFixes[k].ci) {
+                rows[k] = vi;
+                break;
+            }
+        }
+        if (rows[k] < 0 || !g_app.hEditsMhz[rows[k]]) {
+            debug_log("curve-window: point ci=%d has no editor row (numVisible=%d); no point"
+                      " offer\n", s.pointFixes[k].ci, g_app.numVisible);
+            return false;
+        }
+    }
+    return true;
+}
+
+// Re-plan the request with the clock and point fixes taken; an offer the
+// planner would still refuse (an earlier point above the moved lock, say) is
+// withdrawn, the pin kept.
+static void gui_curve_window_verify(const CurvePlanInput& input, CurvePlanSuggestion* s) {
+    if (!s->setClock && s->pointFixCount == 0) return;
+    auto scratch = std::make_unique<DesiredSettings>();
+    const CurvePlanResult after = curve_plan_suggestion_replan(input, *s, scratch.get());
+    curve_plan_log(after, "gui-offer", gui_curve_prepare_log_line);
+    if (after.disposition != CURVE_PLAN_REFUSED && after.disposition != CURVE_PLAN_UNAVAILABLE)
+        return;
+    debug_log("curve-window: offer withdrawn -- the request with clock=%u and %d point fix(es)"
+              " is still %s\n", s->setClock ? s->clockMHz : 0u, s->pointFixCount,
+        curve_plan_disposition_name(after.disposition));
+    s->setClock = false;
+    s->clockMHz = 0;
+    s->pointFixCount = 0;
+}
+
 GC_NOINLINE static bool gui_curve_window_intercept(const DesiredSettings* desired,
-                                                   const CurvePlanResult& plan) {
-    const CurvePlanSuggestion s = curve_plan_suggest_fix(plan);
+                                                   const CurvePlanResult& plan,
+                                                   const CurvePlanInput& input) {
+    CurvePlanSuggestion s = curve_plan_suggest_fix(plan);
+    gui_curve_window_verify(input, &s);
     debug_log("curve-window: phase=gui-draft lockCi=%d lockMHz=%u mode=%s setClock=%d clock=%u"
-              " usePin=%d lockedVi=%d\n", plan.lockCi, plan.lockMHz, lock_mode_name(plan.lockMode),
-        s.setClock ? 1 : 0, s.clockMHz, s.usePin ? 1 : 0, g_app.lockedVi);
+              " usePin=%d points=%d lockedVi=%d\n", plan.lockCi, plan.lockMHz,
+        lock_mode_name(plan.lockMode), s.setClock ? 1 : 0, s.clockMHz, s.usePin ? 1 : 0,
+        s.pointFixCount, g_app.lockedVi);
     // Nothing to offer: the service states the same refusal before any write.
     if (!curve_plan_suggestion_any(s)) return false;
-    if (g_app.lockedVi < 0 || g_app.lockedVi >= g_app.numVisible ||
-        g_app.visibleMap[g_app.lockedVi] != desired->lockCi) {
+    if ((s.setClock || s.usePin) &&
+        (g_app.lockedVi < 0 || g_app.lockedVi >= g_app.numVisible ||
+         g_app.visibleMap[g_app.lockedVi] != desired->lockCi)) {
         debug_log("curve-window: the draft lock is not the editor's locked row; no offer\n");
         return false;
     }
+    int pointRows[CURVE_PLAN_MAX_POINT_LIMITS] = {};
+    if (!gui_curve_point_fix_rows(s, pointRows)) return false;
     constexpr size_t kMessageSize = 2048;
     auto messageBuf = std::make_unique<char[]>(kMessageSize);
     char* message = messageBuf.get();
     curve_plan_format_message(plan, true, message, kMessageSize);
     const char* lockNoun = plan.lockMode == LOCK_MODE_HARD ? "pin" : "flat tail";
+    char points[192] = {};
+    curve_plan_format_point_fixes(s, points, sizeof(points));
     UINT buttons = MB_YESNO;
     if (s.setClock && s.usePin) {
         buttons = MB_YESNOCANCEL;
         curve_plan_appendf(message, kMessageSize,
             "\n\nYes: set the %s to %u MHz.\nNo: pin %u MHz instead (Pin holds a fixed clock"
             " through NVML).\nCancel: change nothing.", lockNoun, s.clockMHz, s.pinMHz);
+    } else if (s.setClock && s.pointFixCount > 0) {
+        curve_plan_appendf(message, kMessageSize,
+            "\n\nSet the %s to %u MHz and %s in the editor? Review it, then press Apply.",
+            lockNoun, s.clockMHz, points);
     } else if (s.setClock) {
         curve_plan_appendf(message, kMessageSize,
             "\n\nSet the %s to %u MHz in the editor? Review it, then press Apply.",
             lockNoun, s.clockMHz);
+    } else if (s.pointFixCount > 0) {
+        curve_plan_appendf(message, kMessageSize,
+            "\n\nSet %s in the editor? Review it, then press Apply.", points);
     } else {
         curve_plan_appendf(message, kMessageSize,
             "\n\nSwitch this lock to Pin (hard lock) at %u MHz in the editor? Review it, then"
@@ -89,12 +142,37 @@ GC_NOINLINE static bool gui_curve_window_intercept(const DesiredSettings* desire
     const int answer = gc_message_box(g_app.hMainWnd, message, "Adjust Lock",
         buttons | MB_ICONQUESTION);
     const bool takeClock = s.setClock && answer == IDYES;
+    const bool takePoints = s.pointFixCount > 0 && answer == IDYES;
     const bool takePin = s.usePin && (s.setClock ? answer == IDNO : answer == IDYES);
-    if (takeClock && gui_curve_window_set_clock(desired, s.clockMHz)) {
+    // The clock first: its field is the only one that can refuse, and then the
+    // draft stays untouched.  The point rows were checked before asking.
+    const bool clockPlaced = takeClock && gui_curve_window_set_clock(desired, s.clockMHz);
+    if (clockPlaced)
         record_ui_action("lock window: set lock ci=%d to %u MHz (was %u)", desired->lockCi,
             s.clockMHz, desired->lockMHz);
+    if (takePoints && (clockPlaced || !takeClock)) {
+        for (int k = 0; k < s.pointFixCount; ++k) {
+            char text[16] = {};
+            StringCchPrintfA(text, ARRAY_COUNT(text), "%u", s.pointFixes[k].toMHz);
+            // EN_CHANGE: a typed (absolute) edit, as the user would make it.
+            SetWindowTextA(g_app.hEditsMhz[pointRows[k]], text);
+            record_ui_action("lock window: set point ci=%d to %u MHz (was %u)",
+                s.pointFixes[k].ci, s.pointFixes[k].toMHz, s.pointFixes[k].fromMHz);
+        }
+    }
+    if (clockPlaced && takePoints) {
+        set_profile_status_text("Lock set to %u MHz and %d point%s moved in the draft. Review,"
+            " then press Apply.", s.clockMHz, s.pointFixCount, s.pointFixCount == 1 ? "" : "s");
+        return true;
+    }
+    if (clockPlaced) {
         set_profile_status_text("Lock set to %u MHz in the draft. Review, then press Apply.",
             s.clockMHz);
+        return true;
+    }
+    if (takePoints && !takeClock) {
+        set_profile_status_text("%d point%s set to clocks that hold in the draft. Review, then"
+            " press Apply.", s.pointFixCount, s.pointFixCount == 1 ? "" : "s");
         return true;
     }
     if (takePin) {
@@ -111,10 +189,14 @@ GC_NOINLINE static bool gui_curve_window_intercept(const DesiredSettings* desire
             MB_OK | MB_ICONWARNING);
         return true;
     }
-    record_ui_action("lock window offer declined (lock ci=%d %u MHz)", desired->lockCi,
-        desired->lockMHz);
-    set_profile_status_text("Apply cancelled: this voltage cannot hold that lock. Nothing was"
-        " changed.");
+    record_ui_action("lock window offer declined (lock ci=%d %u MHz, %d point fix(es))",
+        desired->lockCi, desired->lockMHz, s.pointFixCount);
+    if (s.setClock || s.usePin)
+        set_profile_status_text("Apply cancelled: this voltage cannot hold that lock. Nothing"
+            " was changed.");
+    else
+        set_profile_status_text("Apply cancelled: some points ask for clocks they cannot hold."
+            " Nothing was changed.");
     return true;
 }
 
@@ -244,7 +326,7 @@ GC_NOINLINE static bool gui_curve_prepare_intercept_apply(const DesiredSettings*
     }
     // Anchor and tail refusals: offer a clock that works, or a pin.  Without
     // an offer the service's own check reports them before any write.
-    if (!provenPrefix) return gui_curve_window_intercept(desired, plan);
+    if (!provenPrefix) return gui_curve_window_intercept(desired, plan, input);
 
     auto repairPtr = std::make_unique<CurvePrefixRepair>(curve_prefix_repair_prepare(input));
     const CurvePrefixRepair& repair = *repairPtr;

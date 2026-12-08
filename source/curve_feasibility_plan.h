@@ -130,6 +130,23 @@ struct CurvePlanIssue {
     bool belowVoltageRule;      // below MIN_VISIBLE_VOLT_mV (newly listed)
 };
 
+// One requested non-lock point outside the offset range, in index order.  An
+// aggregate issue keeps only the first and worst point; these keep every one
+// (the first CURVE_PLAN_MAX_POINT_LIMITS, the rest only count), so a message
+// can name the clock each holds and the GUI can offer it.
+#define CURVE_PLAN_MAX_POINT_LIMITS 8
+
+struct CurvePlanPointLimit {
+    int ci;
+    unsigned int voltUv;
+    unsigned int targetMHz;
+    long long baseHz;
+    long long limitHz;   // the range bound crossed: the maximum when `above`
+    bool above;
+    bool proven;
+    CurvePlanPointKind kind;
+};
+
 struct CurvePlanResult {
     CurvePlanDisposition disposition;
     CurvePlanEvidence evidence;
@@ -167,6 +184,9 @@ struct CurvePlanResult {
     // ... and keeps the stock-drift headroom from both range limits, so it
     // still holds when the anchor's stock clock moves (vf_stock_drift_policy.h).
     bool pinHolds;
+    int pointLimitCount;
+    int pointLimitOmitted;
+    CurvePlanPointLimit pointLimits[CURVE_PLAN_MAX_POINT_LIMITS];
 };
 
 struct CurvePlanInput {
@@ -598,10 +618,24 @@ static inline CurvePlanResult curve_plan_evaluate(const CurvePlanInput& in) {
         // Offset-range bounds are hard target-builder limits, never quantized
         // away by the driver: proven whenever the baseline itself is trusted.
         const bool proven = offsetIntent || baselineProves;
+        const CurvePlanPointKind kind = d->curvePointCaptured[ci] ? CURVE_PLAN_POINT_CAPTURED :
+            offsetIntent ? CURVE_PLAN_POINT_PROJECTED : CURVE_PLAN_POINT_ABSOLUTE;
         curve_plan_aggregate_note_hz(&pointRange, CURVE_PLAN_REASON_POINT_OUT_OF_RANGE,
             proven, ci, in.curve, targetHz, baseHz[ci], adjustmentHz, limitHz,
-            excessHz, d->curvePointCaptured[ci] ? CURVE_PLAN_POINT_CAPTURED :
-                offsetIntent ? CURVE_PLAN_POINT_PROJECTED : CURVE_PLAN_POINT_ABSOLUTE, false);
+            excessHz, kind, false);
+        if (r.pointLimitCount < CURVE_PLAN_MAX_POINT_LIMITS) {
+            CurvePlanPointLimit& p = r.pointLimits[r.pointLimitCount++];
+            p.ci = ci;
+            p.voltUv = in.curve[ci].volt_uV;
+            p.targetMHz = curve_plan_display_hz(targetHz);
+            p.baseHz = baseHz[ci];
+            p.limitHz = limitHz;
+            p.above = adjustmentHz > maximumHz;
+            p.proven = proven;
+            p.kind = kind;
+        } else {
+            ++r.pointLimitOmitted;
+        }
     }
 
     if (lockUsable) {

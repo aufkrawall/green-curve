@@ -34,6 +34,7 @@ Flat-tail locks now say which clocks work instead of leaving you to guess, and s
 ### Improved
 
 - **Lock clock guidance:** a lock that cannot apply now names the clock range that works at that voltage and offers to set one, or to switch to Pin. Suggested clocks keep room for temperature drift, and Apply warns before a lock right at a limit.
+- **Curve points beyond the offset limit:** the error now names each such point with the clock that works there, and Apply offers to move them along with the lock.
 - **Lock tooltips:** hovering a lock checkbox shows the clocks that point can be flattened or pinned at.
 
 ### Fixed

@@ -1,13 +1,14 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 aufkrawall
 // SPDX-License-Identifier: MIT
 //
-// Measured flatten-tail depth, assertion codes 14630-14689 and 14740-14759:
+// Measured flatten-tail depth, assertion codes 14630-14689 and 14740-14779:
 // the measurement from a flatten readback and its persisted record
 // (vf_tail_floor_policy.h), the v41 wire record (service_vf_tail_floor.h), the
 // planner's clock window, its stock-drift headroom (vf_stock_drift_policy.h)
 // and the messages and offers built from it (curve_feasibility_plan.h,
-// curve_feasibility_message.h, curve_plan_suggestion.h), and the post-write
-// mismatch text (curve_target_mismatch_message.h).
+// curve_feasibility_message.h, curve_plan_suggestion.h) -- typed points beyond
+// the range included -- and the post-write mismatch text
+// (curve_target_mismatch_message.h).
 //
 // The RTX 5070 fixture carries the 2026-12-08 readback: stock 1162 MHz at
 // 800 mV (ci 56), 2205 at 875 mV (ci 68), 2452 at 920 mV (ci 75) and 3187 at
@@ -490,7 +491,7 @@ int drift_cases() {
     curve_plan_format_message(r, true, message, sizeof(message));
     if (r.disposition != CURVE_PLAN_REFUSED || curve_plan_window_empty(r) ||
         curve_plan_hold_window(r).holds || s.setClock || !s.usePin) return 14751;
-    char volt[48];
+    char volt[96];
     snprintf(volt, sizeof(volt), "At %u mV a flat tail fits only from 2182 to 2190 MHz,",
              n.curve[57].volt_uV / 1000u);
     if (!strstr(message, volt) ||
@@ -570,6 +571,176 @@ int drift_mismatch_cases() {
     return 0;
 }
 
+// The 2026-12-08 820 mV case: a flat tail at 2600 MHz (ci 59) with 2540 and
+// 2570 MHz typed at 810 and 815 mV, every one beyond the +1000 MHz maximum.
+void point_limit_fixture(Table* t) {
+    rtx5070_stock(t);
+    t->curve[57].freq_kHz = 1245000u;
+    t->curve[58].freq_kHz = 1335000u;
+    t->curve[59].freq_kHz = 1425000u;
+    t->curve[60].freq_kHz = 1507000u;
+}
+
+DesiredSettings point_limit_request() {
+    DesiredSettings d = flatten_request(59, 2600);
+    d.hasCurvePoint[57] = true;
+    d.curvePointMHz[57] = 2540;
+    d.hasCurvePoint[58] = true;
+    d.curvePointMHz[58] = 2570;
+    return d;
+}
+
+CurvePlanResult replan_rtx(const Table& t, const DesiredSettings& d, const CurvePlanSuggestion& s,
+                           const int* componentKHz = nullptr) {
+    CurvePlanInput in = plan_input_windows(t, d, CURVE_PLAN_EVIDENCE_UNSHAPED_LIVE,
+                                           nvml_range(-2500, 1000));
+    in.tailFloorKHz = -1005000;
+    in.gpuComponentKHz = componentKHz;
+    static DesiredSettings scratch;
+    return curve_plan_suggestion_replan(in, s, &scratch);
+}
+
+// 14760-14779: every typed point beyond the range is named with the clock
+// that holds there, and the offer moves them together with the lock.
+int point_limit_cases() {
+    static Table t;
+    point_limit_fixture(&t);
+    const DesiredSettings d = point_limit_request();
+    CurvePlanResult r = plan_rtx(t, d, -1005000);
+    if (r.disposition != CURVE_PLAN_REFUSED || r.issueCount != 2 ||
+        !find_issue(r, CURVE_PLAN_REASON_ANCHOR_ABOVE_RANGE) ||
+        !find_issue(r, CURVE_PLAN_REASON_POINT_OUT_OF_RANGE)) return 14760;
+    if (r.pointLimitCount != 2 || r.pointLimitOmitted != 0 || r.pointLimits[0].ci != 57 ||
+        !r.pointLimits[0].above || curve_plan_point_reach_mhz(r.pointLimits[0]) != 2245 ||
+        curve_plan_point_hold_mhz(r.pointLimits[0]) != 2230 ||
+        curve_plan_point_hold_mhz(r.pointLimits[1]) != 2320) return 14761;
+    // The message names both points instead of "1 further constraint", and
+    // still ends with its outcome inside the service's 512-byte result.
+    char message[512];
+    curve_plan_format_message(r, true, message, sizeof(message));
+    if (strcmp(message, "2600 MHz at 820 mV requires a +1175 MHz point adjustment. The current"
+                        " permitted maximum is +1000 MHz (driver graphics offset range). At 820 mV"
+                        " a flat tail holds from 2197 to 2410 MHz (15 MHz inside its 2182..2425 MHz"
+                        " limits, for temperature drift). Also, 2540 MHz at 810 mV (at most"
+                        " 2230 MHz holds) and 2570 MHz at 815 mV (at most 2320 MHz holds) exceed"
+                        " the +1000 MHz maximum. Nothing was changed.") != 0) return 14762;
+    curve_plan_format_message(r, false, message, sizeof(message));
+    if (strlen(message) + CURVE_PLAN_MESSAGE_CALLER_RESERVE > sizeof(message)) return 14763;
+    // One offer moves the lock and both points, and the planner accepts it.
+    CurvePlanSuggestion s = curve_plan_suggest_fix(r);
+    if (!s.setClock || s.clockMHz != 2410 || s.usePin || s.pointFixCount != 2 ||
+        s.pointFixes[0].ci != 57 || s.pointFixes[0].fromMHz != 2540 ||
+        s.pointFixes[0].toMHz != 2230 || s.pointFixes[1].ci != 58 ||
+        s.pointFixes[1].toMHz != 2320) return 14764;
+    CurvePlanResult after = replan_rtx(t, d, s);
+    if (after.disposition != CURVE_PLAN_REPRESENTABLE || after.lockMHz != 2410 ||
+        curve_plan_edge_offer(after).edge != 0) return 14765;
+    char text[192];
+    curve_plan_format_point_fixes(s, text, sizeof(text));
+    if (strcmp(text, "the points at 810 and 815 mV to 2230 and 2320 MHz") != 0) return 14766;
+    // A global offset with "exclude first N" leaves typed points and the lock
+    // alone: their limits are their own stock clocks plus the range.
+    static int component[VF_NUM_POINTS];
+    for (int i = 0; i < VF_NUM_POINTS; ++i) component[i] = i < 50 ? 0 : 150000;
+    DesiredSettings withOffset = point_limit_request();
+    withOffset.hasGpuOffset = true;
+    withOffset.gpuOffsetMHz = 150;
+    withOffset.gpuOffsetExcludeLowCount = 50;
+    CurvePlanInput offsetIn = plan_input_windows(t, withOffset, CURVE_PLAN_EVIDENCE_UNSHAPED_LIVE,
+                                                 nvml_range(-2500, 1000));
+    offsetIn.tailFloorKHz = -1005000;
+    offsetIn.gpuComponentKHz = component;
+    r = curve_plan_evaluate(offsetIn);
+    s = curve_plan_suggest_fix(r);
+    if (r.disposition != CURVE_PLAN_REFUSED || s.clockMHz != 2410 || s.pointFixCount != 2 ||
+        s.pointFixes[0].toMHz != 2230 || s.pointFixes[1].toMHz != 2320) return 14767;
+    if (replan_rtx(t, withOffset, s, component).disposition != CURVE_PLAN_REPRESENTABLE)
+        return 14768;
+    // Lock fine, one point beyond (and below the lock): named with its own
+    // limit, offered alone.
+    DesiredSettings one = flatten_request(59, 2300);
+    one.hasCurvePoint[57] = true;
+    one.curvePointMHz[57] = 2290;
+    r = plan_rtx(t, one, -1005000);
+    curve_plan_format_message(r, true, message, sizeof(message));
+    if (strcmp(message, "2290 MHz at 810 mV (point 57) requires a +1045 MHz point adjustment,"
+                        " beyond the permitted +1000 MHz (driver graphics offset range). At most"
+                        " 2230 MHz holds there (15 MHz below its 2245 MHz limit, for temperature"
+                        " drift). Nothing was changed.") != 0) return 14769;
+    s = curve_plan_suggest_fix(r);
+    curve_plan_format_point_fixes(s, text, sizeof(text));
+    if (s.setClock || s.usePin || s.pointFixCount != 1 ||
+        strcmp(text, "the point at 810 mV to 2230 MHz") != 0 ||
+        replan_rtx(t, one, s).disposition != CURVE_PLAN_REPRESENTABLE) return 14770;
+    // Several points leading: listed with their clocks, not "the worst is".
+    DesiredSettings points = {};
+    points.hasCurvePoint[57] = true;
+    points.curvePointMHz[57] = 2540;
+    points.hasCurvePoint[58] = true;
+    points.curvePointMHz[58] = 2570;
+    r = plan_rtx(t, points, -1005000);
+    curve_plan_format_message(r, true, message, sizeof(message));
+    if (!strstr(message, " 2 points are affected: 2540 MHz at 810 mV (at most 2230 MHz holds) and"
+                         " 2570 MHz at 815 mV (at most 2320 MHz holds), each 15 MHz inside its"
+                         " limit for temperature drift.") || strstr(message, "the worst is"))
+        return 14771;
+    // Moving the lock under a typed point that still fits the range would
+    // only trade the refusal: the re-plan catches it, so no clock is offered.
+    static Table high;
+    point_limit_fixture(&high);
+    high.curve[58].freq_kHz = 1420000u;
+    DesiredSettings under = flatten_request(59, 2600);
+    under.hasCurvePoint[58] = true;
+    under.curvePointMHz[58] = 2415;  // +995 MHz: inside the range, above 2410
+    r = plan_rtx(high, under, -1005000);
+    s = curve_plan_suggest_fix(r);
+    after = replan_rtx(high, under, s);
+    if (!s.setClock || s.clockMHz != 2410 || after.disposition != CURVE_PLAN_REFUSED ||
+        !find_issue(after, CURVE_PLAN_REASON_PREFIX_ABOVE_PLATEAU)) return 14772;
+    // A captured offset is not retyped as a clock: nothing is offered.
+    DesiredSettings captured = flatten_request(59, 2600);
+    captured.curvePointCaptured[57] = 1;
+    captured.curvePointCapturedOffsetHz[57] = 1295000000LL;
+    r = plan_rtx(t, captured, -1005000);
+    if (r.pointLimitCount != 1 || r.pointLimits[0].kind != CURVE_PLAN_POINT_CAPTURED ||
+        curve_plan_suggestion_any(curve_plan_suggest_fix(r))) return 14773;
+    // More points than the plan keeps: summarised in the text, no offer.
+    DesiredSettings many = flatten_request(59, 2600);
+    for (int ci = 47; ci <= 56; ++ci) {
+        many.hasCurvePoint[ci] = true;
+        many.curvePointMHz[ci] = 2500;
+    }
+    r = plan_rtx(t, many, -1005000);
+    curve_plan_format_message(r, true, message, sizeof(message));
+    char summary[96];
+    snprintf(summary, sizeof(summary), " Also, 10 points (the first at %u mV) exceed the +1000 MHz"
+             " maximum. Nothing was changed.", t.curve[47].volt_uV / 1000u);
+    if (r.pointLimitCount != CURVE_PLAN_MAX_POINT_LIMITS || r.pointLimitOmitted != 2 ||
+        !strstr(message, summary) || curve_plan_suggestion_any(curve_plan_suggest_fix(r)))
+        return 14774;
+    // A shaped curve proves nothing: no refusal, so no offer before the reset.
+    CurvePlanInput shaped = plan_input_windows(t, d, CURVE_PLAN_EVIDENCE_LIVE_SHAPED_ESTIMATE,
+                                               nvml_range(-2500, 1000));
+    shaped.tailFloorKHz = -1005000;
+    r = curve_plan_evaluate(shaped);
+    if (r.disposition != CURVE_PLAN_NEEDS_FRESH_BASELINE ||
+        curve_plan_suggestion_any(curve_plan_suggest_fix(r))) return 14775;
+    // A short buffer counts a further issue instead of cutting the outcome.
+    r = plan_rtx(t, d, -1005000);
+    char tight[320];
+    curve_plan_format_message(r, true, tight, sizeof(tight));
+    if (!strstr(tight, " 1 further constraint also fails. Nothing was changed.") ||
+        strstr(tight, "Also,")) return 14776;
+    // The target builder's own refusal of a point names the clock too.
+    if (!curve_plan_format_target_failure(CURVE_PLAN_REASON_POINT_OUT_OF_RANGE, 57, 810000u,
+            2540u, 1245000LL, 1295000LL, 1295000000LL, CURVE_PLAN_POINT_ABSOLUTE,
+            nvml_range(-2500, 1000), false, message, sizeof(message)) ||
+        !strstr(message, "2540 MHz at 810 mV (point 57) requires a +1295 MHz point adjustment") ||
+        !strstr(message, "At most 2230 MHz holds there (15 MHz below its 2245 MHz limit"))
+        return 14777;
+    return 0;
+}
+
 }  // namespace
 
 int run_vf_tail_floor_tests() {
@@ -581,5 +752,6 @@ int run_vf_tail_floor_tests() {
     if (int failure = mismatch_cases()) return failure;
     if (int failure = drift_cases()) return failure;
     if (int failure = drift_mismatch_cases()) return failure;
+    if (int failure = point_limit_cases()) return failure;
     return 0;
 }

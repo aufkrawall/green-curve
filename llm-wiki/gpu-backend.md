@@ -1117,7 +1117,12 @@ Source anchors: `source/vf_stock_drift_policy.h` (`VF_STOCK_DRIFT_MARGIN_KHZ`),
 (`curve_plan_set_window()`), `curve_plan_edge_offer()` /
 `curve_plan_format_edge_message()` / `curve_anchor_window_describe()` in
 `source/curve_plan_suggestion.h`, `gui_curve_edge_intercept()` in
-`source/ui_curve_prepare.cpp`, `tests/vf_tail_floor_tests.cpp` (14740-14759).
+`source/ui_curve_prepare.cpp`, `tests/vf_tail_floor_tests.cpp` (14740-14779);
+point limits: `CurvePlanPointLimit` (`curve_feasibility_plan.h`),
+`curve_plan_point_hold_mhz()` / `curve_plan_append_point_list()` /
+`curve_plan_describe_further_issue()` (`curve_feasibility_message.h`),
+`curve_plan_suggest_point_fixes()` / `curve_plan_suggestion_replan()`
+(`curve_plan_suggestion.h`).
 
 - **Observation.** RTX 5070: the window offer moved a 2600 MHz flat tail at
   825 mV to the window top, 2507 MHz (post-reset stock 1507 + the +1000 MHz
@@ -1150,6 +1155,27 @@ Source anchors: `source/vf_stock_drift_policy.h` (`VF_STOCK_DRIFT_MARGIN_KHZ`),
   (it drifts with temperature). At most 2482 MHz holds there" (the stock the
   driver used is live - programmed, exact when the whole offset applied);
   the mirror case at the minimum says "rose" and "At least".
+- **Typed points beyond the range.** The aggregate POINT_OUT_OF_RANGE issue
+  keeps only the first and worst point, so the planner also records every
+  such point (`CurvePlanResult.pointLimits`, first 8, the rest counted in
+  `pointLimitOmitted`; `curve-plan: point-limit ci=... reach=... hold=...`
+  log lines). Each holds at base + crossed bound -/+ 15 MHz
+  (`curve_plan_point_hold_mhz()`). Observed RTX 5070 case: a 2600 MHz flat
+  tail at 820 mV with 2540/2570 MHz typed at 810/815 mV (logged stock 1245
+  and 1425 MHz at 810 and 820 mV; the test assumes 1335 at 815) said only
+  "1 further constraint also fails" and offered nothing; now "... Also, 2540 MHz
+  at 810 mV (at most 2230 MHz holds) and 2570 MHz at 815 mV (at most
+  2320 MHz holds) exceed the +1000 MHz maximum." A global GPU offset (and
+  "exclude first N") does not move these limits: typed points and the lock
+  are absolute targets judged against their own stock clock; only untyped
+  points carry the offset, which the offset field itself keeps in range.
+- **Further issues in the message.** `curve_plan_format_message()` now
+  describes every further proven issue after the lead (a second lock-own
+  issue only repeats the window and is counted), each only while it fits
+  `outSize - CURVE_PLAN_MESSAGE_CALLER_RESERVE` (128 bytes kept for the
+  longest recovery sentence the service appends to its 512-byte result);
+  what does not fit is counted as before ("N further constraints also
+  fail"), so the outcome sentence is never cut off.
 - **Invariants:** the headroom never refuses a request and never changes a
   write; it only shapes what is shown and offered. Pure and shared with
   Linux (whose daemon has no GUI offer).

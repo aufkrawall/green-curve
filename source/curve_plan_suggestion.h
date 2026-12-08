@@ -10,38 +10,76 @@
 // and types an accepted one into the editor draft, never into hardware.
 //
 // Offered only when every proven constraint is the lock's own (tail reach or
-// anchor range): with anything else failing too, changing the clock alone
-// would only trade one refusal for another.  An accepted lock closer to a
-// window limit than the stock clock drifts gets an edge offer instead
-// (curve_plan_edge_offer()); the user may still apply it as asked.
+// anchor range) or a typed point outside the offset range: with anything else
+// failing too, changing the clocks would only trade one refusal for another.
+// Typed points move to the clock that holds there, together with the lock's
+// clock; the GUI re-plans that request (curve_plan_suggestion_replan()) and
+// offers it only when the planner no longer refuses it.  An accepted lock
+// closer to a window limit than the stock clock drifts gets an edge offer
+// instead (curve_plan_edge_offer()); the user may still apply it as asked.
 
 #include "curve_feasibility_message.h"
+
+struct CurvePlanPointFix {
+    int ci;
+    unsigned int voltUv;
+    unsigned int fromMHz;
+    unsigned int toMHz;
+};
 
 struct CurvePlanSuggestion {
     bool setClock;           // a flatten/pin at `clockMHz` fits the window
     unsigned int clockMHz;
     bool usePin;             // pinning the requested clock would hold it
     unsigned int pinMHz;
+    // Typed points outside the range, each to the clock that holds there.
+    // Taken with the clock; never with the pin, which leaves them failing.
+    int pointFixCount;
+    CurvePlanPointFix pointFixes[CURVE_PLAN_MAX_POINT_LIMITS];
 };
 
 static inline bool curve_plan_suggestion_any(const CurvePlanSuggestion& s) {
-    return s.setClock || s.usePin;
+    return s.setClock || s.usePin || s.pointFixCount > 0;
+}
+
+// Every point outside the range, moved to the clock that holds there.  False
+// when one cannot be: a captured or offset-intent point (typing a clock would
+// replace that intent), an unproven one, one without a holding clock, or more
+// than the plan kept.
+static inline bool curve_plan_suggest_point_fixes(const CurvePlanResult& r,
+                                                  CurvePlanSuggestion* s) {
+    if (r.pointLimitOmitted > 0) return false;
+    for (int k = 0; k < r.pointLimitCount; ++k) {
+        const CurvePlanPointLimit& p = r.pointLimits[k];
+        const unsigned int hold = curve_plan_point_hold_mhz(p);
+        if (p.kind != CURVE_PLAN_POINT_ABSOLUTE || !p.proven || hold == 0) return false;
+        CurvePlanPointFix& f = s->pointFixes[s->pointFixCount++];
+        f.ci = p.ci;
+        f.voltUv = p.voltUv;
+        f.fromMHz = p.targetMHz;
+        f.toMHz = hold;
+    }
+    return true;
 }
 
 static inline CurvePlanSuggestion curve_plan_suggest_fix(const CurvePlanResult& r) {
     CurvePlanSuggestion s = {};
-    if (r.disposition != CURVE_PLAN_REFUSED || r.lockCi < 0 || !r.windowValid ||
-        r.omittedIssues > 0) return s;
+    if (r.disposition != CURVE_PLAN_REFUSED || r.omittedIssues > 0) return s;
     bool lockIssue = false;
+    bool pointIssue = false;
     for (int k = 0; k < r.issueCount; ++k) {
         const CurvePlanIssue& i = r.issues[k];
         if (!i.proven) continue;
-        if (i.reason != CURVE_PLAN_REASON_TAIL_UNREACHABLE &&
-            i.reason != CURVE_PLAN_REASON_ANCHOR_ABOVE_RANGE &&
-            i.reason != CURVE_PLAN_REASON_ANCHOR_BELOW_RANGE) return s;
+        if (i.reason == CURVE_PLAN_REASON_POINT_OUT_OF_RANGE) {
+            pointIssue = true;
+            continue;
+        }
+        if (!curve_plan_reason_is_lock(i.reason)) return s;
         lockIssue = true;
     }
+    if (pointIssue && !curve_plan_suggest_point_fixes(r, &s)) return CurvePlanSuggestion{};
     if (!lockIssue) return s;
+    if (r.lockCi < 0 || !r.windowValid) return CurvePlanSuggestion{};
     // Both limits move with the stock clock (vf_stock_drift_policy.h): offer a
     // clock that keeps the headroom from each, never a limit itself.  A window
     // too narrow for that gets no clock offer.
@@ -55,11 +93,57 @@ static inline CurvePlanSuggestion curve_plan_suggest_fix(const CurvePlanResult& 
             s.clockMHz = target;
         }
     }
-    if (curve_plan_pin_would_hold(r)) {
+    if (s.pointFixCount == 0 && curve_plan_pin_would_hold(r)) {
         s.usePin = true;
         s.pinMHz = r.lockMHz;
     }
+    // The points alone would leave the lock failing.
+    if (!s.setClock && !s.usePin) return CurvePlanSuggestion{};
     return s;
+}
+
+// The request with the clock and point fixes taken, as the user's typed
+// edits would make it, planned again over the same observation.  `scratch`
+// is caller storage that `in` must not alias; the pin is not modelled here
+// (it changes the tail strategy, and pinFits already judged its anchor).
+static inline CurvePlanResult curve_plan_suggestion_replan(const CurvePlanInput& in,
+    const CurvePlanSuggestion& s, DesiredSettings* scratch) {
+    *scratch = *in.desired;
+    if (s.setClock) {
+        scratch->lockMHz = s.clockMHz;
+        if (scratch->authoring.lockPrecise)
+            scratch->authoring.lockFrequencyHz = (long long)s.clockMHz * 1000000LL;
+    }
+    for (int k = 0; k < s.pointFixCount; ++k) {
+        const int ci = s.pointFixes[k].ci;
+        scratch->hasCurvePoint[ci] = true;
+        scratch->curvePointMHz[ci] = s.pointFixes[k].toMHz;
+        scratch->curvePointFromGpuOffset[ci] = 0;
+        if (scratch->authoring.pointFrequencyPrecise[ci])
+            scratch->authoring.pointFrequencyHz[ci] = (long long)s.pointFixes[k].toMHz * 1000000LL;
+    }
+    CurvePlanInput after = in;
+    after.desired = scratch;
+    return curve_plan_evaluate(after);
+}
+
+// "the point at 810 mV to 2230 MHz" / "the points at 810 and 815 mV to 2230
+// and 2320 MHz", for the offer's question.
+static inline void curve_plan_format_point_fixes(const CurvePlanSuggestion& s, char* out,
+                                                 size_t outSize) {
+    if (!out || outSize == 0) return;
+    out[0] = 0;
+    const int n = s.pointFixCount;
+    if (n <= 0) return;
+    curve_plan_appendf(out, outSize, "the point%s at ", n > 1 ? "s" : "");
+    for (int k = 0; k < n; ++k)
+        curve_plan_appendf(out, outSize, "%s%u", k == 0 ? "" : k == n - 1 ? " and " : ", ",
+            s.pointFixes[k].voltUv / 1000u);
+    curve_plan_appendf(out, outSize, " mV to ");
+    for (int k = 0; k < n; ++k)
+        curve_plan_appendf(out, outSize, "%s%u", k == 0 ? "" : k == n - 1 ? " and " : ", ",
+            s.pointFixes[k].toMHz);
+    curve_plan_appendf(out, outSize, " MHz");
 }
 
 // A lock the plan accepts but that sits inside the drift headroom of one of

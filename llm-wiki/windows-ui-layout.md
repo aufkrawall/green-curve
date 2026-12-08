@@ -949,8 +949,9 @@ window yet.
   phase=gui-draft status=... changed=... span=... limiting=...` plus up to 8
   `curve-prepare: point ...` lines.
 - **Lock window offer (2026-12-08).** A REFUSED plan whose only proven
-  issues are the lock's own (tail unreachable, anchor above/below range) no
-  longer goes to the service: `gui_curve_window_intercept()` shows the
+  issues are the lock's own (tail unreachable, anchor above/below range)
+  and/or typed points beyond the offset range no longer goes to the service:
+  `gui_curve_window_intercept()` shows the
   planner message and the fix `curve_plan_suggest_fix()` derives from the
   plan's clock window (gpu-backend.md, "Clock window" and "Measured
   flatten-tail depth"): set the lock to the nearest clock that holds (15 MHz
@@ -964,6 +965,23 @@ window yet.
   Declining cancels the Apply. No offer: the request goes to the service,
   which refuses before any write. Diagnostic: `curve-window: phase=gui-draft
   ...`.
+- **Point fixes in the same offer (2026-12-08).** Typed points beyond the
+  range (`CurvePlanResult.pointLimits`) move with the lock in one Yes/No:
+  "Set the flat tail to 2410 MHz and the points at 810 and 815 mV to 2230
+  and 2320 MHz in the editor?" (each to its stock + range limit - 15 MHz).
+  Only typed absolute points: a captured or offset-intent point, an unproven
+  one, or more than 8 points means no offer at all; with point fixes the Pin
+  alternative is not offered (it would leave them failing). Before asking,
+  `gui_curve_window_verify()` re-plans the request with the fixes taken
+  (`curve_plan_suggestion_replan()`, logged as `phase=gui-offer`) and
+  withdraws the clock and point fixes when the planner still refuses it
+  (e.g. a typed point inside the range but above the moved lock). The lock
+  field is typed first (the only field that can refuse), then the point rows
+  (all checked beforehand). UI actions: `lock window: set point ci=...`.
+  Offers need exact stock evidence: with anything programmed on the GPU
+  (curve offsets or a global offset) the GUI plan is an estimate, nothing is
+  refused there, and the service's post-reset check reports instead (same
+  text, no offer).
 - **Lock edge offer (2026-12-08).** A plan the planner accepts but whose lock
   sits within 15 MHz of a window limit (`gui_curve_edge_intercept()`,
   `curve_plan_edge_offer()`, exact stock evidence only) shows "Adjust Lock":

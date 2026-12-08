@@ -146,6 +146,77 @@ static inline bool curve_plan_pin_would_hold(const CurvePlanResult& r) {
          (r.windowLowShown && r.lockHz < r.windowLowHz));
 }
 
+// The furthest clock a point outside the range reaches: its stock clock plus
+// the bound it crossed, in whole MHz on the reachable side; 0 when none.
+static inline unsigned int curve_plan_point_reach_mhz(const CurvePlanPointLimit& p) {
+    const long long hz = p.baseHz + p.limitHz;
+    if (hz <= 0) return 0;
+    const long long mhz = p.above ? hz / 1000000 : (hz + 999999) / 1000000;
+    return mhz > INT_MAX ? (unsigned int)INT_MAX : (unsigned int)mhz;
+}
+
+// The clock nearest the request that keeps the stock-drift headroom from that
+// bound (vf_stock_drift_policy.h), as for a lock; 0 when none does.
+static inline unsigned int curve_plan_point_hold_mhz(const CurvePlanPointLimit& p) {
+    const unsigned int margin = VF_STOCK_DRIFT_MARGIN_KHZ / 1000;
+    const unsigned int reach = curve_plan_point_reach_mhz(p);
+    if (reach == 0) return 0;
+    if (p.above) return reach > margin ? reach - margin : 0u;
+    return reach + margin;
+}
+
+// Points named one by one in a message; more are summarised.
+enum { CURVE_PLAN_MESSAGE_POINT_LIST_MAX = 3 };
+
+// "2540 MHz at 810 mV (at most 2230 MHz holds) and 2570 MHz at 815 mV (at most
+// 2320 MHz holds)".  False, with nothing written, when there are too many.
+static inline bool curve_plan_append_point_list(const CurvePlanResult& r, char* out,
+                                                size_t outSize) {
+    const int n = r.pointLimitCount;
+    if (n == 0 || r.pointLimitOmitted > 0 || n > CURVE_PLAN_MESSAGE_POINT_LIST_MAX) return false;
+    for (int k = 0; k < n; ++k) {
+        const CurvePlanPointLimit& p = r.pointLimits[k];
+        const unsigned int hold = curve_plan_point_hold_mhz(p);
+        curve_plan_appendf(out, outSize, "%s%u MHz at %u mV", k == 0 ? "" : k == n - 1 ? " and " : ", ",
+            p.targetMHz, p.voltUv / 1000u);
+        if (hold)
+            curve_plan_appendf(out, outSize, " (at %s %u MHz holds)", p.above ? "most" : "least", hold);
+        else
+            curve_plan_appendf(out, outSize, " (reaches at %s %u MHz)", p.above ? "most" : "least",
+                curve_plan_point_reach_mhz(p));
+    }
+    return true;
+}
+
+// " exceed the +1000 MHz maximum" / " go below ..." / " are outside ...".
+static inline void curve_plan_append_point_bound(const CurvePlanResult& r,
+    const CurvePlanIssue& i, bool plural, char* out, size_t outSize) {
+    bool above = false, below = false;
+    for (int k = 0; k < r.pointLimitCount; ++k) {
+        if (r.pointLimits[k].above) above = true;
+        else below = true;
+    }
+    if (!above && !below) {
+        above = i.adjustmentHz > 0;
+        below = !above;
+    }
+    if (above && below)
+        curve_plan_appendf(out, outSize, " %s outside the %+d..%+d MHz range", plural ? "are" : "is",
+            curve_plan_signed_mhz(r.range.minKHz), curve_plan_signed_mhz(r.range.maxKHz));
+    else if (above)
+        curve_plan_appendf(out, outSize, " exceed%s the %+d MHz maximum", plural ? "" : "s",
+            curve_plan_signed_mhz(r.range.maxKHz));
+    else
+        curve_plan_appendf(out, outSize, " go%s below the %+d MHz minimum", plural ? "" : "es",
+            curve_plan_signed_mhz(r.range.minKHz));
+}
+
+static inline bool curve_plan_reason_is_lock(CurvePlanReason reason) {
+    return reason == CURVE_PLAN_REASON_ANCHOR_ABOVE_RANGE ||
+        reason == CURVE_PLAN_REASON_ANCHOR_BELOW_RANGE ||
+        reason == CURVE_PLAN_REASON_TAIL_UNREACHABLE;
+}
+
 // One sentence group for one issue.
 static inline void curve_plan_describe_issue(const CurvePlanResult& r,
                                              const CurvePlanIssue& i,
@@ -236,9 +307,26 @@ static inline void curve_plan_describe_issue(const CurvePlanResult& r,
                 i.targetMHz, mv, i.ci, curve_plan_signed_mhz(i.adjustmentKHz),
                 curve_plan_signed_mhz(i.limitKHz), source);
             }
-            if (i.affectedCount > 1)
-                curve_plan_appendf(out, outSize, " %d points are affected; the worst is point %d at %u mV.",
-                    i.affectedCount, i.worstCi, worstMv);
+            if (i.affectedCount == 1 && r.pointLimitCount == 1 &&
+                curve_plan_point_hold_mhz(r.pointLimits[0]) > 0) {
+                const CurvePlanPointLimit& p = r.pointLimits[0];
+                curve_plan_appendf(out, outSize,
+                    " At %s %u MHz holds there (%u MHz %s its %u MHz limit, for temperature"
+                    " drift).", p.above ? "most" : "least", curve_plan_point_hold_mhz(p),
+                    (unsigned int)(VF_STOCK_DRIFT_MARGIN_KHZ / 1000), p.above ? "below" : "above",
+                    curve_plan_point_reach_mhz(p));
+            } else if (i.affectedCount > 1) {
+                char list[256] = {};
+                if (curve_plan_append_point_list(r, list, sizeof(list)))
+                    curve_plan_appendf(out, outSize,
+                        " %d points are affected: %s, each %u MHz inside its limit for temperature"
+                        " drift.", i.affectedCount, list,
+                        (unsigned int)(VF_STOCK_DRIFT_MARGIN_KHZ / 1000));
+                else
+                    curve_plan_appendf(out, outSize,
+                        " %d points are affected; the worst is point %d at %u mV.",
+                        i.affectedCount, i.worstCi, worstMv);
+            }
             break;
         case CURVE_PLAN_REASON_MISSING_POINT:
             curve_plan_appendf(out, outSize,
@@ -292,7 +380,38 @@ static inline void curve_plan_describe_issue(const CurvePlanResult& r,
             i.targetHz, i.adjustmentHz, i.limitHz);
 }
 
-// The whole message: the lead issue, a count of the rest, then the outcome.
+// A further issue after the lead, as its own sentence group.  Points outside
+// the range get the short list form: the lead usually already explained the
+// drift headroom, and the service's result has little room.
+static inline void curve_plan_describe_further_issue(const CurvePlanResult& r,
+    const CurvePlanIssue& i, char* out, size_t outSize) {
+    out[0] = 0;
+    if (i.reason != CURVE_PLAN_REASON_POINT_OUT_OF_RANGE) {
+        curve_plan_appendf(out, outSize, " ");
+        curve_plan_describe_issue(r, i, out, outSize);
+        return;
+    }
+    const bool plural = i.affectedCount > 1;
+    curve_plan_appendf(out, outSize, " Also, ");
+    if (!curve_plan_append_point_list(r, out, outSize))
+        curve_plan_appendf(out, outSize, "%d point%s (the first at %u mV)", i.affectedCount,
+            plural ? "s" : "", i.voltUv / 1000u);
+    curve_plan_append_point_bound(r, i, plural, out, outSize);
+    curve_plan_appendf(out, outSize, ".");
+}
+
+// Kept free at the end of a message for the sentence a caller appends: the
+// service's 512-byte apply result must still hold its longest recovery
+// sentence (gpu_backend_apply_failure.h).  Further issues are described only
+// while they fit; the rest are counted.
+enum {
+    CURVE_PLAN_MESSAGE_CALLER_RESERVE = 128,
+    CURVE_PLAN_MESSAGE_COUNT_RESERVE = 34,  // " N further constraints also fail."
+};
+
+// The whole message: the lead issue, every further proven issue that fits (a
+// second constraint of the lock itself only repeats its window), a count of
+// the rest, then the outcome.
 static inline void curve_plan_format_message(const CurvePlanResult& r,
                                              bool nothingChanged,
                                              char* out, size_t outSize) {
@@ -304,7 +423,29 @@ static inline void curve_plan_format_message(const CurvePlanResult& r,
         return;
     }
     curve_plan_describe_issue(r, *lead, out, outSize);
-    const int others = r.issueCount - 1 + r.omittedIssues;
+    const size_t budget = outSize > CURVE_PLAN_MESSAGE_CALLER_RESERVE
+        ? outSize - CURVE_PLAN_MESSAGE_CALLER_RESERVE : 0;
+    const int leadIndex = (int)(lead - r.issues);
+    const bool leadLock = curve_plan_reason_is_lock(lead->reason);
+    int others = r.omittedIssues;
+    char further[512];
+    for (int k = 0; k < r.issueCount; ++k) {
+        if (k == leadIndex) continue;
+        const CurvePlanIssue& i = r.issues[k];
+        further[0] = 0;
+        if (i.proven && !(leadLock && curve_plan_reason_is_lock(i.reason)))
+            curve_plan_describe_further_issue(r, i, further, sizeof(further));
+        const int laterIssues = r.issueCount - 1 - k - (leadIndex > k ? 1 : 0);
+        const size_t reserve = (others > 0 || laterIssues > 0 || r.omittedIssues > 0)
+            ? CURVE_PLAN_MESSAGE_COUNT_RESERVE : 0;
+        const size_t used = strlen(out);
+        const size_t add = strlen(further);
+        if (add > 0 && used + add + reserve <= budget) {
+            curve_plan_appendf(out, outSize, "%s", further);
+        } else {
+            ++others;
+        }
+    }
     if (others > 0)
         curve_plan_appendf(out, outSize, " %d further constraint%s also fail%s.",
             others, others == 1 ? "" : "s", others == 1 ? "s" : "");
@@ -374,6 +515,18 @@ static inline bool curve_plan_format_target_failure(
     issue.affectedCount = 1;
     issue.kind = kind;
     curve_plan_add_issue(&r, issue);
+    // A point the builder found beyond the range: name the clock that holds.
+    if (reason == CURVE_PLAN_REASON_POINT_OUT_OF_RANGE && baseKHz > 0) {
+        CurvePlanPointLimit& p = r.pointLimits[r.pointLimitCount++];
+        p.ci = ci;
+        p.voltUv = voltUv;
+        p.targetMHz = targetMHz;
+        p.baseHz = baseKHz * 1000LL;
+        p.limitHz = issue.limitHz;
+        p.above = adjustmentHz > (long long)range.maxKHz * 1000LL;
+        p.proven = true;
+        p.kind = kind;
+    }
     curve_plan_format_message(r, nothingChanged, out, outSize);
     return out[0] != 0;
 }
@@ -392,7 +545,7 @@ static inline void curve_plan_log(const CurvePlanResult& r, const char* phase,
         "curve-plan: phase=%s disposition=%s evidence=%s lock=%s ci=%d mhz=%u mv=%u"
         " range=%d..%d kHz source=%s issues=%d omitted=%d anchorOnlyMax=%lld kHz"
         " tailLowerBound=%lld kHz tailFloor=%lld kHz measured=%d window=%s%u..%u MHz"
-        " hold=%s%u..%u MHz edge=%s pinFits=%d pinHolds=%d\n",
+        " hold=%s%u..%u MHz edge=%s pinFits=%d pinHolds=%d pointLimits=%d+%d\n",
         phase ? phase : "?", curve_plan_disposition_name(r.disposition),
         curve_plan_evidence_name(r.evidence), lock_mode_name(r.lockMode), r.lockCi,
         r.lockMHz, r.lockVoltUv / 1000u, r.range.minKHz, r.range.maxKHz,
@@ -402,7 +555,8 @@ static inline void curve_plan_log(const CurvePlanResult& r, const char* phase,
         !r.windowValid ? "none:" : r.windowLowShown ? "" : "model:",
         curve_plan_window_low_mhz(r), curve_plan_window_high_mhz(r),
         !hold.valid ? "none:" : !hold.holds ? "narrow:" : "", hold.lowMHz, hold.highMHz,
-        edge > 0 ? "high" : edge < 0 ? "low" : "none", r.pinFits ? 1 : 0, r.pinHolds ? 1 : 0);
+        edge > 0 ? "high" : edge < 0 ? "low" : "none", r.pinFits ? 1 : 0, r.pinHolds ? 1 : 0,
+        r.pointLimitCount, r.pointLimitOmitted);
     log(line);
     for (int k = 0; k < r.issueCount; ++k) {
         const CurvePlanIssue& i = r.issues[k];
@@ -415,6 +569,17 @@ static inline void curve_plan_log(const CurvePlanResult& r, const char* phase,
             i.worstVoltUv / 1000u, i.worstMHz, i.affectedCount, (int)i.kind,
             i.inferredFromProgrammed ? 1 : 0, i.belowVoltageRule ? 1 : 0,
             i.targetHz, i.baseHz, i.adjustmentHz, i.limitHz, i.worstHz);
+        log(line);
+    }
+    for (int k = 0; k < r.pointLimitCount; ++k) {
+        const CurvePlanPointLimit& p = r.pointLimits[k];
+        snprintf(line, sizeof(line),
+            "curve-plan: point-limit ci=%d/%umV target=%u MHz base=%lld Hz bound=%lld Hz"
+            " reach=%u MHz hold=%u MHz side=%s kind=%d proven=%d%s\n",
+            p.ci, p.voltUv / 1000u, p.targetMHz, p.baseHz, p.limitHz,
+            curve_plan_point_reach_mhz(p), curve_plan_point_hold_mhz(p),
+            p.above ? "max" : "min", (int)p.kind, p.proven ? 1 : 0,
+            k + 1 == r.pointLimitCount && r.pointLimitOmitted > 0 ? " (more omitted)" : "");
         log(line);
     }
 }

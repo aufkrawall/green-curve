@@ -5,6 +5,27 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2026-12-08: Typed points beyond the range in the lock message and offer
+
+- Report: a 2600 MHz flat tail at 820 mV with 2540/2570 MHz typed at
+  810/815 mV gave "... 1 further constraint also fails. Nothing was changed."
+  with no offer. The log showed the hidden issue: both typed points needed
+  more than the +1000 MHz maximum (810 mV stock 1245 MHz).
+- Change: the planner keeps every typed point beyond the range (first 8,
+  `pointLimits`); the message names each with the clock that holds there
+  and describes further proven issues while they fit (128 bytes kept for
+  the service's recovery sentence); the "Adjust Lock" offer moves the lock
+  and those points together and is re-planned before it is shown, so it
+  never trades one refusal for another. Details: gpu-backend.md,
+  "Stock-drift headroom"; windows-ui-layout.md, "Point fixes in the same
+  offer". Tests 14760-14777.
+- Asked: does it work with a global offset and "exclude first N"? The
+  limits do not depend on it (typed points and the lock are absolute
+  targets against their own stock clock; test 14767-14768). Offers still
+  need an unshaped curve: with any offset programmed at Apply time the GUI
+  plan is an estimate and only the service's post-reset check reports.
+- Not verified on hardware yet.
+
 ## 2026-12-08: Stock-drift headroom for the lock window
 
 - Report, on the build with the lock window: "The flat tail point at 825 mV
