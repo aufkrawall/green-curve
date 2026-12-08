@@ -2123,7 +2123,7 @@ def run_source_regression_checks():
 
     require_text(shared_h, "APP_DEBUG_DEFAULT_ENABLED 1", "debug logging remains default-on")
     require_text(shared_h, "APP_TITLE           APP_NAME \" v\" APP_VERSION", "plain title macro exists")
-    require_text(shared_h, "SERVICE_PROTOCOL_VERSION = 40",
+    require_text(shared_h, "SERVICE_PROTOCOL_VERSION = 41",
                  "service protocol publishes outcome severity, update state, XBAR, the handback lockout and the auto-apply failure")
     require_text(shared_h, "typedef gc_u8 gc_bool8", "IPC bool fields use a fixed-width one-byte type")
     require_text(shared_h, "canonicalize_gc_bool8", "IPC bool fields are canonicalized at trust boundaries")
@@ -2406,7 +2406,7 @@ def run_source_regression_checks():
     require_text(gpu_backend_apply_cpp, "reset_oc_before_gui_apply", "GUI OC applies reset stale OC baseline before applying")
     require_text(gpu_backend_apply_cpp, "Restoring the existing VF curve after the memory offset did not verify", "VF preservation failures are reported")
     require_text(gpu_backend_apply_cpp, "non-tail %s point %d actual %u MHz != target", "non-tail readback artifacts are accepted only for verification")
-    require_text(gpu_backend_apply_cpp, "keeping strict lock target", "lock tail readback mismatches do not mutate requested intent")
+    require_text(os.path.join(SOURCE_DIR, "gpu_backend_apply_tail_floor.h"), "keeping strict lock target", "lock tail readback mismatches do not mutate requested intent")
     require_text(gpu_backend_apply_cpp, "rbOffsetKHz[ci] = g_app.freqOffsets[ci];", "correction loop recovers the stock base from the FRESH readback: absolute (no cumulative offset bug) and current, so the point can actually move")
     require_text(gpu_backend_apply_diag_h, "post-apply curve: ci=%d actual=%u", "post-apply curve state dump detects weird shifts")
     require_text(gpu_backend_apply_cpp, "not rewriting tail above lock", "monotonicity enforcement never raises the locked tail above the requested lock")

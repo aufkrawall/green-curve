@@ -24,6 +24,7 @@
 #include "gpu_backend_apply_correction.h"
 // Lock below a pre-tail point: refused before the reset, not after it.
 #include "gpu_backend_apply_lock_pretail.h"
+#include "gpu_backend_apply_tail_floor.h"
 #include "gpu_backend_apply_authoring.h"
 #include "gpu_backend_graphics_offset.h"
 #include "gpu_backend_graphics_handoff.h"
@@ -224,7 +225,7 @@ static bool apply_desired_settings_service(const DesiredSettings* desired,
     char failureDetails[1024] = {};
     char curveVerifySummary[512] = {};
     auto append_failure = [&](const char* fmt, ...) {
-        char part[256] = {};
+        char part[512] = {};
         va_list ap;
         va_start(ap, fmt);
         StringCchVPrintfA(part, ARRAY_COUNT(part), fmt, ap);
@@ -804,7 +805,7 @@ static bool apply_desired_settings_service(const DesiredSettings* desired,
                     hardLimitKHz);
             }
         }
-        char curveVerifyDetail[256] = {};
+        char curveVerifyDetail[512] = {};
         if (hardLimitOffsets > 0) {
             set_last_apply_phase("apply: VF curve batch refused out-of-range offsets");
             debug_log("apply curve batch: refused %d point(s) beyond hard range limit %d kHz"
@@ -905,37 +906,16 @@ static bool apply_desired_settings_service(const DesiredSettings* desired,
                         verifyDesired.curvePointMHz[ci] = displayed_curve_mhz((unsigned int)targetFreqkHz);
                     }
                 }
-                // First-batch flatten tally, for the log only: the post-apply
-                // diagnostics recount the tail after correction, and the boost
-                // tally is taken there too (apply_correction_boost_tally()).
-                flattenApplied = 0;
-                flattenFailed = 0;
-                for (int ci = 0; ci < VF_NUM_POINTS; ci++) {
-                    if (!verifyDesired.hasCurvePoint[ci]) continue;
-                    if (g_app.curve[ci].freq_kHz == 0) continue;
-                    unsigned int actualMHz = displayed_curve_mhz(g_app.curve[ci].freq_kHz);
-                    if (hasLock && lockedTailMask[ci]) {
-                        unsigned int deltaMHz = actualMHz > lockMhz ? (actualMHz - lockMhz) : (lockMhz - actualMHz);
-                        if (deltaMHz <= 8) {
-                            flattenApplied++;
-                        } else {
-                            flattenFailed++;
-                            debug_log("flatten undervolt: point %d actual %u MHz != target %u MHz (delta=%u); keeping strict lock target\n",
-                                ci, actualMHz, lockMhz, deltaMHz);
-                        }
-                        continue;
-                    }
-                }
-                if (hasLock) {
-                    debug_log("flatten undervolt: target=%u MHz applied=%d failed=%d\n", lockMhz, flattenApplied, flattenFailed);
-                }
+                // The boost tally is taken after correction (apply_correction_boost_tally()).
+                apply_first_batch_flatten_tally(verifyDesired, hasLock, lockedTailMask, lockMhz,
+                    &flattenApplied, &flattenFailed);
             }
             auto verify_curve_request = [&](char* detailOut, size_t detailOutSize) -> bool {
                 if (authoringCurveWrite) return apply_verify_authoring_curve_targets(authoringTargets,
                     lockMode, lockCi, detailOut, detailOutSize);
                 return apply_verify_curve_targets(&verifyDesired, explicitCurveMask, targetCurveOffsets,
-                    curveRequest, gpuPolicyViaCurveBatch, hasLock, lockMode,
-                    lockedTailMask, lockMhz, detailOut, detailOutSize);
+                    curveRequest, gpuPolicyViaCurveBatch, hasLock, lockMode, lockedTailMask, lockMhz,
+                    detailOut, detailOutSize, desired->resetOcBeforeApply ? originalCurveFreqkHz : nullptr);
             };
             // The correction loop, the post-correction monotonic check and the
             // boost tallies all read the request through this one struct.
@@ -1127,7 +1107,7 @@ static bool apply_desired_settings_service(const DesiredSettings* desired,
                     if (loop.budgetExhausted && !curveRequestOk) {
                         // The last verification detail says which point missed;
                         // say also why no further pass was tried.
-                        char budgetDetail[256] = {};
+                        char budgetDetail[512] = {};
                         set_message(budgetDetail, sizeof(budgetDetail),
                             "%s (correction stopped after %d pass(es) to stay within the apply time budget)",
                             curveVerifyDetail[0] ? curveVerifyDetail : "VF curve did not verify",
@@ -1135,6 +1115,16 @@ static bool apply_desired_settings_service(const DesiredSettings* desired,
                         StringCchCopyA(curveVerifyDetail, ARRAY_COUNT(curveVerifyDetail), budgetDetail);
                     }
                 }
+                // A flatten that did not verify: measure what the driver applied
+                // and, when that explains it, state the clocks that would work.
+                if (!curveRequestOk && hasLock && lockMode == LOCK_MODE_FLATTEN)
+                    apply_tail_floor_after_flatten(desired, lockCi, lockMhz, lockedTailMask,
+                        originalCurvePopulated, originalCurveFreqkHz, originalCurveOffsets, originalCurveVoltUv,
+                        originalCurveFrequencyExact && originalCurveExact ? originalCurveFreqHz : nullptr,
+                        originalCurveFrequencyExact && originalCurveExact ? originalCurveOffsetsHz : nullptr,
+                        apply_lock_pretail_provenance_mode(offsetInVfTable, desired->resetOcBeforeApply != 0),
+                        desired->hasGpuOffset ? desiredActiveGpuOffsetExcludeLowCount : 0,
+                        curveVerifyDetail, sizeof(curveVerifyDetail));
                 // After the correction loop, apply post-correction handling.
                 // Log if the curve request converged but the batch verification
                 // initially reported a mismatch (non-fatal).

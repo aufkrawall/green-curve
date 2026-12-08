@@ -5,6 +5,28 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2026-12-08: Measured flatten-tail depth and lock clock guidance
+
+- Report: a FLATTEN at 800 mV / 1162 MHz (the stock clock there), then at
+  1230 MHz, both failed after writing and recovering, with a message in kHz
+  ("needs -2538000 kHz, range -2500000..1000000") that named no clock that
+  would work.
+- Log analysis: the planner had called both requests representable
+  (`tailLowerBound` 687/702 MHz from the widened -2500 MHz range). The driver
+  read the uniform -2500 MHz back but lowered every tail point by exactly
+  1005 MHz (stock from the post-reset baseline and a saved capture), so the
+  tail could not drop below ~2182 MHz while 800 mV reaches at most 2162 MHz:
+  no flat tail at 800 mV works at any clock. The message's base was live
+  minus programmed offset (3700 MHz for a 2205 MHz point).
+- Change: the apply measures the depth after a failed flatten, stores it per
+  VF topology and driver build, and the planner judges FLATTEN tails with it
+  (pre-write precheck, post-reset backstop, GUI draft); protocol v41 carries
+  it to the GUI. Plans return the anchor's clock window and pin fit;
+  messages state the window and a pin alternative; post-write mismatch text
+  uses the real stock clock in MHz. Details: gpu-backend.md, "Measured
+  flatten-tail depth". Tests 14630-14689.
+- Not verified on hardware yet: the learn -> refuse-before-write path. Linux neither measures nor uses the depth (shared wording only).
+
 ## 2026-12-07: Linux TUI loaded-slot verdict and unsaved-edit prompt
 
 - Same notebook report, after the quick-switch build: switching back to the

@@ -35,7 +35,7 @@ SOURCE_SIZE_RATCHET = {
     "config_profiles.cpp": 903,  # 889 before the VIDEO profile save key  # 883 before the SYS profile save key
     "entry.cpp": 885,  # 865 before F-01-001 gave the GUI-subsystem CLI a console sink (the sink itself lives in cli_console.cpp)  # 863 before the GUI started/stopped the debug log writer thread
     "gpu_backend.cpp": 775,  # 891 before uniform_curve_offset_khz moved to vf_live_offset_policy.h  # 884 before the F-APPLY-CEILING clock-witness poll in the settle loop  # 972 before the power read/write pair moved to gpu_backend_power.cpp
-    "gpu_backend_apply.cpp": 1486,  # 1470 before the apply-clock witness sample points  # 1424 before F-APPLY-CEILING wired the transition clock clamp (the guard itself lives in gpu_backend_apply_ceiling.h)  # 1414 before power writes name a missing control surface instead of failing anonymously  # 1407 before the core/advanced rollback boundary was made explicit
+    "gpu_backend_apply.cpp": 1476,  # 1486 before the first-batch flatten tally moved to gpu_backend_apply_tail_floor.h  # 1470 before the apply-clock witness sample points  # 1424 before F-APPLY-CEILING wired the transition clock clamp (the guard itself lives in gpu_backend_apply_ceiling.h)  # 1414 before power writes name a missing control surface instead of failing anonymously  # 1407 before the core/advanced rollback boundary was made explicit
     "gpu_core.h": 829,  # 910 before validate_desired_settings_for_ipc moved to desired_settings_ipc.h  # 896 before F-01-002 gave the IPC boundary the fan curve's own validity rule  # 881 before the NVML utilisation/power-usage load witnesses  # 862 before POWER_LIMIT_DEFAULT_PCT and the IPC unknown-power sentinel  # 842 before the mem effective/display parity helpers
     "gui_service_state.cpp": 827,  # 820 before the VIDEO draft projection
     "main_fan_runtime.cpp": 700,  # 913 before the fan apply step moved to main_fan_apply.h  # 929 before the tray menu moved to gui_tray_menu.cpp
@@ -46,7 +46,7 @@ SOURCE_SIZE_RATCHET = {
     "main.cpp": 796,  # 801 before the wedge-watchdog heartbeats moved to service_gate_progress.h  # 800 before F-03-001 made the log tokenizers visible to every shard
     "main_service_persist.cpp": 908,
     "main_service_pipe.cpp": 796,  # 828 before the file-write commands moved out
-    "main_state_sync.cpp": 921,  # 919 before the v40 live sensor record  # 915 before the snapshot projection took its envelope's active intent  # 890 before the VIDEO GUI adoption block
+    "main_state_sync.cpp": 923,  # 921 before the v41 flatten-tail depth record  # 919 before the v40 live sensor record  # 915 before the snapshot projection took its envelope's active intent  # 890 before the VIDEO GUI adoption block
      # 859 before truthful XBAR readback validity
         "ui_main_window.cpp": 1279,
     "service_protocol.h": 838,  # 818 before v22 video-clk carriage

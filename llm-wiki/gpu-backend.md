@@ -85,7 +85,10 @@ where point 0 sits at `215 MHz`, or `-1000 MHz` on Blackwell). Live Windows
 Pascal GP102 dumps confirmed both accurate `2x` VF unit decoding on Windows and
 driver acceptance of `-1038 MHz` (`-2076000` raw) per-point VF deltas alongside
 a `-200..+1200 MHz` scalar range; Blackwell captures similarly observed
-`-2045 MHz` per-point deltas against a `-1000 MHz` scalar minimum.
+`-2045 MHz` per-point deltas against a `-1000 MHz` scalar minimum. Those
+captures prove the driver accepts and reads back such deltas, not that it
+applies them: on an RTX 5070 (2026-12-08) a uniform `-2500 MHz` tail landed
+only ~1005 MHz below stock ("Measured flatten-tail depth" below).
 
 - **Invariant:** `vf_offset_range_for_vf_points()` (and its 64-bit Hz partner
   `vf_offset_range_for_vf_points_hz()`) widens the per-point VF negative bound
@@ -925,10 +928,20 @@ Source anchors: `source/curve_feasibility_plan.h`,
   `curve_plan_prefix_point_target()`.
 - **Tail strategies.** Windows FLATTEN writes the tail at a uniform minimum
   offset and relies on the driver's monotonic rule (unreachable when
-  `base + min > plateau`; `tailLowerBound` reports the lowest plateau that
-  tail allows); Windows HARD checks the anchor only; Linux HARD checks each
-  tail point's absolute target. Windows checks the prefix for HARD locks too,
-  Linux does not.
+  `base + depth > plateau`; `tailLowerBound` reports the lowest plateau that
+  tail allows; `depth` is the range minimum, or the measured driver limit
+  when one is known for the GPU, `CurvePlanInput.tailFloorKHz`, see
+  "Measured flatten-tail depth" below); Windows HARD checks the anchor only;
+  Linux HARD checks each tail point's absolute target. Windows checks the
+  prefix for HARD locks too, Linux does not.
+- **Clock window (2026-12-08).** Every plan with a usable lock also returns
+  the window at the anchor (`curve_plan_set_window()`: `windowLowHz` ..
+  `windowHighHz`, `pinFits`): base + range max on top; below, the anchor's
+  own range, raised for a uniform FLATTEN to the tail bound and for an
+  absolute tail to every tail point's range. `windowLowShown` is false when
+  the low end is only the range model of an unmeasured tail (it is shown when
+  the depth is measured or this very plan refuses the tail), so no message
+  presents an unverified lower bound.
 - **Windows integration.** `apply_curve_plan_anchor_is_writable()` (CT-02)
   and `apply_curve_plan_precheck_before_writes()` run before
   `ApplyClockCeilingGuard` and the reset (reset requests only; fresh
@@ -949,10 +962,17 @@ Source anchors: `source/curve_feasibility_plan.h`,
 - **Messages lead with physical values** ("%u MHz at %u mV requires a %+d MHz
   point adjustment. The current permitted maximum is ... (driver graphics
   offset range)"), always name the range source (NVML graphics range, P-state
-  range, or the application's +/-1000 MHz fallback), floor the integer-MHz
-  `anchor-only estimate` (`curve_plan_floor_mhz()`), append exact Hz when a
-  sub-MHz range overrun rounds to the same integer MHz as the limit, and append
-  "Nothing was changed." only when no setter ran. If `apply_build_curve_targets()`
+  range, the application's +/-1000 MHz fallback, or "measured driver limit"),
+  end anchor and tail refusals with the window sentence
+  (`curve_plan_append_window()`: "At 800 mV a flat tail is possible from X to
+  Y MHz", "... up to Y MHz", or "No flat tail is possible at 800 mV (it needs
+  at least X MHz, 800 mV reaches at most Y MHz)"; low end rounded up, high end
+  floored), name the pin when it would hold the clock the flatten cannot
+  ("Pin (hard lock) can hold ..."), append exact Hz when a sub-MHz range
+  overrun rounds to the same integer MHz as the limit (never for a uniform
+  tail, whose "target" is an estimate), and append "Nothing was changed." only
+  when no setter ran. The uniform-tail sentence leads with the worst point,
+  the one that decides the bound, not the first point that missed. If `apply_build_curve_targets()`
   still rejects a point after pre-write planning (e.g. a non-reset delta apply
   or after a separate NVML scalar refreshed the live curve),
   `CurveTargetBuildFailure` + `apply_format_curve_target_build_failure()` /
@@ -1013,6 +1033,72 @@ Open questions / stale-risk:
   refusal is proven by pure tests plus the order gates.
 - Pascal (issue 17) evidence is pending: the synthetic fixture follows the
   report's numbers, not a capture.
+
+## Measured flatten-tail depth (2026-12-08)
+
+Source anchors: `source/vf_tail_floor_policy.h` (measurement, record, config
+value), `source/vf_tail_floor_runtime.h` (Windows lifetime, `config.ini`
+`[vf_tail_floor] record=`, `vf_tail_floor_plan_khz()`),
+`source/gpu_backend_apply_tail_floor.h` (`apply_tail_floor_after_flatten()`),
+`source/service_vf_tail_floor.h` (protocol v41 record),
+`source/curve_plan_suggestion.h` (offers and the per-point hover window),
+`source/curve_target_mismatch_message.h`, `tests/vf_tail_floor_tests.cpp`
+(14630-14689).
+
+- **Observation.** RTX 5070, driver graphics range -1000..+1000 MHz, VF range
+  widened to -2500 MHz: a FLATTEN at 800 mV / 1162 MHz (the stock clock there)
+  wrote -2500 MHz on every tail point; the driver read -2500 MHz back, but each
+  point landed exactly 1005 MHz below stock (875 mV 2205 -> 1200, 920 mV
+  2452 -> 1447, 1240 mV 3187 -> 2182 MHz). The tail could not drop below
+  ~2182 MHz, while 800 mV reaches at most 2162 MHz: no flat tail at 800 mV
+  can work at any clock. The planner had judged the tail with -2500 MHz
+  (`tailLowerBound` 687 MHz), called it representable, and the apply wrote,
+  failed verification and recovered. Pascal GP102 honoured the full
+  -2500 MHz (2026-11-23), so the depth is measured, not assumed per family.
+- **Measurement** (`vf_tail_floor_measure()`): after a FLATTEN that did not
+  verify, over the apply's post-reset stock baseline; only tail points that
+  carry exactly the written offset and did not collapse onto the plateau
+  count; at least 3 samples; the depth is their median `live - stock`; it is
+  a driver limit when 30 MHz or more shallower than the written offset. A
+  delta apply (no reset) measures nothing.
+- **Record** (`VfTailFloor`): keyed by VF topology
+  (`vf_floor_topology_key(..., 0)`) and the mapped NvAPI image version; a
+  different GPU or driver build never inherits it. A later measurement on the
+  same GPU and driver that shows the full depth clears it. Persisted as one
+  `config.ini` value, loaded once per config path: when the service pipe
+  resolves a new user path, or by the first plan (Apply). The snapshot and the
+  hover text read memory only (`vf_tail_floor_current_khz()`), never the file.
+- **Use.** `apply_curve_plan_input()` sets `tailFloorKHz`, so the pre-write
+  precheck and the post-reset backstop refuse an unreachable flatten before
+  any write. The failed apply that learned the
+  depth re-plans over the same baseline and replaces the per-point mismatch
+  with the planner message. Writes are unchanged: the tail is still written
+  at the range minimum (the measured depth is never written).
+- **Protocol v41.** The service publishes the depth only while it applies to
+  its GPU; the GUI adopts it (`vf_tail_floor_adopt_from_service()`) and never
+  reads the file itself, so both judge drafts with one depth.
+- **Fallback mismatch text** (`curve_target_mismatch_format()`): judged
+  against the post-reset stock (`apply_verify_curve_targets(...,
+  stockBaseKHz)`), in MHz; says when the driver applied less than the
+  programmed offset. Without a baseline it says "base", never "stock". The
+  old text derived the base as live minus programmed offset, which on the
+  case above claimed a 3700 MHz base and a -2538 MHz need in kHz.
+- **Invariants:** the measured depth is never deeper than the range
+  (`vf_tail_floor_effective_khz()`); it only affects the uniform FLATTEN tail
+  bound (anchor, prefix, explicit points and HARD pins keep the range); an
+  unmeasured tail bound is never shown to the user as a limit.
+- **Diagnostics:** `tail floor: measured=... limited=... samples=...
+  effective=... spread=... reached=...`, `tail floor: measurement
+  learned|cleared|unchanged`, `tail floor: loaded|learned|adopted from service
+  ...`, `curve-plan: ... tailFloor=... measured=... window=[model:]X..Y MHz
+  pinFits=...`, `curve target mismatch: ci=... stockKnown=...`.
+- **Open questions / stale-risk:** the depth is reasoned to be the driver's
+  per-point offset clamp at the scalar range minimum (-1000 MHz plus one
+  7.5 MHz bin); whether it also holds for points outside a flatten tail is
+  unverified, so explicit points and anchors still use the range. Linux does
+  not measure or use the depth yet (its daemon publishes an all-zero v41
+  record); only the shared messages changed there. Hardware confirmation of
+  the end-to-end path (learn, refuse before writes, GUI offer) is pending.
 
 ## Apply pipeline
 

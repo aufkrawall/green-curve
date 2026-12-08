@@ -1131,6 +1131,9 @@ int run_profile_slot_switch_tests();
 // Live sensors: estimated active voltage and the protocol v40 record
 // (tests/live_sensor_tests.cpp, 14570-14599).
 int run_live_sensor_tests();
+// Measured flatten-tail depth, the planner's clock window, its offers and the
+// v41 record (tests/vf_tail_floor_tests.cpp, 14630-14689).
+int run_vf_tail_floor_tests();
 // Live sensor strip formatter and the TUI header row
 // (tests/tui_sensor_strip_tests.cpp, 14600-14629).
 int run_tui_sensor_strip_tests();
@@ -2954,6 +2957,10 @@ static int run_all_tests(int argc, char** argv) {
     if (int liveSensorFailure = run_live_sensor_tests()) {
         fprintf(stderr, "Live sensor regression failed: %d\n", liveSensorFailure);
         return liveSensorFailure;
+    }
+    if (int tailFloorFailure = run_vf_tail_floor_tests()) {
+        fprintf(stderr, "Flatten tail floor regression failed: %d\n", tailFloorFailure);
+        return tailFloorFailure;
     }
     if (int sensorStripFailure = run_tui_sensor_strip_tests()) {
         fprintf(stderr, "TUI sensor strip regression failed: %d\n", sensorStripFailure);
@@ -4926,7 +4933,7 @@ static int run_all_tests(int argc, char** argv) {
     // Protocol-v13 request validation, mutation preconditions, and field layout.
     {
         if (SERVICE_PROTOCOL_MAGIC != 0x47535643u) return 80;
-        if (SERVICE_PROTOCOL_VERSION != 40) return 81;
+        if (SERVICE_PROTOCOL_VERSION != 41) return 81;
         // These are release gates, not incidental layout observations. A field
         // addition that changes a fixed-size IPC structure must bump the wire
         // version; otherwise mixed old/new peers pass the header handshake and
@@ -4934,8 +4941,8 @@ static int run_all_tests(int argc, char** argv) {
         if (sizeof(ServiceRequest) != 5096 ||
             sizeof(ControlState) != 188 ||
             sizeof(DesiredSettings) != 4488 ||
-            sizeof(ServiceSnapshot) != 4600 ||
-            sizeof(ServiceResponse) != 19728) return 4521;
+            sizeof(ServiceSnapshot) != 4616 ||
+            sizeof(ServiceResponse) != 19744) return 4521;
         if (offsetof(ServiceRequest, expectedServiceInstanceId) <=
             offsetof(ServiceRequest, operationId) ||
             offsetof(ServiceResponse, state) <=

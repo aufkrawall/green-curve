@@ -39,6 +39,7 @@
 #include "apply_lock_pretail_policy.h"
 #include "curve_point_offset_policy.h"
 #include "vf_offset_range_policy.h"
+#include "vf_tail_floor_policy.h"
 #include "vf_writable_point_policy.h"
 
 enum CurvePlanDisposition {
@@ -143,9 +144,25 @@ struct CurvePlanResult {
     // feasible target by itself; the tail and prefix bound it too.
     long long anchorOnlyMaxKHz;
     // Lowest plateau the uniform-minimum tail can reach: max over the tail of
-    // base + range min, 0 when not computed.
+    // base + tail depth, 0 when not computed.
     long long tailLowerBoundKHz;
     long long lockHz, anchorOnlyMaxHz, tailLowerBoundHz;
+    // The depth a FLATTEN tail was judged with: the range minimum, or the
+    // driver's measured limit when that is shallower (vf_tail_floor_policy.h).
+    long long tailFloorKHz;
+    bool tailFloorMeasured;
+    // The clock window at the lock anchor under this plan's lock mode and
+    // tail strategy: [windowLowHz, windowHighHz].  windowLowHz > windowHighHz
+    // means no clock works there.  windowLowShown is false when the low end is
+    // only the range model of an unmeasured tail (or zero): messages then name
+    // the upper end alone instead of presenting an unverified lower bound.
+    bool windowValid;
+    bool windowLowShown;
+    bool windowLowFromTail;
+    long long windowLowHz, windowHighHz;
+    // A Windows HARD pin at this anchor would be representable: its anchor
+    // adjustment is inside the range (the pin does not lower the tail).
+    bool pinFits;
 };
 
 struct CurvePlanInput {
@@ -183,6 +200,10 @@ struct CurvePlanInput {
     const long long* programmedOffsetsHz;
     const long long* gpuComponentHz;
     int lockGridHz; // named hard-pin target grid; 0 means unknown
+    // Measured effective depth of a uniform-minimum FLATTEN tail on this GPU
+    // (kHz, < 0; vf_tail_floor_policy.h).  0: nothing measured, the range
+    // minimum applies.  Never deeper than the range.
+    int tailFloorKHz;
 };
 
 #include "curve_plan_precision.h"
@@ -447,6 +468,33 @@ static inline void curve_plan_grid_issue(CurvePlanResult* r, const CurvePlanInpu
     curve_plan_add_issue(r, issue);
 }
 
+// The clock window at the anchor (CurvePlanResult.window*).  A pin and a
+// flatten share the anchor's own range; a uniform flatten also needs the tail
+// bound, an absolute tail every tail point's own range.  The low end is shown
+// to the user only when it is a fact the plan stands behind: the anchor range,
+// a measured tail depth, or a tail this very plan refuses.
+static inline void curve_plan_set_window(CurvePlanResult* r, long long anchorBaseHz,
+    long long anchorAdjustmentHz, long long minimumHz, long long maximumHz,
+    bool uniformFlatten, bool tailRefused, long long absoluteLowHz,
+    long long absoluteHighHz) {
+    r->pinFits = anchorAdjustmentHz >= minimumHz && anchorAdjustmentHz <= maximumHz;
+    if (anchorBaseHz <= 0) return;
+    r->windowValid = true;
+    r->windowHighHz = anchorBaseHz + maximumHz;
+    long long low = anchorBaseHz + minimumHz;
+    r->windowLowShown = low > 0;
+    if (uniformFlatten && r->tailLowerBoundHz > low) {
+        low = r->tailLowerBoundHz;
+        r->windowLowFromTail = true;
+        r->windowLowShown = r->tailFloorMeasured || tailRefused;
+    } else if (absoluteLowHz != LLONG_MIN) {
+        if (absoluteLowHz > low) low = absoluteLowHz;
+        if (absoluteHighHz < r->windowHighHz) r->windowHighHz = absoluteHighHz;
+        r->windowLowShown = low > 0;
+    }
+    r->windowLowHz = low > 0 ? low : 0;
+}
+
 static inline CurvePlanResult curve_plan_evaluate(const CurvePlanInput& in) {
     CurvePlanResult r = {};
     r.evidence = in.evidence;
@@ -596,11 +644,23 @@ static inline CurvePlanResult curve_plan_evaluate(const CurvePlanInput& in) {
             curve_plan_add_issue(&r, issue);
         }
 
+        // A uniform-minimum tail sinks each point to base + depth at most; the
+        // depth is the range minimum unless the driver was measured to stop
+        // short of it (vf_tail_floor_policy.h).
+        const bool uniformFlatten = in.tailStrategy == CURVE_PLAN_TAIL_UNIFORM_MIN_OFFSET &&
+            lockMode == LOCK_MODE_FLATTEN;
+        const long long tailFloorHz =
+            vf_tail_floor_effective_khz(in.range.minKHz, in.tailFloorKHz) * 1000;
+        if (uniformFlatten) {
+            r.tailFloorKHz = tailFloorHz / 1000;
+            r.tailFloorMeasured = tailFloorHz != minimumHz;
+        }
+        long long absoluteLowHz = LLONG_MIN, absoluteHighHz = LLONG_MAX;
         CurvePlanAggregate tail = {};
         for (int ci = a + 1; ci < in.floor.graphicsEnd && ci < VF_NUM_POINTS; ++ci) {
             if (!in.curve[ci].freq_kHz) continue;
-            if (in.tailStrategy == CURVE_PLAN_TAIL_UNIFORM_MIN_OFFSET && lockMode == LOCK_MODE_FLATTEN) {
-                const long long lowestHz = baseHz[ci] + minimumHz;
+            if (uniformFlatten) {
+                const long long lowestHz = baseHz[ci] + tailFloorHz;
                 if (lowestHz > r.tailLowerBoundHz) r.tailLowerBoundHz = lowestHz;
                 r.tailLowerBoundKHz = r.tailLowerBoundHz / 1000;
                 const long long comparedHz = precise ? lowestHz : (long long)curve_plan_display_hz(lowestHz) * 1000000;
@@ -608,8 +668,10 @@ static inline CurvePlanResult curve_plan_evaluate(const CurvePlanInput& in) {
                 const long long excessHz = comparedHz - plateauHz;
                 curve_plan_aggregate_note_hz(&tail, CURVE_PLAN_REASON_TAIL_UNREACHABLE,
                     baselineProves && beyondBin(ci, excessHz), ci, in.curve,
-                    lowestHz, baseHz[ci], minimumHz, minimumHz, excessHz, CURVE_PLAN_POINT_ABSENT, false);
+                    lowestHz, baseHz[ci], tailFloorHz, tailFloorHz, excessHz, CURVE_PLAN_POINT_ABSENT, false);
             } else if (in.tailStrategy == CURVE_PLAN_TAIL_ABSOLUTE_TARGET) {
+                if (baseHz[ci] + minimumHz > absoluteLowHz) absoluteLowHz = baseHz[ci] + minimumHz;
+                if (baseHz[ci] + maximumHz < absoluteHighHz) absoluteHighHz = baseHz[ci] + maximumHz;
                 const long long targetAdjustmentHz = plateauHz - baseHz[ci];
                 if (targetAdjustmentHz % gridHz)
                     curve_plan_grid_issue(&r, in, ci, plateauHz, targetAdjustmentHz, gridHz, baselineProves);
@@ -622,7 +684,10 @@ static inline CurvePlanResult curve_plan_evaluate(const CurvePlanInput& in) {
                     baseHz[ci], targetAdjustmentHz, limitHz, excessHz, CURVE_PLAN_POINT_ABSENT, false);
             }
         }
+        const bool tailRefused = tail.any;
         curve_plan_aggregate_flush(&r, &tail);
+        curve_plan_set_window(&r, baseHz[a], adjustmentHz, minimumHz, maximumHz,
+            uniformFlatten, tailRefused, absoluteLowHz, absoluteHighHz);
     }
     curve_plan_aggregate_flush(&r, &pointRange);
 

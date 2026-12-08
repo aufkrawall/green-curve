@@ -132,6 +132,7 @@
 #include "vf_flat_tail_recognition.h"
 #include "vf_stock_base_policy.h"
 #include "vf_live_offset_policy.h"
+#include "vf_tail_floor_policy.h"
 // OS-abstraction shim (dynamic loading, sleep, atomics, threads, bounded
 // strings, subprocess capture) used by the shared backend.
 #include "platform.h"
@@ -571,6 +572,12 @@ struct AppData {
     // GUI curve previews (vf_stock_base_policy.h).
     VfStockCurveCache stockCurveCache;
     VfStockBaseEstimate stockBaseEstimate;
+    // Measured flatten-tail depth (vf_tail_floor_policy.h).  The process that
+    // owns the GPU keeps the record with its topology/driver identity
+    // (vf_tail_floor_runtime.h); a GUI served by the service adopts the
+    // service's published value instead (v41 snapshot record).
+    VfTailFloor vfTailFloor;
+    bool vfTailFloorAdopted;
 
     int lockedVi = -1;
     int lockedCi = -1;

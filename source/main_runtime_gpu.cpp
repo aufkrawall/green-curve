@@ -1,6 +1,7 @@
 #include "gpu_backend_curve_write.h"
 
 #include "curve_point_verify_policy.h"
+#include "curve_target_mismatch_message.h"
 #include "gui_draft_desired_policy.h"
 
 static unsigned int displayed_curve_mhz(unsigned int rawFreq_kHz) {
@@ -38,7 +39,7 @@ static bool curve_targets_match_request(const DesiredSettings* desired, const bo
         unsigned int actualMHz = displayed_curve_mhz(g_app.curve[ci].freq_kHz);
         unsigned int targetMHz = desired->curvePointMHz[ci];
         if (!matches_target(ci, actualMHz, targetMHz)) {
-            set_curve_target_mismatch_detail(ci, actualMHz, targetMHz, false, detail, detailSize);
+            set_curve_target_mismatch_detail(ci, actualMHz, targetMHz, false, nullptr, detail, detailSize);
             return false;
         }
     }
@@ -55,7 +56,7 @@ static bool curve_targets_match_request(const DesiredSettings* desired, const bo
             sawTailPoint = true;
             unsigned int actualMHz = displayed_curve_mhz(g_app.curve[ci].freq_kHz);
             if (!matches_target(ci, actualMHz, lockMhz)) {
-                set_curve_target_mismatch_detail(ci, actualMHz, lockMhz, true, detail, detailSize);
+                set_curve_target_mismatch_detail(ci, actualMHz, lockMhz, true, nullptr, detail, detailSize);
                 return false;
             }
         }
@@ -67,12 +68,6 @@ static bool curve_targets_match_request(const DesiredSettings* desired, const bo
 
     if (detail && detailSize > 0) detail[0] = 0;
     return true;
-}
-
-static int raw_curve_khz_from_display_mhz(unsigned int displayMHz) {
-    long long v = (long long)displayMHz * 1000LL;
-    if (v < 0) v = 0;
-    return (int)v;
 }
 
 static int curve_base_khz_for_point(int pointIndex) {
@@ -137,62 +132,33 @@ static unsigned int resolved_desired_point_mhz_for_gui(
         (long long)curve_stock_base_khz_for_point(ci), offsetComp, fromProjection);
 }
 
-static int curve_delta_khz_for_target_display_mhz_unclamped(int pointIndex, unsigned int displayMHz) {
-    long long target = (long long)raw_curve_khz_from_display_mhz(displayMHz);
-    long long base = (long long)curve_base_khz_for_point(pointIndex);
-    long long delta = target - base;
-    return (int)delta;
-}
-
-static int curve_delta_khz_for_target_display_mhz(int pointIndex, unsigned int displayMHz) {
-    return clamp_freq_delta_khz(curve_delta_khz_for_target_display_mhz_unclamped(pointIndex, displayMHz));
-}
-
-static void set_curve_target_mismatch_detail(int pointIndex, unsigned int actualMHz, unsigned int targetMHz, bool lockTail, char* detail, size_t detailSize) {
-    int requiredDeltaKHz = curve_delta_khz_for_target_display_mhz_unclamped(pointIndex, targetMHz);
-    int minkHz = 0;
-    int maxkHz = 0;
-    bool rangeKnown = get_curve_offset_range_khz(&minkHz, &maxkHz);
-    unsigned int voltMV = 0;
-    if (pointIndex >= 0 && pointIndex < VF_NUM_POINTS) {
-        voltMV = g_app.curve[pointIndex].volt_uV / 1000;
-    }
-
-    if (rangeKnown && requiredDeltaKHz < minkHz) {
-        if (lockTail) {
-            set_message(detail, detailSize,
-                "Lock tail hit the minimum curve offset at %u mV: reaching %u MHz needs %d kHz, but the supported range is %d..%d kHz (actual %u MHz)",
-                voltMV, targetMHz, requiredDeltaKHz, minkHz, maxkHz, actualMHz);
-        } else {
-            set_message(detail, detailSize,
-                "VF point %d hit the minimum curve offset: reaching %u MHz needs %d kHz, but the supported range is %d..%d kHz (actual %u MHz)",
-                pointIndex, targetMHz, requiredDeltaKHz, minkHz, maxkHz, actualMHz);
-        }
-        return;
-    }
-
-    if (rangeKnown && requiredDeltaKHz > maxkHz) {
-        if (lockTail) {
-            set_message(detail, detailSize,
-                "Lock tail hit the maximum curve offset at %u mV: reaching %u MHz needs %d kHz, but the supported range is %d..%d kHz (actual %u MHz)",
-                voltMV, targetMHz, requiredDeltaKHz, minkHz, maxkHz, actualMHz);
-        } else {
-            set_message(detail, detailSize,
-                "VF point %d hit the maximum curve offset: reaching %u MHz needs %d kHz, but the supported range is %d..%d kHz (actual %u MHz)",
-                pointIndex, targetMHz, requiredDeltaKHz, minkHz, maxkHz, actualMHz);
-        }
-        return;
-    }
-
-    if (lockTail) {
-        set_message(detail, detailSize,
-            "Lock tail verified at %u MHz @ %u mV instead of requested %u MHz",
-            actualMHz, voltMV, targetMHz);
-    } else {
-        set_message(detail, detailSize,
-            "VF point %d verified at %u MHz instead of requested %u MHz",
+// `stockKHz` (nullable): the apply's post-reset stock baseline.  Without it the
+// base falls back to live minus programmed offset, which is stock only where
+// the driver applied the whole offset (curve_target_mismatch_message.h).
+static void set_curve_target_mismatch_detail(int pointIndex, unsigned int actualMHz,
+    unsigned int targetMHz, bool lockTail, const int* stockKHz, char* detail,
+    size_t detailSize) {
+    if (pointIndex < 0 || pointIndex >= VF_NUM_POINTS) {
+        set_message(detail, detailSize, "VF point %d verified at %u MHz instead of the requested %u MHz",
             pointIndex, actualMHz, targetMHz);
+        return;
     }
+    CurveTargetMismatch m = {};
+    m.ci = pointIndex;
+    m.lockTail = lockTail;
+    m.voltMV = g_app.curve[pointIndex].volt_uV / 1000;
+    m.actualMHz = actualMHz;
+    m.targetMHz = targetMHz;
+    m.stockKnown = stockKHz && stockKHz[pointIndex] > 0;
+    m.stockKHz = m.stockKnown ? stockKHz[pointIndex] : 0;
+    m.liveKHz = g_app.curve[pointIndex].freq_kHz;
+    m.programmedKHz = g_app.freqOffsets[pointIndex];
+    m.rangeKnown = get_curve_offset_range_khz(&m.rangeMinKHz, &m.rangeMaxKHz);
+    curve_target_mismatch_format(m, detail, detailSize);
+    debug_log("curve target mismatch: ci=%d tail=%d actual=%u target=%u stockKnown=%d stock=%lld"
+              " live=%lld programmed=%lld kHz range=%d..%d known=%d\n",
+        pointIndex, lockTail ? 1 : 0, actualMHz, targetMHz, m.stockKnown ? 1 : 0, m.stockKHz,
+        m.liveKHz, m.programmedKHz, m.rangeMinKHz, m.rangeMaxKHz, m.rangeKnown ? 1 : 0);
 }
 
 static int mem_display_mhz_from_driver_khz(int driver_kHz) {

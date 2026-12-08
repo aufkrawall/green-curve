@@ -94,6 +94,8 @@ static CurvePlanInput apply_curve_plan_input(const DesiredSettings* desired,
     in.gpuComponentHz = componentHz;
     in.offsetGridHz = vf_graphics_offset_grid_hz(g_app.vfBackend);
     in.lockGridHz = 1000000; // NVML locked clocks use integer MHz.
+    // The driver's measured flatten depth, when one is known for this GPU.
+    in.tailFloorKHz = vf_tail_floor_plan_khz();
     if (curve == g_app.curve && offsetsKHz == g_app.freqOffsets &&
         g_app.vfFrequenciesHzValid && g_app.vfOffsetsHzValid) {
         in.frequencyHz = g_app.curveFrequencyHz;

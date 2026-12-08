@@ -17,7 +17,7 @@ Two processes communicating over a local named pipe:
 
 The service runs as `LocalSystem` and owns all live GPU control. The GUI sends
 `ServiceRequest` structs over the pipe and receives `ServiceResponse` structs
-back. Protocol version is 40 as of 2026-12-01 (magic `0x47535643u`;
+back. Protocol version is 41 as of 2026-12-08 (magic `0x47535643u`;
 `SERVICE_PROTOCOL_VERSION` in `source/service_protocol.h` is the authority, and
 the version history below stops at v24: later bumps are described on the
 topic pages that own them); every response contains one
@@ -184,4 +184,4 @@ The Windows title bar and Linux TUI show the version from the mandatory injected
 - No network, no telemetry, no cloud sync
 - MIT license, copyright (c) 2026 aufkrawall
 
-Last verified: 2026-07-27 (protocol version line rechecked 2026-12-01)
+Last verified: 2026-07-27 (protocol version line rechecked 2026-12-08)

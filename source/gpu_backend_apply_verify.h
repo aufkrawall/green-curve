@@ -9,11 +9,13 @@
 // Matching a generic selective offset never excuses violating an explicit point.
 // Derived MHz values are only a preview: the driver can change the base curve
 // after a batch even with an unchanged (including zero) point offset.
+// `stockBaseKHz` (nullable) is the apply's post-reset stock curve; a failure
+// message judges a missed point against it rather than live minus programmed.
 static bool apply_verify_curve_targets(const DesiredSettings* desired,
     const bool* explicitMask, const int* targetOffsets,
     bool curveRequest, bool selective, bool hasLock,
     LockMode mode, const bool* tailMask, unsigned int lockMHz,
-    char* detail, size_t detailSize) {
+    char* detail, size_t detailSize, const int* stockBaseKHz = nullptr) {
     if (!curveRequest) return true;
     // A point the request marks offset-derived carries offset intent, not
     // absolute intent, whatever routing this apply uses for the offset itself.
@@ -73,7 +75,7 @@ static bool apply_verify_curve_targets(const DesiredSettings* desired,
         unsigned int tolerance = curve_point_verify_tolerance_mhz(ci);
         unsigned int delta = actual > target ? actual - target : target - actual;
         if (delta > tolerance) {
-            set_curve_target_mismatch_detail(ci, actual, target, tail, detail, detailSize);
+            set_curve_target_mismatch_detail(ci, actual, target, tail, stockBaseKHz, detail, detailSize);
             debug_log("curve verification failed: ci=%d actual=%u target=%u explicit=%d tail=%d reconstructed=%d selective=%d delta=%u tol=%u\n",
                 ci, actual, target, explicitMask[ci] ? 1 : 0, tail ? 1 : 0,
                 fromOffset ? 1 : 0, selective ? 1 : 0, delta, tolerance);

@@ -217,7 +217,7 @@ int run_decision_cases() {
         find_issue(r.after, CURVE_PLAN_REASON_PREFIX_ABOVE_PLATEAU)) return 7929;
     curve_prefix_repair_format_refusal(r, message, sizeof(message));
     if (!strstr(message, "lowering the earlier points is not enough") ||
-        !strstr(message, "cannot pull the whole tail down")) return 7930;
+        !strstr(message, "the tail cannot drop below 1530 MHz")) return 7930;
 
     // 7932-7933: nothing to repair at the true anchor; no lock, or a lock on
     // a floor point, is not a repair request.

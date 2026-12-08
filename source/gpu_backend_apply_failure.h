@@ -72,13 +72,17 @@ static bool apply_recover_clock_failure(ApplyClockCeilingGuard& ceiling,
     const char* reason, char* result, size_t resultSize) {
     char failure[512] = {};
     StringCchCopyA(failure, ARRAY_COUNT(failure), reason);
+    // Planner refusals are whole sentences; older details are fragments.
+    const size_t failureLen = strlen(failure);
+    const char* joint = failureLen > 0 && failure[failureLen - 1] == '.' ? " " : ". ";
     // Finalization may have released/raised the cap, even if its setter failed
     // after partial side effects. Re-establish protection before recovery.
     if (ceiling.plan.required) {
         ceiling.armed = false;
         ceiling.arm();
         if (ceiling.must_refuse_transition()) {
-            set_message(result, resultSize, "%s. Recovery stopped: clock protection could not be established", failure);
+            set_message(result, resultSize, "%s%sRecovery stopped: clock protection could not be established.",
+                failure, joint);
             return false;
         }
     }
@@ -125,7 +129,7 @@ static bool apply_recover_clock_failure(ApplyClockCeilingGuard& ceiling,
             ? GC_APPLY_RECOVERY_VERIFIED_TEXT
             : "Recovery could not verify core defaults; clock protection retained";
     }
-    set_message(result, resultSize, "%s. %s", failure, recoveryText);
+    set_message(result, resultSize, "%s%s%s.", failure, joint, recoveryText);
     debug_log("apply prerequisite failed: %s; recovery scalar=%d curve=%d released=%d"
               " memoryAttempted=%d memoryVerified=%d powerAttempted=%d"
               " powerVerified=%d\n",

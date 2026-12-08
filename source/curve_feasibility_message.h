@@ -47,6 +47,53 @@ static inline const char* curve_plan_lock_word(LockMode mode) {
     return mode == LOCK_MODE_HARD ? "pin" : "flatten";
 }
 
+// Window bounds in whole MHz that stay inside the window: the low end rounds
+// up, the high end down.
+static inline unsigned int curve_plan_window_low_mhz(const CurvePlanResult& r) {
+    const long long hz = r.windowLowHz > 0 ? r.windowLowHz : 0;
+    const long long mhz = (hz + 999999) / 1000000;
+    return mhz > INT_MAX ? (unsigned int)INT_MAX : (unsigned int)mhz;
+}
+
+static inline unsigned int curve_plan_window_high_mhz(const CurvePlanResult& r) {
+    return curve_plan_floor_mhz(r.windowHighHz / 1000);
+}
+
+static inline bool curve_plan_window_empty(const CurvePlanResult& r) {
+    return r.windowValid && r.windowLowShown &&
+        curve_plan_window_low_mhz(r) > curve_plan_window_high_mhz(r);
+}
+
+// One sentence: which clocks this voltage can lock at under the plan's mode.
+static inline void curve_plan_append_window(const CurvePlanResult& r, char* out,
+                                            size_t outSize) {
+    if (!r.windowValid) return;
+    const unsigned int mv = r.lockVoltUv / 1000u;
+    const unsigned int low = curve_plan_window_low_mhz(r);
+    const unsigned int high = curve_plan_window_high_mhz(r);
+    const char* what = r.lockMode == LOCK_MODE_FLATTEN ? "a flat tail"
+        : r.lockMode == LOCK_MODE_HARD ? "a pin" : "a lock";
+    if (curve_plan_window_empty(r)) {
+        curve_plan_appendf(out, outSize,
+            " No %s is possible at %u mV (it needs at least %u MHz, %u mV reaches at most %u MHz).",
+            r.lockMode == LOCK_MODE_FLATTEN ? "flat tail" : "lock", mv, low, mv, high);
+    } else if (r.windowLowShown && low > 0) {
+        curve_plan_appendf(out, outSize, " At %u mV %s is possible from %u to %u MHz.",
+            mv, what, low, high);
+    } else {
+        curve_plan_appendf(out, outSize, " At %u mV %s is possible up to %u MHz.",
+            mv, what, high);
+    }
+}
+
+// A flatten whose tail cannot come down that far can still be pinned when the
+// anchor alone reaches the clock: the pin holds it through NVML instead.
+static inline bool curve_plan_pin_would_hold(const CurvePlanResult& r) {
+    return r.lockMode == LOCK_MODE_FLATTEN && r.pinFits && r.windowValid &&
+        (curve_plan_window_empty(r) ||
+         (r.windowLowShown && r.lockHz < r.windowLowHz));
+}
+
 // One sentence group for one issue.
 static inline void curve_plan_describe_issue(const CurvePlanResult& r,
                                              const CurvePlanIssue& i,
@@ -78,11 +125,10 @@ static inline void curve_plan_describe_issue(const CurvePlanResult& r,
         case CURVE_PLAN_REASON_ANCHOR_ABOVE_RANGE:
             curve_plan_appendf(out, outSize,
                 "%u MHz at %u mV requires a %+d MHz point adjustment. The current permitted"
-                " maximum is %+d MHz (%s). The anchor-only estimate is %u MHz; the full tail"
-                " also needs validation.",
+                " maximum is %+d MHz (%s).",
                 i.targetMHz, mv, curve_plan_signed_mhz(i.adjustmentKHz),
-                curve_plan_signed_mhz(i.limitKHz), source,
-                curve_plan_floor_mhz(r.anchorOnlyMaxKHz));
+                curve_plan_signed_mhz(i.limitKHz), source);
+            curve_plan_append_window(r, out, outSize);
             break;
         case CURVE_PLAN_REASON_ANCHOR_BELOW_RANGE:
             curve_plan_appendf(out, outSize,
@@ -90,22 +136,31 @@ static inline void curve_plan_describe_issue(const CurvePlanResult& r,
                 " minimum is %+d MHz (%s).",
                 i.targetMHz, mv, curve_plan_signed_mhz(i.adjustmentKHz),
                 curve_plan_signed_mhz(i.limitKHz), source);
+            curve_plan_append_window(r, out, outSize);
             break;
         case CURVE_PLAN_REASON_TAIL_UNREACHABLE:
             if (r.lockMode == LOCK_MODE_FLATTEN && i.adjustmentKHz == i.limitKHz) {
-                curve_plan_appendf(out, outSize,
-                    "The %u MHz flatten at %u mV cannot pull the whole tail down: with the"
-                    " %+d MHz minimum (%s), point %d at %u mV stays at %u MHz or above.",
-                    r.lockMHz, r.lockVoltUv / 1000u, curve_plan_signed_mhz(i.limitKHz),
-                    source, i.ci, mv, i.targetMHz);
-                if (i.affectedCount > 1)
+                // Lead with the bound that decides it: the highest point the
+                // tail can bring down, not the first one that misses.
+                if (r.tailFloorMeasured) {
                     curve_plan_appendf(out, outSize,
-                        " %d tail points are affected; the worst is point %d at %u mV (%u MHz).",
-                        i.affectedCount, i.worstCi, worstMv, i.worstMHz);
-                if (r.tailLowerBoundKHz > 0)
+                        "A flat tail at %u mV cannot hold %u MHz: this GPU lowers a VF point at"
+                        " most %d MHz below stock (measured driver limit), so the tail cannot drop"
+                        " below %u MHz (at %u mV).",
+                        r.lockVoltUv / 1000u, r.lockMHz, -curve_plan_signed_mhz(i.limitKHz),
+                        i.worstMHz, worstMv);
+                } else {
                     curve_plan_appendf(out, outSize,
-                        " The lowest plateau this tail allows is about %u MHz.",
-                        curve_plan_display_mhz(r.tailLowerBoundKHz));
+                        "A flat tail at %u mV cannot hold %u MHz: with the %+d MHz minimum (%s),"
+                        " the tail cannot drop below %u MHz (at %u mV).",
+                        r.lockVoltUv / 1000u, r.lockMHz, curve_plan_signed_mhz(i.limitKHz),
+                        source, i.worstMHz, worstMv);
+                }
+                curve_plan_append_window(r, out, outSize);
+                if (curve_plan_pin_would_hold(r))
+                    curve_plan_appendf(out, outSize,
+                        " Pin (hard lock) can hold %u MHz at %u mV as a fixed clock.",
+                        r.lockMHz, r.lockVoltUv / 1000u);
             } else {
                 curve_plan_appendf(out, outSize,
                     "Holding %u MHz on point %d at %u mV needs a %+d MHz adjustment, beyond the"
@@ -175,7 +230,12 @@ static inline void curve_plan_describe_issue(const CurvePlanResult& r,
          i.reason == CURVE_PLAN_REASON_TAIL_UNREACHABLE) &&
         i.adjustmentHz != i.limitHz &&
         curve_plan_signed_mhz(i.adjustmentKHz) == curve_plan_signed_mhz(i.limitKHz);
-    if (i.targetHz % 1000000 || i.adjustmentHz % 1000 || i.limitHz % 1000 || rangeDisplayCollides)
+    // A uniform tail's "target" is the lowest clock it reaches, an estimate the
+    // sentence already rounds; exact Hz would only add noise there.
+    const bool uniformTail = i.reason == CURVE_PLAN_REASON_TAIL_UNREACHABLE &&
+        r.lockMode == LOCK_MODE_FLATTEN && i.adjustmentHz == i.limitHz;
+    if (!uniformTail &&
+        (i.targetHz % 1000000 || i.adjustmentHz % 1000 || i.limitHz % 1000 || rangeDisplayCollides))
         curve_plan_appendf(out, outSize, " Exact values: target %lld Hz, adjustment %+lld Hz, bound/grid %lld Hz.",
             i.targetHz, i.adjustmentHz, i.limitHz);
 }
@@ -225,6 +285,15 @@ static inline bool curve_plan_format_target_failure(
         r.anchorOnlyMaxKHz = baseKHz + (long long)range.maxKHz;
         r.anchorOnlyMaxHz = r.anchorOnlyMaxKHz * 1000LL;
     }
+    // The lock mode is not known here, so the window is the anchor's own
+    // range: what any lock at this voltage can ask for.
+    if (r.lockCi >= 0 && baseKHz > 0) {
+        r.windowValid = true;
+        r.windowHighHz = (baseKHz + (long long)range.maxKHz) * 1000LL;
+        const long long lowHz = (baseKHz + (long long)range.minKHz) * 1000LL;
+        r.windowLowHz = lowHz > 0 ? lowHz : 0;
+        r.windowLowShown = lowHz > 0;
+    }
     CurvePlanIssue issue = {};
     issue.reason = reason;
     issue.proven = true;
@@ -268,12 +337,16 @@ static inline void curve_plan_log(const CurvePlanResult& r, const char* phase,
     snprintf(line, sizeof(line),
         "curve-plan: phase=%s disposition=%s evidence=%s lock=%s ci=%d mhz=%u mv=%u"
         " range=%d..%d kHz source=%s issues=%d omitted=%d anchorOnlyMax=%lld kHz"
-        " tailLowerBound=%lld kHz\n",
+        " tailLowerBound=%lld kHz tailFloor=%lld kHz measured=%d window=%s%u..%u MHz"
+        " pinFits=%d\n",
         phase ? phase : "?", curve_plan_disposition_name(r.disposition),
         curve_plan_evidence_name(r.evidence), lock_mode_name(r.lockMode), r.lockCi,
         r.lockMHz, r.lockVoltUv / 1000u, r.range.minKHz, r.range.maxKHz,
         curve_plan_range_source_name(r.range.source), r.issueCount, r.omittedIssues,
-        r.anchorOnlyMaxKHz, r.tailLowerBoundKHz);
+        r.anchorOnlyMaxKHz, r.tailLowerBoundKHz, r.tailFloorKHz,
+        r.tailFloorMeasured ? 1 : 0,
+        !r.windowValid ? "none:" : r.windowLowShown ? "" : "model:",
+        curve_plan_window_low_mhz(r), curve_plan_window_high_mhz(r), r.pinFits ? 1 : 0);
     log(line);
     for (int k = 0; k < r.issueCount; ++k) {
         const CurvePlanIssue& i = r.issues[k];

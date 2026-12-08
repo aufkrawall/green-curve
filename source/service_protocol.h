@@ -90,7 +90,8 @@ enum {
     // v38 identifies the selected topology of a bound startup profile.
     // v39 appends ServiceFanFault (a fan the runtime handed back) to ServiceSnapshot.
     // v40 appends ServiceLiveSensors (clocks, power draw, utilization) to it.
-    SERVICE_PROTOCOL_VERSION = 40,
+    // v41 appends ServiceVfTailFloor (the measured flatten-tail depth).
+    SERVICE_PROTOCOL_VERSION = 41,
 };
 
 // ServiceRequest.flags bits. Bit 0 = interactive apply; on a state read it
@@ -542,6 +543,7 @@ static_assert(offsetof(ServiceGpuHealth, capabilityDomainsPacked) == 20,
 #include "service_auto_apply_failure.h"  // v29 snapshot record
 #include "service_fan_fault.h"           // v39 snapshot record
 #include "service_live_sensors.h"        // v40 snapshot record
+#include "service_vf_tail_floor.h"       // v41 snapshot record
 
 struct ServiceSnapshot {
     gc_bool8 initialized;
@@ -640,6 +642,7 @@ struct ServiceSnapshot {
     ServiceAutoApplyFailure autoApplyFailure;  // v29
     ServiceFanFault fanFault;                  // v39
     ServiceLiveSensors liveSensors;            // v40
+    ServiceVfTailFloor vfTailFloor;            // v41
 };
 
 struct ServiceRequest {
@@ -699,7 +702,7 @@ static_assert(sizeof(DesiredSettings) == 4488,
               "DesiredSettingsSchema<N> with a widening migration, then bump "
               "LINUX_DAEMON_RECORD_VERSION, LINUX_DAEMON_STARTUP_VERSION and "
               "SERVICE_ACTIVE_DESIRED_VERSION (see desired_settings_schema.h)");
-static_assert(sizeof(ServiceSnapshot) == 4600,
+static_assert(sizeof(ServiceSnapshot) == 4616,
               "ServiceSnapshot changed without an IPC protocol-version bump");
 static_assert(sizeof(ServiceRequest) == 5096,
               "ServiceRequest changed without an IPC protocol-version bump");
@@ -772,7 +775,7 @@ struct ServiceResponse {
     char message[512];
     HardwareCaptureObservation capture;
 };
-static_assert(sizeof(ServiceResponse) == 19728,
+static_assert(sizeof(ServiceResponse) == 19744,
               "ServiceResponse changed without an IPC protocol-version bump");
 
 static_assert(offsetof(ServiceResponse, magic) == 0, "ServiceResponse.magic must be at offset 0");

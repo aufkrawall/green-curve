@@ -16,6 +16,7 @@
 #ifndef GREEN_CURVE_SERVICE_PROTOCOL_VALIDATION_H
 #define GREEN_CURVE_SERVICE_PROTOCOL_VALIDATION_H
 #include "hardware_capture_wire_validation.h"
+#include "service_update_state_validation.h"
 static inline bool service_desired_settings_is_zero(const DesiredSettings& desired);
 
 static inline const char* service_control_preconditions_reject_reason(const ServiceRequest& r) {
@@ -370,6 +371,7 @@ static inline void validate_service_snapshot_for_ipc(ServiceSnapshot* s) {
     s->autoApplyFailure.detail[sizeof(s->autoApplyFailure.detail) - 1] = '\0';
     if (!service_fan_fault_wire_valid(&s->fanFault)) s->fanFault = ServiceFanFault{};  // v39: void, never misattribute
     if (!service_live_sensors_wire_valid(&s->liveSensors)) s->liveSensors = ServiceLiveSensors{};  // v40: unread, never 0
+    if (!service_vf_tail_floor_wire_valid(&s->vfTailFloor)) s->vfTailFloor = ServiceVfTailFloor{};  // v41: nothing measured
     if (s->adapterCount > MAX_GPU_ADAPTERS) s->adapterCount = MAX_GPU_ADAPTERS;
     if (s->selectedAdapterIndex >= MAX_GPU_ADAPTERS) s->selectedAdapterIndex = 0;
     for (unsigned int i = 0; i < s->adapterCount && i < MAX_GPU_ADAPTERS; i++) {
@@ -430,6 +432,7 @@ static inline bool validate_service_state_envelope_for_ipc(
         !service_auto_apply_failure_wire_valid(&snapshot->autoApplyFailure) ||
         !service_fan_fault_wire_valid(&snapshot->fanFault)) return false;
     if (!service_live_sensors_wire_valid(&snapshot->liveSensors)) return false;  // v40
+    if (!service_vf_tail_floor_wire_valid(&snapshot->vfTailFloor)) return false;  // v41
     for (unsigned int i = 0; i < snapshot->adapterCount; ++i) {
         if (!service_wire_string_is_terminated(snapshot->adapters[i].name,
                 (unsigned int)sizeof(snapshot->adapters[i].name)) ||
@@ -675,6 +678,7 @@ static inline bool service_snapshot_is_zero(const ServiceSnapshot& snapshot) {
         !service_scalar_array_is_zero(snapshot.autoApplyFailure.detail)) return false;
     if (!service_fan_fault_is_zero(snapshot.fanFault)) return false;
     if (!service_live_sensors_is_zero(snapshot.liveSensors)) return false;
+    if (!service_vf_tail_floor_is_zero(snapshot.vfTailFloor)) return false;
     return service_gpu_health_is_zero(snapshot.health);
 }
 
@@ -705,33 +709,6 @@ static inline bool service_response_payload_is_absent(
         r->startupProfileValid == 0 && r->startupTopologyBound == 0 &&
         service_scalar_array_is_zero(r->startupProfileReserved) &&
         hardware_capture_bytes_zero(&r->capture, sizeof(r->capture));
-}
-
-static inline bool validate_service_update_state_for_ipc(ServiceUpdateState* update) {
-    if (!update) return false;
-    canonicalize_gc_bool8(&update->packageStaged);
-    canonicalize_gc_bool8(&update->packageVerified);
-    canonicalize_gc_bool8(&update->installRunning);
-    canonicalize_gc_bool8(&update->isInstalledCopy);
-    canonicalize_gc_bool8(&update->workerRunning);
-    canonicalize_gc_bool8(&update->guiShutdownRequested);
-    for (unsigned int i = 0; i < sizeof(update->updateReserved); ++i)
-        if (update->updateReserved[i] != 0) return false;
-    if (update->phase > SERVICE_UPDATE_PHASE_FAILED) return false;
-    if (update->decision > GC_UPDATE_DECISION_NO_ASSET) return false;
-    if (update->autoCheck > GC_UPDATE_AUTO_CHECK_ON) return false;
-    if (update->intervalSeconds != 0 &&
-        (update->intervalSeconds < GC_UPDATE_INTERVAL_MIN_SECONDS ||
-         update->intervalSeconds > GC_UPDATE_INTERVAL_MAX_SECONDS)) return false;
-    if (update->lastRefusal > GC_UPDATE_INSTALL_ALREADY_RUNNING) return false;
-    if (update->channelState > GC_UPDATE_CHANNEL_REGRESSED) return false;
-    if (!service_wire_string_is_terminated(update->availableVersion,
-            (unsigned int)sizeof(update->availableVersion)) ||
-        !service_wire_string_is_terminated(update->installedVersion,
-            (unsigned int)sizeof(update->installedVersion)) ||
-        !service_wire_string_is_terminated(update->detail,
-            (unsigned int)sizeof(update->detail))) return false;
-    return true;
 }
 
 // The boot-apply snapshot is coherent or the response is damaged: the flag is

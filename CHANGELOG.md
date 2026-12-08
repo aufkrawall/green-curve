@@ -29,10 +29,16 @@
 
 ## Unreleased
 
-Switching profiles in the Linux TUI no longer reports false differences or asks about edits nobody made.
+Flat-tail locks now say which clocks work instead of leaving you to guess, and switching profiles in the Linux TUI no longer reports false differences or asks about edits nobody made.
+
+### Improved
+
+- **Lock clock guidance:** a lock that cannot apply now names the clock range that works at that voltage, or Pin when that would hold the clock.
 
 ### Fixed
 
+- **Low-clock flat tails:** Green Curve learns how far the driver really lowers the curve and refuses an impossible flat tail before changing anything, instead of applying and rolling back.
+- **Flat-tail error messages:** a failed lock reports clocks in MHz against the real stock clock instead of misleading kHz offsets.
 - **Linux TUI profile switching:** loading the profile the GPU already runs no longer says the values differ or enables Apply.
 - **Linux TUI unsaved-edit prompt:** switching away from a loaded profile only asks when it was actually edited, and the status line says a loaded profile is not applied yet.
 

@@ -300,6 +300,9 @@ static void service_execute_checked_request(ServiceRequest* request,
                             service_debug_config_refresh_pending())) {
                         refresh_service_debug_logging_from_config();
                     }
+                    // Once per config path, so the snapshot publishes a
+                    // stored flatten depth without config I/O of its own.
+                    if (userPathsChanged) vf_tail_floor_load_if_needed();
                 } else {
                     debug_log("service_pipe_server: failed to resolve user data paths: %s\n", userPathErr);
                 }

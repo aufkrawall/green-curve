@@ -211,7 +211,7 @@ static unsigned int curve_point_verify_tolerance_mhz(int){return 8;}
 static void set_message(char* dst,size_t size,const char* format,...){
  va_list ap;va_start(ap,format);std::vsnprintf(dst,size,format,ap);va_end(ap);
 }
-static void set_curve_target_mismatch_detail(int,unsigned int,unsigned int,bool,char* dst,size_t size){
+static void set_curve_target_mismatch_detail(int,unsigned int,unsigned int,bool,const int*,char* dst,size_t size){
  std::snprintf(dst,size,"mismatch");
 }
 static void apply_clock_witness_set_clamp(unsigned int,bool){}

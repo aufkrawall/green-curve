@@ -412,8 +412,7 @@ static int mem_display_mhz_from_driver_khz(int driver_kHz);
 static int mem_display_mhz_from_driver_mhz(int driverMHz);
 static int mem_driver_khz_from_display_mhz(int displayMHz);
 static unsigned int displayed_curve_mhz(unsigned int rawFreq_kHz);
-static int curve_delta_khz_for_target_display_mhz_unclamped(int pointIndex, unsigned int displayMHz);
-static void set_curve_target_mismatch_detail(int pointIndex, unsigned int actualMHz, unsigned int targetMHz, bool lockTail, char* detail, size_t detailSize);
+static void set_curve_target_mismatch_detail(int pointIndex, unsigned int actualMHz, unsigned int targetMHz, bool lockTail, const int* stockKHz, char* detail, size_t detailSize);
 static bool curve_targets_match_request(const DesiredSettings* desired, const bool* lockedTailMask, unsigned int lockMhz, char* detail, size_t detailSize);
 static void apply_system_titlebar_theme(HWND hwnd);
 static void show_license_dialog(HWND parent);
@@ -712,6 +711,7 @@ static const UINT FAN_TELEMETRY_INTERVAL_MS = 1000;
 #include "desired_settings_helpers.cpp"
 #include "profile_curve_origin_io.h"
 #include "main_gpu_state.cpp"
+#include "vf_tail_floor_runtime.h"
 // The editor's base record; before main_shell.cpp, whose capture paths use it.
 #include "gui_editor_base.cpp"
 #include "main_tail_diagnostics.cpp"
