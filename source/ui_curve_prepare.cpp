@@ -79,14 +79,36 @@ static bool gui_curve_window_place_clock(const DesiredSettings* desired, unsigne
     return false;
 }
 
-static void gui_curve_window_use_pin() {
+static bool gui_curve_window_use_pin(int expectedLockCi) {
     const int vi = g_app.lockedVi;
+    if (vi < 0 || vi >= g_app.numVisible || vi >= VF_NUM_POINTS ||
+        g_app.visibleMap[vi] != expectedLockCi) {
+        debug_log("curve-window: pin aborted -- locked row moved (lockedVi=%d numVisible=%d"
+                  " expectedCi=%d)\n", vi, g_app.numVisible, expectedLockCi);
+        return false;
+    }
     g_app.lockMode = LOCK_MODE_HARD;
     if (g_app.hLocks[vi]) InvalidateRect(g_app.hLocks[vi], nullptr, FALSE);
     set_gui_state_dirty(true);
     // Same as the lock menu: the dirty transition re-snapshots the draft.
     gui_pending_changes_refresh();
     invalidate_main_window();
+    return true;
+}
+
+static bool gui_curve_request_has_targets(const DesiredSettings* desired) {
+    if (!desired) return false;
+    if (desired->hasLock && desired->lockCi >= 0 && desired->lockMHz > 0) return true;
+    for (int ci = 0; ci < VF_NUM_POINTS; ++ci)
+        if (desired_curve_point_has_target(desired, ci)) return true;
+    return false;
+}
+
+static void gui_curve_offer_dialog_stale_notice(const char* what) {
+    debug_log("curve-window: %s aborted -- editor state changed while dialog was open;"
+              " draft untouched\n", what ? what : "offer");
+    set_profile_status_text("The editor changed while the dialog was open, so the draft was"
+        " not modified.");
 }
 
 // The editor row of each point fix, all or none.
@@ -206,14 +228,22 @@ GC_NOINLINE static bool gui_curve_window_intercept(const DesiredSettings* desire
             "\n\nSwitch this lock to Pin (hard lock) at %u MHz in the editor? Review it, then"
             " press Apply.", s.pinMHz);
     }
-    const int answer = gc_message_box(g_app.hMainWnd, message, "Adjust Lock",
+    const char* title = (s.setClock || s.usePin) ? "Adjust Lock" : "Adjust Curve";
+    const int answer = gc_message_box(g_app.hMainWnd, message, title,
         buttons | MB_ICONQUESTION);
     if (fixes[0] && answer == IDYES) {
+        if (!gui_curve_offer_rows(desired, s, pointRows)) {
+            gui_curve_offer_dialog_stale_notice("lock window");
+            return true;
+        }
         gui_curve_take_fixes(desired, s, pointRows, "lock window");
         return true;
     }
     if (s.usePin && (s.setClock ? answer == IDNO : answer == IDYES)) {
-        gui_curve_window_use_pin();
+        if (!gui_curve_window_use_pin(desired->lockCi)) {
+            gui_curve_offer_dialog_stale_notice("lock window pin");
+            return true;
+        }
         record_ui_action("lock window: pin ci=%d at %u MHz instead of flatten", desired->lockCi,
             s.pinMHz);
         set_profile_status_text("Lock switched to Pin at %u MHz in the draft. Review, then"
@@ -279,13 +309,21 @@ GC_NOINLINE static bool gui_curve_estimate_intercept(const DesiredSettings* desi
             " resetting the curve; if it cannot work, the GPU is left at default settings."
             "\nCancel: change nothing.", s.pinMHz);
     }
-    const int answer = gc_message_box(g_app.hMainWnd, message, "Adjust Lock",
+    const char* title = (s.setClock || s.usePin) ? "Adjust Lock" : "Adjust Curve";
+    const int answer = gc_message_box(g_app.hMainWnd, message, title,
         MB_YESNOCANCEL | MB_ICONQUESTION);
     if (answer == IDYES) {
+        if (!gui_curve_offer_rows(desired, s, pointRows)) {
+            gui_curve_offer_dialog_stale_notice("estimate offer");
+            return true;
+        }
         if (fixes[0]) {
             gui_curve_take_fixes(desired, s, pointRows, "estimate offer");
         } else {
-            gui_curve_window_use_pin();
+            if (!gui_curve_window_use_pin(desired->lockCi)) {
+                gui_curve_offer_dialog_stale_notice("estimate offer pin");
+                return true;
+            }
             record_ui_action("estimate offer: pin ci=%d at %u MHz instead of flatten",
                 desired->lockCi, s.pinMHz);
             set_profile_status_text("Lock switched to Pin at %u MHz in the draft. Review, then"
@@ -352,6 +390,11 @@ GC_NOINLINE static bool gui_curve_edge_intercept(const DesiredSettings* desired,
         return false;
     }
     if (answer == IDYES) {
+        if (g_app.lockedVi < 0 || g_app.lockedVi >= g_app.numVisible ||
+            g_app.visibleMap[g_app.lockedVi] != desired->lockCi) {
+            gui_curve_offer_dialog_stale_notice("lock edge");
+            return true;
+        }
         if (gui_curve_window_place_clock(desired, o.clockMHz)) {
             record_ui_action("lock edge: set lock ci=%d to %u MHz (was %u, limit %u)",
                 desired->lockCi, o.clockMHz, plan.lockMHz, o.limitMHz);
@@ -408,7 +451,7 @@ static bool gui_curve_prepare_accept(const CurvePrefixRepair& repair) {
 // to the service, which plans again on a fresh read.
 GC_NOINLINE static bool gui_curve_prepare_intercept_apply(const DesiredSettings* desired) {
     if (!desired || !desired->resetOcBeforeApply) return false;
-    if (!desired->hasLock || desired->lockCi < 0 || desired->lockMHz == 0) return false;
+    if (!gui_curve_request_has_targets(desired)) return false;
     if (!g_app.vfFloorBinding.bound) return false;
     const ApplyCurvePlanPreWriteRoute route = apply_curve_plan_pre_write_route(desired);
     auto componentKHzStorage = std::make_unique<int[]>(VF_NUM_POINTS);
@@ -498,12 +541,21 @@ static bool gui_curve_post_refusal_draft_matches(const DesiredSettings* desired,
             return false;
         }
         const unsigned int draftTarget = gui_pending_graph_lock_target_mhz();
-        const unsigned int diff = draftTarget > desired->lockMHz
-            ? draftTarget - desired->lockMHz : desired->lockMHz - draftTarget;
-        if ((!g_app.guiLockTracksAnchor && diff != 0) || diff > 30u) {
+        const unsigned int draftAnchor =
+            (desired->lockCi >= 0 && desired->lockCi < VF_NUM_POINTS &&
+             g_app.guiDraft.curveValueValid[desired->lockCi])
+                ? g_app.guiDraft.curveMHz[desired->lockCi] : 0u;
+        const bool gpuOffsetChanged = desired->hasGpuOffset &&
+            (g_guiPendingChanges.pendingGpuOffsetMHz != desired->gpuOffsetMHz ||
+             (desired->gpuOffsetMHz != 0 &&
+              g_guiPendingChanges.pendingGpuOffsetExcludeLowCount !=
+                  desired->gpuOffsetExcludeLowCount));
+        if (!curve_plan_post_refusal_lock_matches(g_app.guiLockTracksAnchor,
+                draftTarget, draftAnchor, desired->lockMHz, gpuOffsetChanged)) {
             debug_log("curve-window: post-refusal skipped -- draft lock moved (draft=%u"
-                      " request=%u tracked=%d)\n", draftTarget, desired->lockMHz,
-                g_app.guiLockTracksAnchor ? 1 : 0);
+                      " anchor=%u request=%u tracked=%d offsetChanged=%d)\n",
+                draftTarget, draftAnchor, desired->lockMHz,
+                g_app.guiLockTracksAnchor ? 1 : 0, gpuOffsetChanged ? 1 : 0);
             return false;
         }
     }
@@ -532,7 +584,7 @@ GC_NOINLINE static bool gui_curve_offer_after_apply_failure(
     const DesiredSettings* desired, const char* serviceMessage,
     bool envelopeAccepted, bool contextCurrent) {
     if (!desired || !desired->resetOcBeforeApply) return false;
-    if (!desired->hasLock || desired->lockCi < 0 || desired->lockMHz == 0) return false;
+    if (!gui_curve_request_has_targets(desired)) return false;
     if (!envelopeAccepted || !contextCurrent || !g_app.vfFloorBinding.bound) return false;
     if (!g_app.guiDraft.attached || g_app.guiDraft.detached || !gui_state_dirty()) return false;
 
@@ -580,16 +632,27 @@ GC_NOINLINE static bool gui_curve_offer_after_apply_failure(
     if (layout == CURVE_PLAN_POST_REFUSAL_NONE) return false;
     const UINT buttons = layout == CURVE_PLAN_POST_REFUSAL_FIX_OR_PIN_YNC
         ? MB_YESNOCANCEL : MB_YESNO;
-    const int answer = gc_message_box(g_app.hMainWnd, messageBuf.get(), "Adjust Lock",
+    const char* title = (s.setClock || s.usePin) ? "Adjust Lock" : "Adjust Curve";
+    const int answer = gc_message_box(g_app.hMainWnd, messageBuf.get(), title,
         buttons | MB_ICONWARNING);
     if ((layout == CURVE_PLAN_POST_REFUSAL_FIX_YESNO ||
          layout == CURVE_PLAN_POST_REFUSAL_FIX_OR_PIN_YNC) && answer == IDYES) {
+        if (!gui_curve_offer_rows(desired, s, pointRows) ||
+            !gui_curve_post_refusal_draft_matches(desired, s, pointRows)) {
+            gui_curve_offer_dialog_stale_notice("post-refusal offer");
+            return true;
+        }
         gui_curve_take_fixes(desired, s, pointRows, "post-refusal offer");
         return true;
     }
     if ((layout == CURVE_PLAN_POST_REFUSAL_PIN_YESNO && answer == IDYES) ||
         (layout == CURVE_PLAN_POST_REFUSAL_FIX_OR_PIN_YNC && answer == IDNO)) {
-        gui_curve_window_use_pin();
+        if (!gui_curve_offer_rows(desired, s, pointRows) ||
+            !gui_curve_post_refusal_draft_matches(desired, s, pointRows) ||
+            !gui_curve_window_use_pin(desired->lockCi)) {
+            gui_curve_offer_dialog_stale_notice("post-refusal pin");
+            return true;
+        }
         record_ui_action("post-refusal offer: pin ci=%d at %u MHz instead of flatten",
             desired->lockCi, s.pinMHz);
         set_profile_status_text("Lock switched to Pin at %u MHz in the draft. Review, then"

@@ -280,6 +280,51 @@ int estimate_cases() {
             CURVE_PLAN_POST_REFUSAL_FIX_OR_PIN_YNC ||
         !strstr(prompt, "A flat tail at 820 mV cannot hold 1725 MHz"))
         return 14815;
+    // 14820-14822: post-refusal lock matcher handles exact non-tracking locks,
+    // tracking drift, GPU offset edits, and the reset-to-stock jump where
+    // appliedGpuOffset drops to 0 while the untouched anchor stays at desired.
+    if (!curve_plan_post_refusal_lock_matches(false, 2400u, 2400u, 2400u, false) ||
+        curve_plan_post_refusal_lock_matches(false, 2405u, 2405u, 2400u, false) ||
+        curve_plan_post_refusal_lock_matches(false, 0u, 0u, 0u, false))
+        return 14820;
+    if (!curve_plan_post_refusal_lock_matches(true, 1740u, 1440u, 1725u, false) ||
+        curve_plan_post_refusal_lock_matches(true, 1725u, 1425u, 1725u, true))
+        return 14821;
+    // GPU dropped +300 -> 0 on failed Apply: resolved target jumped 1725 -> 2025,
+    // untouched anchor stays at 1725, offset controls unchanged -> still matches.
+    if (!curve_plan_post_refusal_lock_matches(true, 2025u, 1725u, 1725u, false) ||
+        curve_plan_post_refusal_lock_matches(true, 2025u, 1725u, 1725u, true) ||
+        curve_plan_post_refusal_lock_matches(true, 2025u, 1600u, 1725u, false))
+        return 14822;
+    // 14823: interpolated/scalar-shifted tooltip estimate does not claim an
+    // aligned stock-snapshot reading and still fits its 384-byte buffer.
+    w = curve_anchor_window_khz(base, c.live.curve, 127, 59, -2500000, 1000000, -1005000);
+    w.estimated = true;
+    w.interpolated = true;
+    curve_anchor_window_describe(w, c.live.curve[59].volt_uV, text, sizeof(text));
+    if (strlen(text) + 1 >= sizeof(text) ||
+        !strstr(text, "Estimated from the current shaped curve (no aligned stock reading for this"
+                      " point)") ||
+        !strstr(text, "45 MHz inside the limits") ||
+        strstr(text, "from this GPU's stock curve"))
+        return 14823;
+    // 14824: point-only request without a lock still produces a point-fix
+    // suggestion and a valid post-refusal Fix Yes/No prompt.
+    DesiredSettings ptOnly = {};
+    ptOnly.resetOcBeforeApply = 1;
+    ptOnly.hasCurvePoint[57] = 1;
+    ptOnly.curvePointMHz[57] = 2540;
+    CurvePlanInput ptOnlyIn = plan_input_windows(c.stock, ptOnly,
+        CURVE_PLAN_EVIDENCE_UNSHAPED_LIVE, nvml_range(-2500, 1000));
+    ptOnlyIn.tailFloorKHz = -1005000;
+    const CurvePlanResult ptOnlyR = curve_plan_evaluate(ptOnlyIn);
+    const CurvePlanSuggestion ptOnlyS = curve_plan_suggest_fix(ptOnlyR);
+    if (ptOnlyS.setClock || ptOnlyS.usePin || ptOnlyS.pointFixCount != 1 ||
+        ptOnlyS.pointFixes[0].ci != 57 || ptOnlyS.pointFixes[0].toMHz != 2230 ||
+        curve_plan_post_refusal_format_prompt(ptOnlyR, ptOnlyS, svc, prompt, sizeof(prompt)) !=
+            CURVE_PLAN_POST_REFUSAL_FIX_YESNO ||
+        !strstr(prompt, "Set the point at 810 mV to 2230 MHz in the editor?"))
+        return 14824;
     return 0;
 }
 

@@ -244,6 +244,30 @@ static inline CurvePlanPostRefusalButtons curve_plan_post_refusal_format_prompt(
     return CURVE_PLAN_POST_REFUSAL_PIN_YESNO;
 }
 
+// Whether the editor's lock still matches a rejected Apply before presenting
+// or applying a post-refusal offer (ui_curve_prepare.cpp).  A non-tracking
+// lock must match exactly.  A tracking lock may shift by temperature drift
+// (<= 30 MHz), OR its resolved target may jump by the outgoing GPU offset
+// when a failed Apply left the GPU at stock defaults -- in that case the
+// untouched anchor field itself still holds the rejected target while the
+// pending GPU offset controls remain unchanged.
+static inline bool curve_plan_post_refusal_lock_matches(
+    bool lockTracksAnchor, unsigned int draftTargetMHz, unsigned int draftAnchorMHz,
+    unsigned int desiredLockMHz, bool gpuOffsetControlsChanged) {
+    if (desiredLockMHz == 0) return false;
+    const unsigned int targetDiff = draftTargetMHz > desiredLockMHz
+        ? draftTargetMHz - desiredLockMHz : desiredLockMHz - draftTargetMHz;
+    if (!lockTracksAnchor) return targetDiff == 0;
+    if (gpuOffsetControlsChanged) return false;
+    if (targetDiff <= 30u) return true;
+    if (draftAnchorMHz > 0) {
+        const unsigned int anchorDiff = draftAnchorMHz > desiredLockMHz
+            ? draftAnchorMHz - desiredLockMHz : desiredLockMHz - draftAnchorMHz;
+        if (anchorDiff <= 30u) return true;
+    }
+    return false;
+}
+
 // A lock the plan accepts but that sits inside the drift headroom of one of
 // its window's limits (curve_plan_lock_edge()): it may verify a bin short and
 // the Apply be undone.  Judged only over an exact stock curve: a shaped
@@ -308,6 +332,9 @@ struct CurveAnchorWindow {
     // Set by the caller when the base is the estimate of a shaped curve: the
     // clocks then keep the estimate's error too, as Apply's offer does.
     bool estimated;
+    // True when `estimated` does not rest on an aligned stock snapshot reading
+    // (interpolated from neighbours or shifted by a separate scalar offset).
+    bool interpolated;
 };
 
 static inline CurveAnchorWindow curve_anchor_window_khz(const long long* baseKHz,
@@ -374,7 +401,12 @@ static inline void curve_anchor_window_describe(const CurveAnchorWindow& w,
     } else {
         return;
     }
-    if (w.estimated)
+    if (w.estimated && w.interpolated)
+        curve_plan_appendf(out, outSize,
+            " Estimated from the current shaped curve (no aligned stock reading for this point);"
+            " these clocks keep %u MHz inside the limits, for temperature drift and estimate"
+            " error.", margin);
+    else if (w.estimated)
         curve_plan_appendf(out, outSize,
             " Estimated from this GPU's stock curve, since the curve carries offsets; these"
             " clocks keep %u MHz inside the limits, for temperature drift and estimate error.",

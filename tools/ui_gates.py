@@ -527,6 +527,17 @@ def check_pending_changes(ctx, require_text, forbid_text):
         "GC_NOINLINE static bool gui_curve_offer_after_apply_failure(",
         "curve_plan_post_refusal_format_prompt(",
         "post-refusal offer formats its prompt through the tested pure helper")
+    require_text(prepare_cpp, "curve_plan_post_refusal_lock_matches(",
+                 "post-refusal draft matching delegates lock checks to the pure helper")
+    require_text(prepare_cpp, "gui_curve_request_has_targets(",
+                 "pre-Apply and post-refusal offers cover point-only requests as well as locks")
+    require_text(prepare_cpp, "gui_curve_offer_dialog_stale_notice(",
+                 "modal offer dialogs re-validate editor state after gc_message_box() returns")
+    ctx.require_text_in_operation(
+        prepare_cpp,
+        "static bool gui_curve_window_use_pin(",
+        "if (vi < 0 || vi >= g_app.numVisible || vi >= VF_NUM_POINTS ||",
+        "gui_curve_window_use_pin bounds-checks lockedVi before indexing g_app.hLocks")
 
     # The apply path and the editor's diff must reach the same lock verdict, or a
     # greyed Apply could hide work the apply path would still do -- and both need

@@ -96,6 +96,7 @@ static inline bool tui_loaded_slot_matches_active(const DesiredSettings& slot,
     }
     DesiredSettings profile = slot;
     DesiredSettings active = response.desired;
+    normalize_desired_settings_for_ui(&profile);
     normalize_desired_settings_for_ui(&active);
     tui_project_inert_domains(&profile, response.snapshot);
     tui_project_inert_domains(&active, response.snapshot);

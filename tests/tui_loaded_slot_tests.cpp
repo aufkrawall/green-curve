@@ -286,6 +286,28 @@ static int unsaved_baseline() {
     if (tui_slot_record_slot_rewritten(origin.get(), 4) || !origin->valid) return 14729;
     if (!tui_slot_record_slot_rewritten(origin.get(), 3) || origin->valid ||
         !tui_draft_has_unsaved_edits(*desired, *origin, true, false)) return 14730;
+    // 14731: unsorted fan curve points in a loaded slot draft still match the
+    // daemon's normalized active intent (symmetric UI normalization).
+    {
+        auto resp = std::make_unique<ServiceResponse>();
+        build_response(resp.get(), false);
+        auto curveSlot = std::make_unique<DesiredSettings>();
+        legacy_flatten_slot(curveSlot.get(), kKnee, kKneeMHz);
+        curveSlot->fanMode = FAN_MODE_CURVE;
+        curveSlot->fanAuto = 0;
+        curveSlot->fanCurve.points[0] = {1, 40, 35};
+        curveSlot->fanCurve.points[1] = {1, 70, 80};
+        for (int i = 2; i < FAN_CURVE_MAX_POINTS; ++i) curveSlot->fanCurve.points[i].enabled = 0;
+        fan_curve_normalize(&curveSlot->fanCurve);
+        char why[192] = {};
+        if (!apply_loaded_slot(*curveSlot, nullptr, resp.get(), why, sizeof(why))) return 14731;
+        auto unsortedDraft = std::make_unique<DesiredSettings>(*curveSlot);
+        unsortedDraft->fanCurve.points[0] = {1, 70, 80};
+        unsortedDraft->fanCurve.points[1] = {1, 40, 35};
+        char detail[192] = {};
+        if (!tui_loaded_slot_matches_active(*unsortedDraft, *resp, detail, sizeof(detail)))
+            return 14731;
+    }
     return 0;
 }
 

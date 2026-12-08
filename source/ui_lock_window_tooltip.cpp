@@ -36,14 +36,19 @@ GC_NOINLINE static void gui_lock_tooltip_window_text(int vi, char* out, size_t o
     const int tailFloorKHz = vf_tail_floor_current_khz();  // no I/O on hover
     CurveAnchorWindow w = curve_anchor_window_khz(baseKHz, g_app.curve,
         g_app.vfFloorBinding.floor.graphicsEnd, ci, range.minKHz, range.maxKHz, tailFloorKHz);
-    // Over a curve that carries offsets the base is an estimate: the clocks
-    // keep its error too, the same headroom Apply's offer keeps there.
-    w.estimated = g_app.stockBaseEstimate.valid && g_app.stockBaseEstimate.shaped;
+    // Over a curve that carries offsets (or a separate scalar offset) the base
+    // is an estimate: keep the estimate margin, and distinguish an aligned
+    // stock-snapshot base from an interpolated/scalar-shifted one.
+    w.estimated = (g_app.stockBaseEstimate.valid && g_app.stockBaseEstimate.shaped) ||
+        g_app.gpuClockOffsetkHz != 0;
+    w.interpolated = w.estimated &&
+        (g_app.gpuClockOffsetkHz != 0 ||
+         (g_app.stockBaseEstimate.valid && g_app.stockBaseEstimate.guessed[ci]));
     curve_anchor_window_describe(w, g_app.curve[ci].volt_uV, out, outSize);
     debug_log_on_change("lock tooltip: ci=%d base=%lld kHz range=%d..%d tailFloor=%d kHz"
-                        " measured=%d estimated=%d flattenLow=%lld high=%lld kHz\n",
+                        " measured=%d estimated=%d interpolated=%d flattenLow=%lld high=%lld kHz\n",
         ci, baseKHz[ci], range.minKHz, range.maxKHz, tailFloorKHz, w.tailMeasured ? 1 : 0,
-        w.estimated ? 1 : 0, w.flattenLowKHz, w.highKHz);
+        w.estimated ? 1 : 0, w.interpolated ? 1 : 0, w.flattenLowKHz, w.highKHz);
 }
 
 // WM_NOTIFY from the lock tooltip.  Returns true when handled.
