@@ -23,9 +23,13 @@ Source anchors: `source/service_live_sensors.h` (protocol v40 record),
 - **Cadence, no new loops.** Linux reads in `populate_snapshot()` on every
   state request, i.e. the TUI's existing 1 s refresh and each CLI read. Windows
   reads inside the telemetry request the GUI already sends every second
-  (`service_refresh_telemetry_for_request()`, runtime lock held), with a 500 ms
+  (`service_refresh_telemetry_for_request()`, runtime lock held, writing
+  `g_app.liveSensors` under `g_appLock`), with a 500 ms
   minimum interval so several clients asking at once do not multiply NVML
-  calls; a full snapshot republishes the last reading. Fan masks come from the
+  calls; a full snapshot republishes the last reading. Windows readout
+  builders (`live_sensor_readout_from_app()`) pass a stack-allocated
+  `LiveSensorReadoutInput` into `live_sensor_readout_from_fields()` instead
+  of heap-allocating a full `ServiceSnapshot` per tick or paint. Fan masks come from the
   last `nvml_read_fans()` (Windows) or the same read (Linux, which now also reads
   the tach with `nvmlDeviceGetFanSpeedRPM`).
 - **No voltage on the wire, by design.** NVML has no core-voltage getter on
@@ -1065,18 +1069,25 @@ value), `source/vf_tail_floor_runtime.h` (Windows lifetime, `config.ini`
   failed verification and recovered. Pascal GP102 honoured the full
   -2500 MHz (2026-11-23), so the depth is measured, not assumed per family.
 - **Measurement** (`vf_tail_floor_measure()`): after a FLATTEN that did not
-  verify, over the apply's post-reset stock baseline; only tail points that
-  carry exactly the written offset and did not collapse onto the plateau
-  count; at least 3 samples; the depth is their median `live - stock`; it is
-  a driver limit when 30 MHz or more shallower than the written offset. A
-  delta apply (no reset) measures nothing.
+  verify, over an unshifted post-reset stock baseline (`resetOcBeforeApply &&
+  !wroteIncomingGpuScalar`; a dedicated scalar GPU offset shifts
+  `originalCurveFreqkHz` so measurement and stock mismatch labeling both skip
+  it); only tail points that carry exactly the written offset and did not
+  collapse onto the plateau count; at least 3 samples; the depth is their
+  median `live - stock`; it is a driver limit when 30 MHz or more shallower
+  than the written offset. A delta apply (no reset) measures nothing.
 - **Record** (`VfTailFloor`): keyed by VF topology
   (`vf_floor_topology_key(..., 0)`) and the mapped NvAPI image version; a
   different GPU or driver build never inherits it. A later measurement on the
-  same GPU and driver that shows the full depth clears it. Persisted as one
-  `config.ini` value, loaded once per config path: when the service pipe
-  resolves a new user path, or by the first plan (Apply). The snapshot and the
-  hover text read memory only (`vf_tail_floor_current_khz()`), never the file.
+  same GPU and driver clears it only when the written negative depth actually
+  took effect (`effectiveMinKHz < 0` and within slack of `writtenKHz`); a
+  non-negative median never wipes a stored limit. Persistence and protocol
+  v41 share the same written-depth (`VF_TAIL_FLOOR_MIN_WRITTEN_KHZ`) and
+  sample-count (`VF_TAIL_FLOOR_MAX_SAMPLES`) bounds, and config parsing
+  rejects all ASCII whitespace. Persisted as one `config.ini` value, loaded
+  once per config path: at service startup, on pipe requests, or by the first
+  plan (Apply). The snapshot and the hover text read memory only
+  (`vf_tail_floor_current_khz()`), never the file.
 - **Use.** `apply_curve_plan_input()` sets `tailFloorKHz`, so the pre-write
   precheck, the post-reset backstop and the GUI draft check refuse an
   unreachable flatten before any write. The failed apply that learned the
@@ -1112,8 +1123,12 @@ value), `source/vf_tail_floor_runtime.h` (Windows lifetime, `config.ini`
   paths). `vf_tail_floor_should_load_from_config()` keeps steady-state pipe
   calls at zero I/O via a per-path `strcmp` fast path, with `configPath`,
   `s_vfTailFloorLoadedFrom`, and `g_app.vfTailFloor` synchronized under
-  `g_appLock` while config.ini I/O runs outside `g_appLock`. Tests
-  `14800-14804`; pinned in `tools/ui_gates.py`.
+  `g_appLock` across loads, planner reads (`vf_tail_floor_plan_khz()`), and
+  measurement updates (`vf_tail_floor_record_measurement()`), while
+  `config.ini` I/O runs strictly outside `g_appLock` and re-checks
+  `vf_tail_floor_should_load_from_config()` on re-lock so a stale disk read
+  cannot clobber a concurrently learned floor. Tests `14800-14804`,
+  `14816-14819`; pinned in `tools/ui_gates.py`.
 - **Open questions / stale-risk:** the depth is reasoned to be the driver's
   per-point offset clamp at the scalar range minimum (-1000 MHz plus one
   7.5 MHz bin); whether it also holds for points outside a flatten tail is

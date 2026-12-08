@@ -1015,10 +1015,20 @@ window yet.
   floor or the post-reset unshaped stock curve). Re-planning the rejected
   request once (over exact unshaped stock, or over the stock estimate if
   recovery restored a shaped curve), verifying the editor draft did not move
-  while Apply ran (`gui_curve_post_refusal_draft_matches()`), and formatting
-  the dialog through `curve_plan_post_refusal_format_prompt()` presents
-  "Adjust Lock" beside the service's own outcome/recovery text (no "apply as
-  asked" button; `MB_ICONWARNING`) instead of a dead-end OK box. Accepted
+  while Apply ran (`gui_curve_post_refusal_draft_matches()` + pure
+  `curve_plan_post_refusal_lock_matches()`, which still matches tracking locks
+  whose resolved target jumped when a failed Apply dropped the GPU from a
+  shaped offset back to stock while the anchor and offset controls stayed
+  untouched), and formatting the dialog through
+  `curve_plan_post_refusal_format_prompt()` presents "Adjust Lock" (or
+  "Adjust Curve" for point-only fixes without a lock, covered via
+  `gui_curve_request_has_targets()`) beside the service's own outcome/recovery
+  text (no "apply as asked" button; `MB_ICONWARNING`) instead of a dead-end OK
+  box. Every modal offer re-validates editor rows (and post-refusal draft
+  matching) after `gc_message_box()` returns, and
+  `gui_curve_window_use_pin()` bounds-checks `g_app.lockedVi` against
+  `numVisible`/`VF_NUM_POINTS`/`expectedLockCi` so nested modal-loop state
+  changes never write stale rows or index `hLocks` out of bounds. Accepted
   fixes edit only the draft (`post-refusal offer: ...`); `tools/ui_gates.py`
   pins the wiring.
 - **Lock edge offer (2026-12-08).** A plan the planner accepts but whose lock
@@ -1043,7 +1053,10 @@ window yet.
   Over a curve that carries offsets (`CurveAnchorWindow.estimated`) it keeps
   the estimate offer's 45 MHz and ends "Estimated from this GPU's stock
   curve, since the curve carries offsets; these clocks keep 45 MHz inside the
-  limits, for temperature drift and estimate error."
+  limits, for temperature drift and estimate error." When no aligned stock
+  reading exists for that point (interpolated base or active separate scalar
+  offset, `CurveAnchorWindow.interpolated`), it says "Estimated from the
+  current shaped curve (no aligned stock reading for this point)" instead.
 - Gates: the intercept precedes `gui_mutation_queue_apply()`; the file names
   no writer (`gui_mutation_queue_`, `apply_desired_settings`, `nvapi_`,
   `nvml_`, `service_request_`).

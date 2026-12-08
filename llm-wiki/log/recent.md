@@ -5,6 +5,44 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2026-12-08: Code-review hardening of tail-floor, service locking, and GUI offers
+
+- Review of the post-0.33.0 changes (2026-12-07..08) and adjacent v40 live
+  sensors turned up several concurrency, baseline, modal-loop, and edge-case
+  gaps:
+  1. **Tail-floor & mismatch hardening:** `apply_tail_floor_after_flatten()`
+     and `apply_verify_curve_targets()` now require `!wroteIncomingGpuScalar`
+     so a dedicated scalar GPU offset that shifted `originalCurveFreqkHz` never
+     poisons persisted tail floors or stock mismatch text;
+     `vf_tail_floor_update()` clears a stored floor only when the written
+     negative depth actually took effect (never on `effectiveMinKHz >= 0`);
+     `vf_tail_floor_policy.h` and `service_vf_tail_floor.h` share the same
+     written-depth/sample-count bounds and reject all ASCII whitespace;
+     `curve_target_mismatch_format()` avoids double-negative wording when
+     `appliedKHz >= 0`; `curve_plan_set_window()` requires `low > 0` for
+     `windowLowShown`. Tests `14816-14819`.
+  2. **Service locking & zero-alloc sensor readout:** synchronized
+     `g_app.vfTailFloor` in `vf_tail_floor_plan_khz()` and
+     `vf_tail_floor_record_measurement()` (with a second
+     `vf_tail_floor_should_load_from_config()` check under `g_appLock` in
+     `vf_tail_floor_load_if_needed()` to prevent stale disk overwrites) and
+     `g_app.liveSensors` in `service_refresh_live_sensors()`, keeping all disk
+     I/O outside `g_appLock`. Factored `live_sensor_readout_from_fields()` in
+     `live_sensor_strip.h` so `live_sensor_readout_from_app()` no longer
+     heap-allocates a 4.6 KB `ServiceSnapshot` per telemetry tick and paint.
+     Test `14626`.
+  3. **GUI offers, tooltips, TUI & changelog:** `gui_curve_window_use_pin()`
+     now bounds-checks `g_app.lockedVi`, and every modal offer re-validates
+     editor rows (and post-refusal draft matching) after `gc_message_box()`
+     returns; `curve_plan_post_refusal_lock_matches()` keeps tracking locks
+     matching when a failed Apply drops the GPU from a shaped offset back to
+     stock; pre-Apply and post-refusal offers now also run for lockless
+     point-only requests (`Adjust Curve`); `CurveAnchorWindow.interpolated`
+     distinguishes interpolated/scalar-shifted tooltip bases from aligned stock
+     snapshots; `tui_loaded_slot_matches_active()` normalizes `profile`
+     symmetrically; trimmed the first `CHANGELOG.md` Unreleased bullet under
+     the 240-char limit. Tests `14820-14824`, `14731`; gates in `tools/ui_gates.py`.
+
 ## 2026-12-08: Tail-floor startup load, post-refusal offer, and stock-estimate Pin
 
 - Report: an 820 mV / 1725 MHz flat tail (+300 MHz GPU offset, exclude 56) on
