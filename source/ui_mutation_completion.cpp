@@ -62,11 +62,20 @@ static void handle_auto_profile_mutation_completion_presentation_silent(
 // the modal box, with the service's own wording in it.  See
 // gui_mutation_result_policy.h for why the severity is not derived here.
 static void present_manual_mutation_result(const GuiMutationWork* work,
-    const GuiMutationCompletion* completion, bool successForUi) {
+    const GuiMutationCompletion* completion, bool successForUi,
+    bool envelopeAccepted = false, bool contextCurrent = false) {
     if (!work || !completion) return;
     gc_u32 severity = set_mutation_result_status_line(work, completion,
         successForUi);
     if (!gui_mutation_result_needs_prompt(severity)) return;
+    if (!successForUi && !completion->success &&
+        work->kind == GUI_MUTATION_APPLY &&
+        work->context == GUI_MUTATION_CONTEXT_MANUAL_APPLY &&
+        completion->response.status == SERVICE_STATUS_ERROR &&
+        gui_curve_offer_after_apply_failure(&work->desired, completion->result,
+            envelopeAccepted, contextCurrent)) {
+        return;
+    }
     gc_message_box(g_app.hMainWnd, completion->result, "Green Curve",
         MB_OK | MB_ICONWARNING);
 }
@@ -167,9 +176,11 @@ static void handle_gui_mutation_completion(GuiMutationCompletion* completion) {
                 g_app.loadedSharedSlot = work.profileSlot;
             sync_applied_profile_from_service_metadata();
         }
-        present_manual_mutation_result(&work, completion, successForUi);
+        present_manual_mutation_result(&work, completion, successForUi,
+            envelopeAccepted, contextCurrent);
     } else if (work.context == GUI_MUTATION_CONTEXT_MANUAL_RESET) {
-        present_manual_mutation_result(&work, completion, successForUi);
+        present_manual_mutation_result(&work, completion, successForUi,
+            envelopeAccepted, contextCurrent);
     } else if (work.context == GUI_MUTATION_CONTEXT_AUTO_PROFILE) {
         handle_auto_profile_mutation_completion_presentation_silent(
             &work, completion, successForUi);

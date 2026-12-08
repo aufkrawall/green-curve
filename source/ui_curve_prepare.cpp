@@ -482,3 +482,121 @@ GC_NOINLINE static bool gui_curve_prepare_intercept_apply(const DesiredSettings*
         "Apply refused: earlier points rise above the lock. Nothing was changed.");
     return true;
 }
+
+// Confirm the editor draft still matches the rejected Apply before offering to
+// edit it: never clobber edits the user made while the Apply was in flight.
+static bool gui_curve_post_refusal_draft_matches(const DesiredSettings* desired,
+                                                 const CurvePlanSuggestion& s,
+                                                 const int* pointRows) {
+    if (!g_app.guiDraft.attached || g_app.guiDraft.detached || !gui_state_dirty()) return false;
+    if (s.setClock || s.usePin) {
+        const LockMode desiredMode = desired->lockMode == LOCK_MODE_HARD
+            ? LOCK_MODE_HARD : LOCK_MODE_FLATTEN;
+        if (g_app.lockMode != desiredMode) {
+            debug_log("curve-window: post-refusal skipped -- editor lock mode changed (%s != %s)\n",
+                lock_mode_name(g_app.lockMode), lock_mode_name(desiredMode));
+            return false;
+        }
+        const unsigned int draftTarget = gui_pending_graph_lock_target_mhz();
+        const unsigned int diff = draftTarget > desired->lockMHz
+            ? draftTarget - desired->lockMHz : desired->lockMHz - draftTarget;
+        if ((!g_app.guiLockTracksAnchor && diff != 0) || diff > 30u) {
+            debug_log("curve-window: post-refusal skipped -- draft lock moved (draft=%u"
+                      " request=%u tracked=%d)\n", draftTarget, desired->lockMHz,
+                g_app.guiLockTracksAnchor ? 1 : 0);
+            return false;
+        }
+    }
+    for (int k = 0; k < s.pointFixCount; ++k) {
+        char buf[32] = {};
+        GetWindowTextA(g_app.hEditsMhz[pointRows[k]], buf, (int)ARRAY_COUNT(buf));
+        trim_ascii(buf);
+        char* end = nullptr;
+        const unsigned long parsed = buf[0] ? strtoul(buf, &end, 10) : 0ul;
+        if (!end || *end != '\0' || parsed != (unsigned long)s.pointFixes[k].fromMHz) {
+            debug_log("curve-window: post-refusal skipped -- point ci=%d edit moved (text=%s"
+                      " expected=%u)\n", s.pointFixes[k].ci, buf, s.pointFixes[k].fromMHz);
+            return false;
+        }
+    }
+    return true;
+}
+
+// After a manual Apply fails on the service and its response snapshot has been
+// adopted (carrying a newly learned flatten-tail floor or the post-reset stock
+// curve): re-plan the rejected request once.  When the fresh state proves a
+// lock/point fix (or a clear estimate fix if recovery restored a shaped curve),
+// offer "Adjust Lock" beside the service's refusal/recovery text instead of a
+// dead-end OK dialog.  Returns true when this function presented the dialog.
+GC_NOINLINE static bool gui_curve_offer_after_apply_failure(
+    const DesiredSettings* desired, const char* serviceMessage,
+    bool envelopeAccepted, bool contextCurrent) {
+    if (!desired || !desired->resetOcBeforeApply) return false;
+    if (!desired->hasLock || desired->lockCi < 0 || desired->lockMHz == 0) return false;
+    if (!envelopeAccepted || !contextCurrent || !g_app.vfFloorBinding.bound) return false;
+    if (!g_app.guiDraft.attached || g_app.guiDraft.detached || !gui_state_dirty()) return false;
+
+    const ApplyCurvePlanPreWriteRoute route = apply_curve_plan_pre_write_route(desired);
+    auto componentKHzStorage = std::make_unique<int[]>(VF_NUM_POINTS);
+    auto componentHzStorage = std::make_unique<gc_i64[]>(VF_NUM_POINTS);
+    int* componentKHz = componentKHzStorage.get();
+    gc_i64* componentHz = componentHzStorage.get();
+    const CurvePlanInput liveInput =
+        apply_curve_plan_pre_write_input(desired, route, componentKHz, componentHz);
+
+    auto estStorage = std::make_unique<CurvePlanStockEstimate>();
+    CurvePlanInput planInput = liveInput;
+    CurvePlanResult plan = curve_plan_evaluate(liveInput);
+    const char* phase = "gui-post-refusal";
+    if (plan.disposition != CURVE_PLAN_REFUSED) {
+        if (route.evidence != CURVE_PLAN_EVIDENCE_LIVE_SHAPED_ESTIMATE) return false;
+        curve_plan_stock_estimate_build(g_app.stockBaseEstimate, g_app.curve,
+            g_app.vfFloorBinding.floor.graphicsEnd, g_app.gpuClockOffsetkHz, estStorage.get());
+        debug_log("curve-estimate: phase=post-refusal status=%s ci=%d scalar=%d kHz\n",
+            curve_plan_estimate_status_name(estStorage->status), estStorage->guessedCi,
+            g_app.gpuClockOffsetkHz);
+        if (estStorage->status != CURVE_PLAN_ESTIMATE_USABLE) return false;
+        planInput = curve_plan_estimate_input(liveInput, *estStorage);
+        plan = curve_plan_evaluate(planInput);
+        phase = "gui-post-refusal-estimate";
+        if (plan.disposition == CURVE_PLAN_REPRESENTABLE) return false;
+    }
+    curve_plan_log(plan, phase, gui_curve_prepare_log_line);
+    CurvePlanSuggestion s = curve_plan_suggest_fix(plan);
+    gui_curve_window_verify(planInput, &s);
+    debug_log("curve-window: phase=%s lockCi=%d lockMHz=%u mode=%s setClock=%d clock=%u"
+              " usePin=%d points=%d lockedVi=%d\n", phase, plan.lockCi, plan.lockMHz,
+        lock_mode_name(plan.lockMode), s.setClock ? 1 : 0, s.clockMHz,
+        s.usePin ? 1 : 0, s.pointFixCount, g_app.lockedVi);
+    if (!curve_plan_suggestion_any(s)) return false;
+    int pointRows[CURVE_PLAN_MAX_POINT_LIMITS] = {};
+    if (!gui_curve_offer_rows(desired, s, pointRows)) return false;
+    if (!gui_curve_post_refusal_draft_matches(desired, s, pointRows)) return false;
+
+    constexpr size_t kMessageSize = 2048;
+    auto messageBuf = std::make_unique<char[]>(kMessageSize);
+    const CurvePlanPostRefusalButtons layout = curve_plan_post_refusal_format_prompt(
+        plan, s, serviceMessage, messageBuf.get(), kMessageSize);
+    if (layout == CURVE_PLAN_POST_REFUSAL_NONE) return false;
+    const UINT buttons = layout == CURVE_PLAN_POST_REFUSAL_FIX_OR_PIN_YNC
+        ? MB_YESNOCANCEL : MB_YESNO;
+    const int answer = gc_message_box(g_app.hMainWnd, messageBuf.get(), "Adjust Lock",
+        buttons | MB_ICONWARNING);
+    if ((layout == CURVE_PLAN_POST_REFUSAL_FIX_YESNO ||
+         layout == CURVE_PLAN_POST_REFUSAL_FIX_OR_PIN_YNC) && answer == IDYES) {
+        gui_curve_take_fixes(desired, s, pointRows, "post-refusal offer");
+        return true;
+    }
+    if ((layout == CURVE_PLAN_POST_REFUSAL_PIN_YESNO && answer == IDYES) ||
+        (layout == CURVE_PLAN_POST_REFUSAL_FIX_OR_PIN_YNC && answer == IDNO)) {
+        gui_curve_window_use_pin();
+        record_ui_action("post-refusal offer: pin ci=%d at %u MHz instead of flatten",
+            desired->lockCi, s.pinMHz);
+        set_profile_status_text("Lock switched to Pin at %u MHz in the draft. Review, then"
+            " press Apply.", s.pinMHz);
+        return true;
+    }
+    record_ui_action("post-refusal offer declined (lock ci=%d %u MHz, %d point fix(es),"
+        " pin=%d)", desired->lockCi, desired->lockMHz, s.pointFixCount, s.usePin ? 1 : 0);
+    return true;
+}

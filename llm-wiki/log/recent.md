@@ -5,6 +5,37 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2026-12-08: Tail-floor startup load, post-refusal offer, and stock-estimate Pin
+
+- Report: an 820 mV / 1725 MHz flat tail (+300 MHz GPU offset, exclude 56) on
+  an unshaped curve got no pre-Apply "Adjust Lock" dialog and was refused by
+  the service with a plain OK box, even though the `-1005 MHz` tail floor had
+  already been measured and stored in `config.ini`.
+- Root cause: `service_resolve_active_user_paths_for_startup()` resolved
+  `g_app.configPath` at service boot without calling
+  `vf_tail_floor_load_if_needed()`. Subsequent GUI pipe requests hit the
+  cached session in `resolve_service_user_data_paths()` (`userPathsChanged ==
+  false`), so `if (userPathsChanged) vf_tail_floor_load_if_needed();` in
+  `main_service_pipe.cpp` never ran. Snapshots published `vfTailFloor valid=0`
+  after every service restart until an Apply ran `vf_tail_floor_plan_khz()`.
+- Fixes:
+  1. Load the stored tail floor in `service_resolve_active_user_paths_for_startup()`
+     and unconditionally on pipe requests (guarded by the zero-I/O
+     `vf_tail_floor_should_load_from_config()` per-path `strcmp` check,
+     synchronized under `g_appLock` while file I/O stays outside the lock).
+     Tests `14800-14804`; gates in `tools/ui_gates.py`.
+  2. Offer Pin over a `STOCK_ESTIMATE` when no flat-tail clock holds at that
+     voltage (and no point fixes exist), with `pinHolds` keeping the full
+     45 MHz estimate headroom. Tests `14805-14809`.
+  3. On a failed manual Apply, re-plan the rejected request against the newly
+     adopted service snapshot (exact unshaped or stock estimate if recovery
+     restored a shaped curve) and, when the draft still matches, present
+     "Adjust Lock" beside the service's own outcome/recovery text via
+     `curve_plan_post_refusal_format_prompt()` instead of an OK box. Tests
+     `14810-14815`; gates in `tools/ui_gates.py`.
+- GUI modal flows are verified by pure policy tests, source gates, and full
+  builds; live click-through on hardware is pending.
+
 ## 2026-12-08: Accepted lock offers keep a pending GPU offset
 
 - Report: flatten at 820 mV (stock 1425 MHz), GPU offset +1000 MHz from

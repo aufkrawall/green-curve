@@ -1003,9 +1003,24 @@ window yet.
   issue misses its estimated limit by more than 30 MHz
   (`VF_STOCK_ESTIMATE_MARGIN_KHZ`), and (d) the fixed request re-plans
   clean. Offered clocks keep 45 MHz inside the estimated limits (15 drift +
-  30 estimate). No pin offer. Always Yes/No/Cancel: Yes types the fixes, No
-  applies as asked (the service still decides after its reset), Cancel stops.
-  UI actions: `estimate offer: ...`.
+  30 estimate). When no flat-tail clock holds at that voltage (and there are
+  no point fixes), Pin is offered instead with the same 45 MHz margin in
+  `pinHolds`. Always Yes/No/Cancel: Yes types the fixes (or switches to Pin),
+  No applies as asked (the service still decides after its reset), Cancel
+  stops. UI actions: `estimate offer: ...`.
+- **Post-refusal lock offer (2026-12-08).** When a manual Apply fails on the
+  service (`ui_mutation_completion.cpp` -> `gui_curve_offer_after_apply_failure()`),
+  `gui_service_accept_response_on_main_thread()` has already adopted the
+  service's response snapshot (which may carry a newly measured flatten-tail
+  floor or the post-reset unshaped stock curve). Re-planning the rejected
+  request once (over exact unshaped stock, or over the stock estimate if
+  recovery restored a shaped curve), verifying the editor draft did not move
+  while Apply ran (`gui_curve_post_refusal_draft_matches()`), and formatting
+  the dialog through `curve_plan_post_refusal_format_prompt()` presents
+  "Adjust Lock" beside the service's own outcome/recovery text (no "apply as
+  asked" button; `MB_ICONWARNING`) instead of a dead-end OK box. Accepted
+  fixes edit only the draft (`post-refusal offer: ...`); `tools/ui_gates.py`
+  pins the wiring.
 - **Lock edge offer (2026-12-08).** A plan the planner accepts but whose lock
   sits within 15 MHz of a window limit (`gui_curve_edge_intercept()`,
   `curve_plan_edge_offer()`, exact stock evidence only) shows "Adjust Lock":

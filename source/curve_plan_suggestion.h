@@ -201,6 +201,49 @@ static inline void curve_plan_format_fixes(const CurvePlanSuggestion& s, const c
     if (points[0]) curve_plan_appendf(out, outSize, "%s%s", s.setClock ? " and " : "", points);
 }
 
+// Choice layout of a post-refusal "Adjust Lock" dialog: the service already
+// refused the Apply and returned its own outcome/recovery text, so there is
+// no "apply as asked" button -- only updating the editor draft or keeping it.
+enum CurvePlanPostRefusalButtons {
+    CURVE_PLAN_POST_REFUSAL_NONE = 0,
+    CURVE_PLAN_POST_REFUSAL_FIX_YESNO = 1,       // Yes: clock/point fix, No: keep draft
+    CURVE_PLAN_POST_REFUSAL_PIN_YESNO = 2,       // Yes: switch to Pin, No: keep draft
+    CURVE_PLAN_POST_REFUSAL_FIX_OR_PIN_YNC = 3,  // Yes: clock/point fix, No: Pin, Cancel: keep draft
+};
+
+static inline CurvePlanPostRefusalButtons curve_plan_post_refusal_format_prompt(
+    const CurvePlanResult& r, const CurvePlanSuggestion& s,
+    const char* serviceMessage, char* out, size_t outSize) {
+    if (!out || outSize == 0) return CURVE_PLAN_POST_REFUSAL_NONE;
+    out[0] = 0;
+    if (!curve_plan_suggestion_any(s)) return CURVE_PLAN_POST_REFUSAL_NONE;
+    if (serviceMessage && serviceMessage[0])
+        snprintf(out, outSize, "%s", serviceMessage);
+    else
+        curve_plan_format_message(r, false, out, outSize);
+    const char* lockNoun = r.lockMode == LOCK_MODE_HARD ? "pin" : "flat tail";
+    char fixes[256] = {};
+    curve_plan_format_fixes(s, lockNoun, fixes, sizeof(fixes));
+    const char* estNote = curve_plan_estimated(r)
+        ? " (estimated from this GPU's stock curve)" : "";
+    if (fixes[0] && s.usePin) {
+        curve_plan_appendf(out, outSize,
+            "\n\nYes: set %s in the editor%s.\nNo: pin %u MHz instead (Pin holds a fixed"
+            " clock through NVML).\nCancel: keep the current draft.",
+            fixes, estNote, s.pinMHz);
+        return CURVE_PLAN_POST_REFUSAL_FIX_OR_PIN_YNC;
+    }
+    if (fixes[0]) {
+        curve_plan_appendf(out, outSize,
+            "\n\nSet %s in the editor%s? Review it, then press Apply.", fixes, estNote);
+        return CURVE_PLAN_POST_REFUSAL_FIX_YESNO;
+    }
+    curve_plan_appendf(out, outSize,
+        "\n\nSwitch this lock to Pin (hard lock) at %u MHz in the editor? Review it, then"
+        " press Apply.", s.pinMHz);
+    return CURVE_PLAN_POST_REFUSAL_PIN_YESNO;
+}
+
 // A lock the plan accepts but that sits inside the drift headroom of one of
 // its window's limits (curve_plan_lock_edge()): it may verify a bin short and
 // the Apply be undone.  Judged only over an exact stock curve: a shaped

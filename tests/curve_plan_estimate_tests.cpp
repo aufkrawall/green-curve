@@ -211,6 +211,75 @@ int estimate_cases() {
     if (!r.pinHolds || curve_plan_suggestion_any(curve_plan_suggest_fix(r))) return 14809;
     s = curve_plan_suggest_fix(plan_estimate(c, flatten_request(57, 2140)));
     if (s.setClock || !s.usePin || s.pinMHz != 2140) return 14809;
+    // 14810-14815: post-refusal prompt formatting preserves the service's
+    // outcome/recovery wording and picks the right button layout without an
+    // "apply as asked" option.
+    char prompt[1024] = {};
+    const char* svc = "Service refusal. Nothing was changed.";
+    // 14810: exact unshaped refusal with both clock and Pin -> Yes/No/Cancel.
+    const DesiredSettings exactReq = flatten_request(59, 1725);
+    CurvePlanInput exactIn = plan_input_windows(c.stock, exactReq,
+        CURVE_PLAN_EVIDENCE_UNSHAPED_LIVE, nvml_range(-2500, 1000));
+    exactIn.tailFloorKHz = -1005000;
+    CurvePlanResult exact = curve_plan_evaluate(exactIn);
+    CurvePlanSuggestion exactS = curve_plan_suggest_fix(exact);
+    if (curve_plan_post_refusal_format_prompt(exact, exactS, svc, prompt, sizeof(prompt)) !=
+            CURVE_PLAN_POST_REFUSAL_FIX_OR_PIN_YNC ||
+        strncmp(prompt, svc, strlen(svc)) != 0 ||
+        !strstr(prompt, "Yes: set the flat tail to 2197 MHz in the editor.") ||
+        !strstr(prompt, "No: pin 1725 MHz instead") ||
+        strstr(prompt, "estimated") || strstr(prompt, "apply as asked"))
+        return 14810;
+    // 14811: exact refusal with clock + point fixes -> Fix Yes/No, no Pin.
+    const DesiredSettings ptReq = point_limit_request();
+    CurvePlanInput ptIn = plan_input_windows(c.stock, ptReq,
+        CURVE_PLAN_EVIDENCE_UNSHAPED_LIVE, nvml_range(-2500, 1000));
+    ptIn.tailFloorKHz = -1005000;
+    CurvePlanResult ptR = curve_plan_evaluate(ptIn);
+    CurvePlanSuggestion ptS = curve_plan_suggest_fix(ptR);
+    if (curve_plan_post_refusal_format_prompt(ptR, ptS, svc, prompt, sizeof(prompt)) !=
+            CURVE_PLAN_POST_REFUSAL_FIX_YESNO ||
+        !strstr(prompt, "Set the flat tail to 2410 MHz and the points at 810 and 815 mV to 2230"
+                        " and 2320 MHz in the editor?"))
+        return 14811;
+    // 14812: exact refusal with Pin only (800 mV) -> Pin Yes/No.
+    const DesiredSettings pinReq = flatten_request(56, 1162);
+    CurvePlanInput pinIn = plan_input_windows(c.stock, pinReq,
+        CURVE_PLAN_EVIDENCE_UNSHAPED_LIVE, nvml_range(-2500, 1000));
+    pinIn.tailFloorKHz = -1005000;
+    CurvePlanResult pinR = curve_plan_evaluate(pinIn);
+    CurvePlanSuggestion pinS = curve_plan_suggest_fix(pinR);
+    if (curve_plan_post_refusal_format_prompt(pinR, pinS, svc, prompt, sizeof(prompt)) !=
+            CURVE_PLAN_POST_REFUSAL_PIN_YESNO ||
+        !strstr(prompt, "Switch this lock to Pin (hard lock) at 1162 MHz in the editor?"))
+        return 14812;
+    // 14813: shaped-recovery estimate refusal with clock -> Fix Yes/No with estimate note.
+    const char* restored = "Tail refused. Previous settings were restored.";
+    r = plan_estimate(c, flatten_request(59, 1725));
+    s = curve_plan_suggest_fix(r);
+    if (curve_plan_post_refusal_format_prompt(r, s, restored, prompt, sizeof(prompt)) !=
+            CURVE_PLAN_POST_REFUSAL_FIX_YESNO ||
+        strncmp(prompt, restored, strlen(restored)) != 0 ||
+        !strstr(prompt, "Set the flat tail to 2227 MHz in the editor (estimated from this GPU's"
+                        " stock curve)?"))
+        return 14813;
+    // 14814: shaped-recovery estimate refusal with Pin only -> Pin Yes/No, no estimate note.
+    r = plan_estimate(c, flatten_request(56, 1162));
+    s = curve_plan_suggest_fix(r);
+    if (curve_plan_post_refusal_format_prompt(r, s, restored, prompt, sizeof(prompt)) !=
+            CURVE_PLAN_POST_REFUSAL_PIN_YESNO ||
+        !strstr(prompt, "Switch this lock to Pin (hard lock) at 1162 MHz in the editor?") ||
+        strstr(prompt, "(estimated from"))
+        return 14814;
+    // 14815: empty suggestion returns NONE; empty serviceMessage falls back to planner text.
+    CurvePlanSuggestion emptyS = {};
+    if (curve_plan_post_refusal_format_prompt(exact, emptyS, svc, prompt, sizeof(prompt)) !=
+            CURVE_PLAN_POST_REFUSAL_NONE || prompt[0] != '\0')
+        return 14815;
+    if (curve_plan_post_refusal_format_prompt(exact, exactS, "", prompt, sizeof(prompt)) !=
+            CURVE_PLAN_POST_REFUSAL_FIX_OR_PIN_YNC ||
+        !strstr(prompt, "A flat tail at 820 mV cannot hold 1725 MHz"))
+        return 14815;
     return 0;
 }
 

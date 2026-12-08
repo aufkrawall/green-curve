@@ -1099,11 +1099,21 @@ value), `source/vf_tail_floor_runtime.h` (Windows lifetime, `config.ini`
 - **Diagnostics:** `tail floor: measured=... limited=... samples=...
   effective=... spread=... reached=...`, `tail floor: measurement
   learned|cleared|unchanged`, `tail floor: loaded|learned|adopted from service
-  ...`, `curve-plan: ... tailFloor=... measured=... window=[model:]X..Y MHz
+  ...`, `tail floor: config lock unavailable while loading; will retry`,
+  `curve-plan: ... tailFloor=... measured=... window=[model:]X..Y MHz
   hold=[none:|narrow:]X..Y MHz edge=high|low|none pinFits=... pinHolds=...`,
-  `curve-window: phase=gui-draft ...` (`edge=...` for the edge offer),
+  `curve-window: phase=gui-draft|gui-estimate|gui-post-refusal|gui-post-refusal-estimate ...` (`edge=...` for the edge offer),
   `curve target mismatch: ci=... stockKnown=... liveMinusProgrammed=...`,
   `lock tooltip: ci=... flattenLow=... high=...`.
+- **Startup and pipe loading invariant (2026-12-08).** The service calls
+  `vf_tail_floor_load_if_needed()` both in `service_resolve_active_user_paths_for_startup()`
+  and unconditionally on pipe requests (`main_service_pipe.cpp`, never gated
+  on `userPathsChanged`, which stays false once startup cached the session
+  paths). `vf_tail_floor_should_load_from_config()` keeps steady-state pipe
+  calls at zero I/O via a per-path `strcmp` fast path, with `configPath`,
+  `s_vfTailFloorLoadedFrom`, and `g_app.vfTailFloor` synchronized under
+  `g_appLock` while config.ini I/O runs outside `g_appLock`. Tests
+  `14800-14804`; pinned in `tools/ui_gates.py`.
 - **Open questions / stale-risk:** the depth is reasoned to be the driver's
   per-point offset clamp at the scalar range minimum (-1000 MHz plus one
   7.5 MHz bin); whether it also holds for points outside a flatten tail is
@@ -1187,12 +1197,14 @@ point limits: `CurvePlanPointLimit` (`curve_feasibility_plan.h`),
   evidence `STOCK_ESTIMATE` proves nothing; `curve_plan_hold_margin_mhz()`
   adds `VF_STOCK_ESTIMATE_MARGIN_KHZ` (30 MHz, about the estimate's own
   15 MHz cache tolerance plus alignment) to the drift headroom, so window,
-  point and hover clocks keep 45 MHz and the text says "estimated";
-  `curve_plan_suggest_fix()` offers only when every issue is a lock or point
-  issue missing its estimated limit by more than 30 MHz
-  (`curve_plan_estimate_clear_miss()`), never a pin. Not used without a
-  usable estimate (a guessed graphics base, a separate graphics clock offset
-  or no estimate). The service's exact post-reset check is unchanged.
+  point, hover and `pinHolds` clocks keep 45 MHz and the text says
+  "estimated"; `curve_plan_suggest_fix()` offers only when every issue is a
+  lock or point issue missing its estimated limit by more than 30 MHz
+  (`curve_plan_estimate_clear_miss()`), offering Pin only when no flat-tail
+  clock holds at that voltage (and there are no point fixes), keeping the
+  3-button Yes/No/Cancel dialog (`14805-14809`). Not used without a usable
+  estimate (a guessed graphics base, a separate graphics clock offset or no
+  estimate). The service's exact post-reset check is unchanged.
 - **Invariants:** the headroom never refuses a request and never changes a
   write; it only shapes what is shown and offered. Pure and shared with
   Linux (whose daemon has no GUI offer).

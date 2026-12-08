@@ -12,8 +12,8 @@
 // reaches this file and can never raise a dialog.
 
 #include "oc_high_warning_policy.h"
-#include "ui_mutation_completion.cpp"
 #include "ui_curve_prepare.cpp"
+#include "ui_mutation_completion.cpp"
 
 // Read the configured warning thresholds.  0 (or any negative value) disables
 // that domain, which is the escape hatch for users who deliberately run high

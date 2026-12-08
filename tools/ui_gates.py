@@ -484,6 +484,23 @@ def check_pending_changes(ctx, require_text, forbid_text):
     require_text(_p(ctx, "vf_tail_floor_runtime.h"),
                  "vf_tail_floor_should_load_from_config(",
                  "tail-floor loading uses the tested per-path zero-I/O predicate")
+    # Post-refusal Adjust Lock offers run only after manual Apply failure and
+    # verify the editor draft still matches before overwriting any field.
+    ctx.require_text_in_operation(
+        _p(ctx, "ui_mutation_completion.cpp"),
+        "static void present_manual_mutation_result(",
+        "gui_curve_offer_after_apply_failure(",
+        "failed manual Apply checks for a post-refusal lock offer")
+    ctx.require_text_in_operation(
+        prepare_cpp,
+        "GC_NOINLINE static bool gui_curve_offer_after_apply_failure(",
+        "gui_curve_post_refusal_draft_matches(",
+        "post-refusal offer checks the editor draft did not move while Apply ran")
+    ctx.require_text_in_operation(
+        prepare_cpp,
+        "GC_NOINLINE static bool gui_curve_offer_after_apply_failure(",
+        "curve_plan_post_refusal_format_prompt(",
+        "post-refusal offer formats its prompt through the tested pure helper")
 
     # The apply path and the editor's diff must reach the same lock verdict, or a
     # greyed Apply could hide work the apply path would still do -- and both need
