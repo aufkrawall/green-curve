@@ -5,6 +5,24 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2026-12-08: Stock-drift headroom for the lock window
+
+- Report, on the build with the lock window: "The flat tail point at 825 mV
+  verified at 2497 MHz instead of the requested 2507 MHz."
+- Log analysis: the user asked for 2600 MHz; the "Adjust Lock" offer set the
+  window top, 2507 MHz (post-reset stock 1507 + the +1000 MHz maximum). The
+  driver read +1000 MHz back on the anchor, but the point sat at 2497 MHz:
+  its stock clock had fallen to 1497 MHz during the Apply, the correction
+  wanted +1010 MHz and was clamped, and verification undid the Apply. The
+  offer and the hover text had presented a limit as a safe clock.
+- Change: shown and offered clocks keep 15 MHz inside every limit (refusal
+  sentence, clock and Pin offers, hover text); Apply offers to move a lock
+  that sits within that headroom of a limit (Yes moves it, No applies as
+  asked); the post-write text names the drift and the clock that holds.
+  Details: gpu-backend.md, "Stock-drift headroom". Tests 14740-14759.
+- Not verified on hardware yet. The dialog flow is covered by the pure
+  offer and text tests only.
+
 ## 2026-12-08: Measured flatten-tail depth and lock clock guidance
 
 - Report: a FLATTEN at 800 mV / 1162 MHz (the stock clock there), then at

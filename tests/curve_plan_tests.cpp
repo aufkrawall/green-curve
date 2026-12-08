@@ -236,7 +236,8 @@ int run_planner_cases() {
     // clocks that would work at 820 mV, and the pin that would hold 1425 MHz.
     if (!strstr(message, "A flat tail at 820 mV cannot hold 1425 MHz") ||
         !strstr(message, "the tail cannot drop below 2205 MHz (at 1195 mV)") ||
-        !strstr(message, "At 820 mV a flat tail is possible from 2205 to 2300 MHz.") ||
+        !strstr(message, "At 820 mV a flat tail holds from 2220 to 2285 MHz (15 MHz inside its"
+                         " 2205..2300 MHz limits, for temperature drift).") ||
         !strstr(message, "Pin (hard lock) can hold 1425 MHz at 820 mV") ||
         strstr(message, "Exact values")) return 7849;
 
@@ -383,7 +384,8 @@ int run_planner_cases() {
     curve_plan_format_message(r, true, message, sizeof(message));
     if (!strstr(message, "2450 MHz at 820 mV requires a +1025 MHz point adjustment") ||
         !strstr(message, "+1000 MHz (driver graphics offset range)") ||
-        !strstr(message, "At 820 mV a flat tail is possible up to 2425 MHz.") ||
+        !strstr(message, "At 820 mV a flat tail holds up to 2410 MHz (15 MHz below its 2425 MHz"
+                         " limit, for temperature drift).") ||
         !strstr(message, "Nothing was changed.")) return 12482;
     // Post-reset transaction baseline also proves it (no fall-through to generic target error).
     r = plan_windows(nearCap, flatten_request(24, 2450), CURVE_PLAN_EVIDENCE_TRANSACTION_BASELINE,
@@ -438,14 +440,15 @@ int run_planner_cases() {
     tail = find_issue(r, CURVE_PLAN_REASON_TAIL_UNREACHABLE);
     if (r.disposition != CURVE_PLAN_NEEDS_FRESH_BASELINE || !tail || tail->proven) return 12489;
     // Fractional base (1424.5 MHz): 2425 MHz requires +1000.5 MHz (refused) and
-    // the window's upper end floors to 2424 MHz rather than rounding up to 2425 MHz.
+    // the window's upper end floors to 2424 MHz rather than rounding up to 2425 MHz
+    // (the clock that holds is 15 MHz below it).
     Table fracBase = nearCap;
     fracBase.curve[24].freq_kHz = 1424500u;
     r = plan_windows(fracBase, flatten_request(24, 2425), CURVE_PLAN_EVIDENCE_UNSHAPED_LIVE,
                      nvml_range(-1000, 1000));
     if (r.disposition != CURVE_PLAN_REFUSED) return 12490;
     curve_plan_format_message(r, true, message, sizeof(message));
-    if (!strstr(message, "possible up to 2424 MHz")) return 12491;
+    if (!strstr(message, "holds up to 2409 MHz (15 MHz below its 2424 MHz limit")) return 12491;
     // Sub-MHz collision (1424.6 MHz base vs 2425 MHz -> +1000.4 MHz rounds to +1000 MHz):
     // appends exact Hz so the message never looks like "+1000 MHz > +1000 MHz".
     fracBase.curve[24].freq_kHz = 1424600u;
@@ -460,7 +463,8 @@ int run_planner_cases() {
             nvml_range(-1000, 1000), false, message, sizeof(message)) ||
         !strstr(message, "2450 MHz at 820 mV requires a +1025 MHz point adjustment") ||
         // The mode is unknown here: the window is the anchor's own range.
-        !strstr(message, "At 820 mV a lock is possible from 425 to 2425 MHz.") ||
+        !strstr(message, "At 820 mV a lock holds from 440 to 2410 MHz (15 MHz inside its"
+                         " 425..2425 MHz limits, for temperature drift).") ||
         strstr(message, "Nothing was changed.")) return 12494;
     return 0;
 }

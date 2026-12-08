@@ -50,7 +50,7 @@ GC_NOINLINE static bool gui_lock_tooltip_notify(LPARAM lParam) {
         hdr->code != TTN_GETDISPINFOA) return false;
     NMTTDISPINFOA* info = (NMTTDISPINFOA*)lParam;
     const int vi = lock_index_from_hwnd((HWND)info->hdr.idFrom);
-    char window[320] = {};
+    char window[384] = {};
     gui_lock_tooltip_window_text(vi, window, sizeof(window));
     StringCchCopyA(s_lockTipText, ARRAY_COUNT(s_lockTipText), kLockTipHowTo);
     if (window[0]) {

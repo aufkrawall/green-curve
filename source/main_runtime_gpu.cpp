@@ -155,10 +155,13 @@ static void set_curve_target_mismatch_detail(int pointIndex, unsigned int actual
     m.programmedKHz = g_app.freqOffsets[pointIndex];
     m.rangeKnown = get_curve_offset_range_khz(&m.rangeMinKHz, &m.rangeMaxKHz);
     curve_target_mismatch_format(m, detail, detailSize);
+    // liveMinusProgrammed is the stock clock the driver used when it applied
+    // the whole offset; against `stock` it shows drift since the reset read.
     debug_log("curve target mismatch: ci=%d tail=%d actual=%u target=%u stockKnown=%d stock=%lld"
-              " live=%lld programmed=%lld kHz range=%d..%d known=%d\n",
+              " live=%lld programmed=%lld liveMinusProgrammed=%lld kHz range=%d..%d known=%d\n",
         pointIndex, lockTail ? 1 : 0, actualMHz, targetMHz, m.stockKnown ? 1 : 0, m.stockKHz,
-        m.liveKHz, m.programmedKHz, m.rangeMinKHz, m.rangeMaxKHz, m.rangeKnown ? 1 : 0);
+        m.liveKHz, m.programmedKHz, m.liveKHz - m.programmedKHz, m.rangeMinKHz, m.rangeMaxKHz,
+        m.rangeKnown ? 1 : 0);
 }
 
 static int mem_display_mhz_from_driver_khz(int driver_kHz) {

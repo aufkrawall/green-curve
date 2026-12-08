@@ -64,6 +64,49 @@ static inline bool curve_plan_window_empty(const CurvePlanResult& r) {
         curve_plan_window_low_mhz(r) > curve_plan_window_high_mhz(r);
 }
 
+// The window as the user is shown and offered it: each limit is a stock clock
+// plus an offset limit, and the stock clock drifts between the read and the
+// write (vf_stock_drift_policy.h), so a clock that close to a limit can miss
+// it and undo the Apply.  `holds` is false when nothing is left once both
+// limits keep that headroom; `valid` is false when the window itself is empty.
+struct CurvePlanHoldWindow {
+    bool valid;
+    bool lowShown;
+    bool holds;
+    unsigned int lowMHz;
+    unsigned int highMHz;
+};
+
+static inline CurvePlanHoldWindow curve_plan_hold_window(const CurvePlanResult& r) {
+    CurvePlanHoldWindow w = {};
+    if (!r.windowValid || curve_plan_window_empty(r)) return w;
+    const unsigned int margin = VF_STOCK_DRIFT_MARGIN_KHZ / 1000;
+    const unsigned int low = curve_plan_window_low_mhz(r);
+    const unsigned int high = curve_plan_window_high_mhz(r);
+    w.valid = high > 0;
+    w.lowShown = r.windowLowShown && low > 0;
+    w.lowMHz = w.lowShown ? low + margin : 0u;
+    w.highMHz = high > margin ? high - margin : 0u;
+    w.holds = w.valid && w.highMHz > 0 && (!w.lowShown || w.lowMHz <= w.highMHz);
+    return w;
+}
+
+// Which edge of the window a lock at r.lockMHz sits closer to than the drift
+// headroom: 1 the top, -1 the bottom, 0 neither (or no window).  In a window
+// too narrow to hold, every clock is near an edge: the nearer limit counts.
+static inline int curve_plan_lock_edge(const CurvePlanResult& r) {
+    const CurvePlanHoldWindow w = curve_plan_hold_window(r);
+    if (!w.valid || r.lockCi < 0 || r.lockMHz == 0) return 0;
+    const bool nearHigh = r.lockMHz > w.highMHz;
+    const bool nearLow = w.lowShown && r.lockMHz < w.lowMHz;
+    if (nearHigh && nearLow) {
+        const long long toHigh = (long long)curve_plan_window_high_mhz(r) - r.lockMHz;
+        const long long toLow = (long long)r.lockMHz - curve_plan_window_low_mhz(r);
+        return toHigh <= toLow ? 1 : -1;
+    }
+    return nearHigh ? 1 : nearLow ? -1 : 0;
+}
+
 // One sentence: which clocks this voltage can lock at under the plan's mode.
 static inline void curve_plan_append_window(const CurvePlanResult& r, char* out,
                                             size_t outSize) {
@@ -73,23 +116,32 @@ static inline void curve_plan_append_window(const CurvePlanResult& r, char* out,
     const unsigned int high = curve_plan_window_high_mhz(r);
     const char* what = r.lockMode == LOCK_MODE_FLATTEN ? "a flat tail"
         : r.lockMode == LOCK_MODE_HARD ? "a pin" : "a lock";
+    const CurvePlanHoldWindow hold = curve_plan_hold_window(r);
+    const unsigned int margin = VF_STOCK_DRIFT_MARGIN_KHZ / 1000;
     if (curve_plan_window_empty(r)) {
         curve_plan_appendf(out, outSize,
             " No %s is possible at %u mV (it needs at least %u MHz, %u mV reaches at most %u MHz).",
             r.lockMode == LOCK_MODE_FLATTEN ? "flat tail" : "lock", mv, low, mv, high);
-    } else if (r.windowLowShown && low > 0) {
-        curve_plan_appendf(out, outSize, " At %u mV %s is possible from %u to %u MHz.",
-            mv, what, low, high);
+    } else if (!hold.holds) {
+        curve_plan_appendf(out, outSize,
+            " At %u mV %s fits only from %u to %u MHz, too narrow to hold when the stock clock"
+            " drifts with temperature.", mv, what, low, high);
+    } else if (hold.lowShown) {
+        curve_plan_appendf(out, outSize,
+            " At %u mV %s holds from %u to %u MHz (%u MHz inside its %u..%u MHz limits, for"
+            " temperature drift).", mv, what, hold.lowMHz, hold.highMHz, margin, low, high);
     } else {
-        curve_plan_appendf(out, outSize, " At %u mV %s is possible up to %u MHz.",
-            mv, what, high);
+        curve_plan_appendf(out, outSize,
+            " At %u mV %s holds up to %u MHz (%u MHz below its %u MHz limit, for temperature"
+            " drift).", mv, what, hold.highMHz, margin, high);
     }
 }
 
 // A flatten whose tail cannot come down that far can still be pinned when the
-// anchor alone reaches the clock: the pin holds it through NVML instead.
+// anchor alone reaches the clock with drift headroom: the pin holds it through
+// NVML instead.
 static inline bool curve_plan_pin_would_hold(const CurvePlanResult& r) {
-    return r.lockMode == LOCK_MODE_FLATTEN && r.pinFits && r.windowValid &&
+    return r.lockMode == LOCK_MODE_FLATTEN && r.pinHolds && r.windowValid &&
         (curve_plan_window_empty(r) ||
          (r.windowLowShown && r.lockHz < r.windowLowHz));
 }
@@ -333,12 +385,14 @@ typedef void (*CurvePlanLogFn)(const char* line);
 static inline void curve_plan_log(const CurvePlanResult& r, const char* phase,
                                   CurvePlanLogFn log) {
     if (!log) return;
+    const CurvePlanHoldWindow hold = curve_plan_hold_window(r);
+    const int edge = curve_plan_lock_edge(r);
     char line[640];
     snprintf(line, sizeof(line),
         "curve-plan: phase=%s disposition=%s evidence=%s lock=%s ci=%d mhz=%u mv=%u"
         " range=%d..%d kHz source=%s issues=%d omitted=%d anchorOnlyMax=%lld kHz"
         " tailLowerBound=%lld kHz tailFloor=%lld kHz measured=%d window=%s%u..%u MHz"
-        " pinFits=%d\n",
+        " hold=%s%u..%u MHz edge=%s pinFits=%d pinHolds=%d\n",
         phase ? phase : "?", curve_plan_disposition_name(r.disposition),
         curve_plan_evidence_name(r.evidence), lock_mode_name(r.lockMode), r.lockCi,
         r.lockMHz, r.lockVoltUv / 1000u, r.range.minKHz, r.range.maxKHz,
@@ -346,7 +400,9 @@ static inline void curve_plan_log(const CurvePlanResult& r, const char* phase,
         r.anchorOnlyMaxKHz, r.tailLowerBoundKHz, r.tailFloorKHz,
         r.tailFloorMeasured ? 1 : 0,
         !r.windowValid ? "none:" : r.windowLowShown ? "" : "model:",
-        curve_plan_window_low_mhz(r), curve_plan_window_high_mhz(r), r.pinFits ? 1 : 0);
+        curve_plan_window_low_mhz(r), curve_plan_window_high_mhz(r),
+        !hold.valid ? "none:" : !hold.holds ? "narrow:" : "", hold.lowMHz, hold.highMHz,
+        edge > 0 ? "high" : edge < 0 ? "low" : "none", r.pinFits ? 1 : 0, r.pinHolds ? 1 : 0);
     log(line);
     for (int k = 0; k < r.issueCount; ++k) {
         const CurvePlanIssue& i = r.issues[k];

@@ -39,6 +39,7 @@
 #include "apply_lock_pretail_policy.h"
 #include "curve_point_offset_policy.h"
 #include "vf_offset_range_policy.h"
+#include "vf_stock_drift_policy.h"
 #include "vf_tail_floor_policy.h"
 #include "vf_writable_point_policy.h"
 
@@ -163,6 +164,9 @@ struct CurvePlanResult {
     // A Windows HARD pin at this anchor would be representable: its anchor
     // adjustment is inside the range (the pin does not lower the tail).
     bool pinFits;
+    // ... and keeps the stock-drift headroom from both range limits, so it
+    // still holds when the anchor's stock clock moves (vf_stock_drift_policy.h).
+    bool pinHolds;
 };
 
 struct CurvePlanInput {
@@ -478,6 +482,9 @@ static inline void curve_plan_set_window(CurvePlanResult* r, long long anchorBas
     bool uniformFlatten, bool tailRefused, long long absoluteLowHz,
     long long absoluteHighHz) {
     r->pinFits = anchorAdjustmentHz >= minimumHz && anchorAdjustmentHz <= maximumHz;
+    const long long driftHz = (long long)VF_STOCK_DRIFT_MARGIN_KHZ * 1000LL;
+    r->pinHolds = anchorAdjustmentHz >= minimumHz + driftHz &&
+        anchorAdjustmentHz <= maximumHz - driftHz;
     if (anchorBaseHz <= 0) return;
     r->windowValid = true;
     r->windowHighHz = anchorBaseHz + maximumHz;

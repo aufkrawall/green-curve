@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 //
 // "Prepare compatible curve", operation A (curve_prefix_repair.h), and the
-// lock window offer (curve_plan_suggestion.h), on the manual Apply path.
-// Included from ui_main_apply.cpp only.
+// lock window and edge offers (curve_plan_suggestion.h), on the manual Apply
+// path.  Included from ui_main_apply.cpp only.
 //
 // When the planner proves that earlier points rise above a lock, the GUI
 // offers to lower them in the editor draft instead of sending a request the
@@ -118,6 +118,71 @@ GC_NOINLINE static bool gui_curve_window_intercept(const DesiredSettings* desire
     return true;
 }
 
+// An accepted lock that sits closer to a window limit than the stock clock
+// drifts (curve_plan_edge_offer()): it may verify a bin short and be undone.
+// Offer the nearest clock with headroom; "No" applies the request as asked.
+// Returns true when this Apply must stop here.
+GC_NOINLINE static bool gui_curve_edge_intercept(const DesiredSettings* desired,
+                                                 const CurvePlanResult& plan) {
+    const CurvePlanEdgeOffer o = curve_plan_edge_offer(plan);
+    if (o.edge == 0) return false;
+    debug_log("curve-window: phase=gui-draft edge=%s lockCi=%d lockMHz=%u limit=%u offer=%u"
+              " evidence=%s lockedVi=%d\n", o.edge > 0 ? "high" : "low", plan.lockCi,
+        plan.lockMHz, o.limitMHz, o.clockMHz, curve_plan_evidence_name(plan.evidence),
+        g_app.lockedVi);
+    if (g_app.lockedVi < 0 || g_app.lockedVi >= g_app.numVisible ||
+        g_app.visibleMap[g_app.lockedVi] != desired->lockCi) {
+        debug_log("curve-window: the draft lock is not the editor's locked row; no edge offer\n");
+        return false;
+    }
+    constexpr size_t kMessageSize = 1536;
+    auto messageBuf = std::make_unique<char[]>(kMessageSize);
+    char* message = messageBuf.get();
+    curve_plan_format_edge_message(plan, o, message, kMessageSize);
+    const char* lockNoun = plan.lockMode == LOCK_MODE_HARD ? "pin" : "flat tail";
+    // With nothing to offer the choice is only: apply as asked, or not.
+    if (o.clockMHz == 0) {
+        curve_plan_appendf(message, kMessageSize, "\n\nApply %u MHz anyway?", plan.lockMHz);
+        if (gc_message_box(g_app.hMainWnd, message, "Adjust Lock", MB_YESNO | MB_ICONQUESTION)
+                == IDYES) {
+            record_ui_action("lock edge: applying ci=%d at %u MHz as asked (limit %u MHz,"
+                " no offer)", desired->lockCi, plan.lockMHz, o.limitMHz);
+            return false;
+        }
+        record_ui_action("lock edge: apply cancelled (lock ci=%d %u MHz)", desired->lockCi,
+            plan.lockMHz);
+        set_profile_status_text("Apply cancelled. Nothing was changed.");
+        return true;
+    }
+    curve_plan_appendf(message, kMessageSize, "\n\nYes: set the %s to %u MHz.\nNo: apply the"
+        " %s at %u MHz anyway.\nCancel: change nothing.", lockNoun, o.clockMHz, lockNoun,
+        plan.lockMHz);
+    const int answer = gc_message_box(g_app.hMainWnd, message, "Adjust Lock",
+        MB_YESNOCANCEL | MB_ICONQUESTION);
+    if (answer == IDNO) {
+        record_ui_action("lock edge: applying ci=%d at %u MHz as asked (limit %u MHz)",
+            desired->lockCi, plan.lockMHz, o.limitMHz);
+        return false;
+    }
+    if (answer == IDYES) {
+        if (gui_curve_window_set_clock(desired, o.clockMHz)) {
+            record_ui_action("lock edge: set lock ci=%d to %u MHz (was %u, limit %u)",
+                desired->lockCi, o.clockMHz, plan.lockMHz, o.limitMHz);
+            set_profile_status_text("Lock set to %u MHz in the draft. Review, then press Apply.",
+                o.clockMHz);
+        } else {
+            gc_message_box(g_app.hMainWnd, "The lock clock could not be placed in the editor, so"
+                " the draft was not changed. Refresh and try again.", "Adjust Lock",
+                MB_OK | MB_ICONWARNING);
+        }
+        return true;
+    }
+    record_ui_action("lock edge offer cancelled (lock ci=%d %u MHz)", desired->lockCi,
+        plan.lockMHz);
+    set_profile_status_text("Apply cancelled. Nothing was changed.");
+    return true;
+}
+
 // Every changed point must have an editor row before anything is typed, so an
 // accepted repair is all-or-nothing.
 static bool gui_curve_prepare_rows(const CurvePrefixRepair& repair, int* rows) {
@@ -171,7 +236,7 @@ GC_NOINLINE static bool gui_curve_prepare_intercept_apply(const DesiredSettings*
         apply_curve_plan_pre_write_input(desired, route, componentKHz, componentHz);
     const CurvePlanResult plan = curve_plan_evaluate(input);
     curve_plan_log(plan, "gui-draft", gui_curve_prepare_log_line);
-    if (plan.disposition != CURVE_PLAN_REFUSED) return false;
+    if (plan.disposition != CURVE_PLAN_REFUSED) return gui_curve_edge_intercept(desired, plan);
     bool provenPrefix = false;
     for (int k = 0; k < plan.issueCount; ++k) {
         if (plan.issues[k].reason == CURVE_PLAN_REASON_PREFIX_ABOVE_PLATEAU &&

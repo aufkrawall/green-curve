@@ -941,7 +941,9 @@ Source anchors: `source/curve_feasibility_plan.h`,
   absolute tail to every tail point's range. `windowLowShown` is false when
   the low end is only the range model of an unmeasured tail (it is shown when
   the depth is measured or this very plan refuses the tail), so no message
-  presents an unverified lower bound.
+  presents an unverified lower bound. The window the user is shown and
+  offered is the hold window (`curve_plan_hold_window()`), 15 MHz inside
+  each limit; see "Stock-drift headroom" below.
 - **Windows integration.** `apply_curve_plan_anchor_is_writable()` (CT-02)
   and `apply_curve_plan_precheck_before_writes()` run before
   `ApplyClockCeilingGuard` and the reset (reset requests only; fresh
@@ -964,10 +966,14 @@ Source anchors: `source/curve_feasibility_plan.h`,
   offset range)"), always name the range source (NVML graphics range, P-state
   range, the application's +/-1000 MHz fallback, or "measured driver limit"),
   end anchor and tail refusals with the window sentence
-  (`curve_plan_append_window()`: "At 800 mV a flat tail is possible from X to
-  Y MHz", "... up to Y MHz", or "No flat tail is possible at 800 mV (it needs
-  at least X MHz, 800 mV reaches at most Y MHz)"; low end rounded up, high end
-  floored), name the pin when it would hold the clock the flatten cannot
+  (`curve_plan_append_window()`: "At 825 mV a flat tail holds from 2197 to
+  2494 MHz (15 MHz inside its 2182..2509 MHz limits, for temperature
+  drift)", "... holds up to Y MHz (15 MHz below its Z MHz limit, ...)",
+  "... fits only from X to Y MHz, too
+  narrow to hold when the stock clock drifts with temperature", or "No flat
+  tail is possible at 800 mV (it needs at least X MHz, 800 mV reaches at most
+  Y MHz)"; raw limits: low end rounded up, high end floored; the hold window
+  adds the headroom to those), name the pin when it would hold the clock the flatten cannot
   ("Pin (hard lock) can hold ..."), append exact Hz when a sub-MHz range
   overrun rounds to the same integer MHz as the limit (never for a uniform
   tail, whose "target" is an estimate), and append "Nothing was changed." only
@@ -1091,8 +1097,10 @@ value), `source/vf_tail_floor_runtime.h` (Windows lifetime, `config.ini`
   effective=... spread=... reached=...`, `tail floor: measurement
   learned|cleared|unchanged`, `tail floor: loaded|learned|adopted from service
   ...`, `curve-plan: ... tailFloor=... measured=... window=[model:]X..Y MHz
-  pinFits=...`, `curve-window: phase=gui-draft ...`, `curve target mismatch:
-  ci=... stockKnown=...`, `lock tooltip: ci=... flattenLow=... high=...`.
+  hold=[none:|narrow:]X..Y MHz edge=high|low|none pinFits=... pinHolds=...`,
+  `curve-window: phase=gui-draft ...` (`edge=...` for the edge offer),
+  `curve target mismatch: ci=... stockKnown=... liveMinusProgrammed=...`,
+  `lock tooltip: ci=... flattenLow=... high=...`.
 - **Open questions / stale-risk:** the depth is reasoned to be the driver's
   per-point offset clamp at the scalar range minimum (-1000 MHz plus one
   7.5 MHz bin); whether it also holds for points outside a flatten tail is
@@ -1100,6 +1108,55 @@ value), `source/vf_tail_floor_runtime.h` (Windows lifetime, `config.ini`
   not measure or use the depth yet (its daemon publishes an all-zero v41
   record); only the shared messages changed there. Hardware confirmation of
   the end-to-end path (learn, refuse before writes, GUI offer) is pending.
+
+## Stock-drift headroom (2026-12-08)
+
+Source anchors: `source/vf_stock_drift_policy.h` (`VF_STOCK_DRIFT_MARGIN_KHZ`),
+`curve_plan_hold_window()` / `curve_plan_lock_edge()` in
+`source/curve_feasibility_message.h`, `CurvePlanResult.pinHolds`
+(`curve_plan_set_window()`), `curve_plan_edge_offer()` /
+`curve_plan_format_edge_message()` / `curve_anchor_window_describe()` in
+`source/curve_plan_suggestion.h`, `gui_curve_edge_intercept()` in
+`source/ui_curve_prepare.cpp`, `tests/vf_tail_floor_tests.cpp` (14740-14759).
+
+- **Observation.** RTX 5070: the window offer moved a 2600 MHz flat tail at
+  825 mV to the window top, 2507 MHz (post-reset stock 1507 + the +1000 MHz
+  maximum). The driver read +1000 MHz back on the anchor, but the point
+  landed at 2497 MHz: its stock clock had fallen to 1497 MHz during the Apply
+  (the GPU had dropped to its idle memory clock), the correction loop wanted
+  +1010 MHz and was clamped, and verification (8 MHz tolerance) undid the
+  Apply. The same point read 1509.666 and 1507 MHz on idle reads; 925 mV flat
+  tails alternate between 2947 and 2962 MHz.
+- **Rule.** Every window limit is a stock clock plus an offset limit, so it
+  moves with that stock clock. What the user is shown and offered keeps
+  15 MHz inside each limit: the refusal sentence, the "Adjust Lock" clock
+  offer (top - 15 and bottom + 15, never a limit), the Pin offer
+  (`pinHolds`: anchor adjustment within `[min + 15, max - 15]` MHz) and the
+  hover text. A window narrower than that gets no clock offer ("fits only
+  ..., too narrow"). "No flat tail is possible" is still judged on the raw
+  limits.
+- **Edge offer.** The planner's verdict is unchanged: a lock inside the raw
+  window is representable. On manual Apply, a lock within the headroom of a
+  limit (`curve_plan_lock_edge()`; in a too-narrow window the nearer limit)
+  gets an "Adjust Lock" dialog: Yes sets the nearest clock with headroom, No
+  applies as asked, Cancel stops; with no such clock it only asks whether to
+  apply anyway. Only over exact stock evidence (unshaped live or the
+  transaction baseline): a shaped curve's base is an estimate whose error
+  can exceed 15 MHz, so it never warns there.
+- **Post-write text.** A point that carries a range limit and missed a
+  target the post-reset stock said was inside the range gets "... reached
+  only 2497 MHz instead of 2507 MHz: it already carries the +1000 MHz
+  maximum, and its stock clock fell from 1507 to 1497 MHz during the Apply
+  (it drifts with temperature). At most 2482 MHz holds there" (the stock the
+  driver used is live - programmed, exact when the whole offset applied);
+  the mirror case at the minimum says "rose" and "At least".
+- **Invariants:** the headroom never refuses a request and never changes a
+  write; it only shapes what is shown and offered. Pure and shared with
+  Linux (whose daemon has no GUI offer).
+- **Open questions / stale-risk:** 15 MHz is one observed bin; a GPU that
+  drifts more between the reset read and verification could still miss
+  inside the hold window (the failure text then names the drift). Whether
+  the idle memory-clock drop alone moves the curve is unverified.
 
 ## Apply pipeline
 

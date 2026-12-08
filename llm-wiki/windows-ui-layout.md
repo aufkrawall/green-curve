@@ -953,8 +953,9 @@ window yet.
   longer goes to the service: `gui_curve_window_intercept()` shows the
   planner message and the fix `curve_plan_suggest_fix()` derives from the
   plan's clock window (gpu-backend.md, "Clock window" and "Measured
-  flatten-tail depth"): set the lock to the nearest clock that works (a tail
-  bound gets 15 MHz of headroom for a temperature bin), or switch to Pin when
+  flatten-tail depth"): set the lock to the nearest clock that holds (15 MHz
+  inside either limit, gpu-backend.md "Stock-drift headroom"; a window
+  narrower than that gets no clock offer), or switch to Pin when
   the flatten tail cannot come down to the requested clock but the anchor can
   be pinned. Both possible: Yes/No/Cancel; one: Yes/No. "Set" types the anchor
   row's MHz field (moved by the same amount as the lock, so a tracked
@@ -963,15 +964,25 @@ window yet.
   Declining cancels the Apply. No offer: the request goes to the service,
   which refuses before any write. Diagnostic: `curve-window: phase=gui-draft
   ...`.
+- **Lock edge offer (2026-12-08).** A plan the planner accepts but whose lock
+  sits within 15 MHz of a window limit (`gui_curve_edge_intercept()`,
+  `curve_plan_edge_offer()`, exact stock evidence only) shows "Adjust Lock":
+  "2507 MHz at 825 mV is at the edge of what this lock can reach there
+  (2507 MHz). The stock clock moves ...". Yes types the nearest clock with
+  headroom (Apply stops for review), No continues the Apply as asked, Cancel
+  stops. In a window too narrow for any such clock it asks only "Apply ...
+  anyway?". Diagnostic: `curve-window: phase=gui-draft edge=high|low ...`;
+  the choice is a `lock edge: ...` UI action.
 - **Lock checkbox hover text (2026-12-08).** The lock tooltip text is
   supplied on demand (`LPSTR_TEXTCALLBACKA`, `WM_NOTIFY`/`TTN_GETDISPINFOA` in
   `ui_lock_window_tooltip.cpp`): the how-to plus that point's clock window
   (`curve_anchor_window_khz()` over the GUI's stock-base estimate, the VF range
   and the published flatten depth), e.g. "At 800 mV no flat tail is possible
   on this GPU: the tail cannot drop below 2182 MHz (measured driver limit), but
-  this point reaches at most 2162 MHz. A pin works up to 2162 MHz." Without a
-  measured depth it names only the upper end. Computed per hover, never per
-  snapshot.
+  this point reaches at most 2162 MHz. A pin holds up to 2147 MHz. These clocks
+  keep 15 MHz inside the limits, since the stock clock drifts with
+  temperature." The clocks it names keep that headroom; without a measured
+  depth it names only the upper end. Computed per hover, never per snapshot.
 - Gates: the intercept precedes `gui_mutation_queue_apply()`; the file names
   no writer (`gui_mutation_queue_`, `apply_desired_settings`, `nvapi_`,
   `nvml_`, `service_request_`).

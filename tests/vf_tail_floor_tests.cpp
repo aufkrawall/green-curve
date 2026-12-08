@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 aufkrawall
 // SPDX-License-Identifier: MIT
 //
-// Measured flatten-tail depth, assertion codes 14630-14689: the measurement
-// from a flatten readback and its persisted record (vf_tail_floor_policy.h),
-// the v41 wire record (service_vf_tail_floor.h), the planner's clock window and
-// the messages and offers built from it (curve_feasibility_plan.h,
+// Measured flatten-tail depth, assertion codes 14630-14689 and 14740-14759:
+// the measurement from a flatten readback and its persisted record
+// (vf_tail_floor_policy.h), the v41 wire record (service_vf_tail_floor.h), the
+// planner's clock window, its stock-drift headroom (vf_stock_drift_policy.h)
+// and the messages and offers built from it (curve_feasibility_plan.h,
 // curve_feasibility_message.h, curve_plan_suggestion.h), and the post-write
 // mismatch text (curve_target_mismatch_message.h).
 //
@@ -269,14 +270,16 @@ int planner_cases() {
     // clock cannot help at 800 mV.
     r = plan_rtx(t, flatten_request(56, 1230), -1005000);
     if (r.disposition != CURVE_PLAN_REFUSED || !curve_plan_window_empty(r)) return 14667;
-    // 825 mV (ci 60, stock 1509.666 MHz): a flat tail works from 2182 to
-    // 2509 MHz.  Offer 2197 MHz (one temperature bin of headroom) or a pin.
+    // 825 mV (ci 60, stock 1509.666 MHz): a flat tail fits from 2182 to
+    // 2509 MHz and holds, with a temperature bin inside each limit, from 2197
+    // to 2494 MHz.  Offer 2197 MHz or a pin.
     if (t.curve[60].volt_uV != 825000u) return 14668;
     r = plan_rtx(t, flatten_request(60, 1600), -1005000);
     if (r.disposition != CURVE_PLAN_REFUSED || curve_plan_window_empty(r) ||
         curve_plan_window_low_mhz(r) != 2182 || curve_plan_window_high_mhz(r) != 2509) return 14668;
     curve_plan_format_message(r, true, message, sizeof(message));
-    if (!strstr(message, "At 825 mV a flat tail is possible from 2182 to 2509 MHz.") ||
+    if (!strstr(message, "At 825 mV a flat tail holds from 2197 to 2494 MHz (15 MHz inside its"
+                         " 2182..2509 MHz limits, for temperature drift).") ||
         !strstr(message, "Pin (hard lock) can hold 1600 MHz at 825 mV")) return 14669;
     s = curve_plan_suggest_fix(r);
     if (!s.setClock || s.clockMHz != 2197 || !s.usePin || s.pinMHz != 1600) return 14670;
@@ -286,10 +289,11 @@ int planner_cases() {
     // Anchor above range with no measurement: only the upper end is a fact.
     r = plan_rtx(t, flatten_request(56, 2400), 0);
     curve_plan_format_message(r, true, message, sizeof(message));
-    if (!strstr(message, "At 800 mV a flat tail is possible up to 2162 MHz.") ||
+    if (!strstr(message, "At 800 mV a flat tail holds up to 2147 MHz (15 MHz below its 2162 MHz"
+                         " limit, for temperature drift).") ||
         strstr(message, " from ")) return 14672;
     s = curve_plan_suggest_fix(r);
-    if (!s.setClock || s.clockMHz != 2162 || s.usePin) return 14673;
+    if (!s.setClock || s.clockMHz != 2147 || s.usePin) return 14673;
     // A pin is judged on its anchor alone: 1162 MHz at 800 mV pins fine.
     DesiredSettings pin = flatten_request(56, 1162);
     pin.lockMode = LOCK_MODE_HARD;
@@ -326,19 +330,24 @@ int window_helper_cases() {
                                                           1000000, -1005000);
     if (w60.flattenLowKHz * 1000 != r.windowLowHz || w60.highKHz * 1000 != r.windowHighHz)
         return 14681;
-    char text[320] = {};
+    // The tooltip's buffer (ui_lock_window_tooltip.cpp).
+    char text[384] = {};
     curve_anchor_window_describe(w, t.curve[56].volt_uV, text, sizeof(text));
     if (strcmp(text, "At 800 mV no flat tail is possible on this GPU: the tail cannot drop below"
                      " 2182 MHz (measured driver limit), but this point reaches at most 2162 MHz."
-                     " A pin works up to 2162 MHz.") != 0) return 14682;
+                     " A pin holds up to 2147 MHz. These clocks keep 15 MHz inside the limits,"
+                     " since the stock clock drifts with temperature.") != 0) return 14682;
     curve_anchor_window_describe(w60, t.curve[60].volt_uV, text, sizeof(text));
-    if (strcmp(text, "At 825 mV a flat tail works from 2182 to 2509 MHz (measured driver limit)."
-                     " A pin works up to 2509 MHz.") != 0) return 14683;
+    if (strcmp(text, "At 825 mV a flat tail holds from 2197 to 2494 MHz (measured driver limit)."
+                     " A pin holds up to 2494 MHz. These clocks keep 15 MHz inside the limits,"
+                     " since the stock clock drifts with temperature.") != 0) return 14683;
     // Unmeasured: the tail bound is only a model and is not shown.
     w = curve_anchor_window_khz(base, t.curve, 127, 56, -2500000, 1000000, 0);
     curve_anchor_window_describe(w, t.curve[56].volt_uV, text, sizeof(text));
     if (w.tailMeasured || w.flattenLowKnown ||
-        strcmp(text, "At 800 mV a flat tail or a pin works up to 2162 MHz.") != 0) return 14684;
+        strcmp(text, "At 800 mV a flat tail or a pin holds up to 2147 MHz. These clocks keep"
+                     " 15 MHz inside the limits, since the stock clock drifts with temperature.")
+            != 0) return 14684;
     // Outside the populated graphics domain: no window, no text.
     w = curve_anchor_window_khz(base, t.curve, 127, 127, -2500000, 1000000, -1005000);
     curve_anchor_window_describe(w, 0, text, sizeof(text));
@@ -403,6 +412,164 @@ int mismatch_cases() {
     return 0;
 }
 
+// 14740-14759: the window keeps the stock-drift headroom inside each limit
+// (vf_stock_drift_policy.h).  The 2026-12-08 log: 825 mV read 1507 MHz
+// stock, the window offer set the flat tail to its top, 2507 MHz, and the
+// point verified at 2497 MHz with the whole +1000 MHz programmed -- its stock
+// clock had fallen to 1497 MHz during the Apply.
+int drift_cases() {
+    static Table t;
+    rtx5070_stock(&t);
+    t.curve[60].freq_kHz = 1507000u;
+    char message[512];
+    // The refusal now offers 15 MHz under the top, never the top itself.
+    CurvePlanResult r = plan_rtx(t, flatten_request(60, 2600), -1005000);
+    CurvePlanSuggestion s = curve_plan_suggest_fix(r);
+    if (r.disposition != CURVE_PLAN_REFUSED || curve_plan_window_high_mhz(r) != 2507 ||
+        !s.setClock || s.clockMHz != 2492 || s.usePin) return 14740;
+    // 2507 MHz is inside the range, so the plan accepts it -- and the Apply
+    // warns that it sits at the edge, offering 2492 MHz.
+    r = plan_rtx(t, flatten_request(60, 2507), -1005000);
+    CurvePlanEdgeOffer o = curve_plan_edge_offer(r);
+    if (r.disposition != CURVE_PLAN_REPRESENTABLE || curve_plan_lock_edge(r) != 1 ||
+        o.edge != 1 || o.limitMHz != 2507 || o.clockMHz != 2492) return 14741;
+    curve_plan_format_edge_message(r, o, message, sizeof(message));
+    if (strcmp(message, "2507 MHz at 825 mV is at the edge of what this lock can reach there"
+                        " (2507 MHz). The stock clock moves by up to 15 MHz with temperature"
+                        " between reading and applying, so the lock may verify lower than asked"
+                        " and the Apply be undone. At 825 mV a flat tail holds from 2197 to"
+                        " 2492 MHz (15 MHz inside its 2182..2507 MHz limits, for temperature"
+                        " drift).") != 0)
+        return 14742;
+    // Boundaries: 2492 MHz keeps the headroom, 2493 MHz does not.
+    if (curve_plan_edge_offer(plan_rtx(t, flatten_request(60, 2492), -1005000)).edge != 0 ||
+        curve_plan_edge_offer(plan_rtx(t, flatten_request(60, 2493), -1005000)).edge != 1)
+        return 14743;
+    // The measured tail bound is a limit too: 2190 MHz is 8 MHz above it.
+    r = plan_rtx(t, flatten_request(60, 2190), -1005000);
+    o = curve_plan_edge_offer(r);
+    if (r.disposition != CURVE_PLAN_REPRESENTABLE || o.edge != -1 || o.limitMHz != 2182 ||
+        o.clockMHz != 2197) return 14744;
+    curve_plan_format_edge_message(r, o, message, sizeof(message));
+    if (!strstr(message, "2190 MHz at 825 mV is at the edge of how low this lock can go there"
+                         " (2182 MHz).") || !strstr(message, "may verify higher than asked"))
+        return 14745;
+    if (curve_plan_edge_offer(plan_rtx(t, flatten_request(60, 2197), -1005000)).edge != 0)
+        return 14746;
+    // An unmeasured tail bound is a model: no low edge is claimed from it.
+    if (curve_plan_edge_offer(plan_rtx(t, flatten_request(60, 2190), 0)).edge != 0) return 14747;
+    // A shaped curve's base is an estimate: no 15 MHz warning from it.
+    const DesiredSettings atTop = flatten_request(60, 2507);  // the input keeps a pointer
+    CurvePlanInput shaped = plan_input_windows(t, atTop,
+        CURVE_PLAN_EVIDENCE_LIVE_SHAPED_ESTIMATE, nvml_range(-2500, 1000));
+    shaped.tailFloorKHz = -1005000;
+    r = curve_plan_evaluate(shaped);
+    if (r.disposition != CURVE_PLAN_REPRESENTABLE || curve_plan_lock_edge(r) != 1 ||
+        curve_plan_edge_offer(r).edge != 0) return 14748;
+    // A pin at the top has no headroom either; a pin with headroom holds.
+    DesiredSettings pin = flatten_request(60, 2500);
+    pin.lockMode = LOCK_MODE_HARD;
+    CurvePlanInput pinIn = plan_input_windows(t, pin, CURVE_PLAN_EVIDENCE_UNSHAPED_LIVE,
+                                              nvml_range(-2500, 1000));
+    pinIn.tailStrategy = CURVE_PLAN_TAIL_ANCHOR_ONLY;
+    pinIn.tailFloorKHz = -1005000;
+    r = curve_plan_evaluate(pinIn);
+    o = curve_plan_edge_offer(r);
+    if (r.disposition != CURVE_PLAN_REPRESENTABLE || !r.pinFits || r.pinHolds ||
+        o.edge != 1 || o.clockMHz != 2492) return 14749;
+    pin.lockMHz = 2400;  // pinIn.desired points at `pin`
+    r = curve_plan_evaluate(pinIn);
+    if (!r.pinFits || !r.pinHolds || curve_plan_edge_offer(r).edge != 0) return 14750;
+    // A window narrower than the headroom (ci 57 reaching 2190 MHz against a
+    // 2182 MHz tail): no clock is offered, only a pin where it holds.
+    static Table n;
+    rtx5070_stock(&n);
+    n.curve[57].freq_kHz = 1190000u;
+    r = plan_rtx(n, flatten_request(57, 1500), -1005000);
+    s = curve_plan_suggest_fix(r);
+    curve_plan_format_message(r, true, message, sizeof(message));
+    if (r.disposition != CURVE_PLAN_REFUSED || curve_plan_window_empty(r) ||
+        curve_plan_hold_window(r).holds || s.setClock || !s.usePin) return 14751;
+    char volt[48];
+    snprintf(volt, sizeof(volt), "At %u mV a flat tail fits only from 2182 to 2190 MHz,",
+             n.curve[57].volt_uV / 1000u);
+    if (!strstr(message, volt) ||
+        !strstr(message, "too narrow to hold when the stock clock drifts with temperature."))
+        return 14752;
+    // Inside it every clock is near a limit (the nearer one counts) and
+    // nothing has headroom: the Apply only asks whether to go ahead.
+    r = plan_rtx(n, flatten_request(57, 2183), -1005000);
+    o = curve_plan_edge_offer(r);
+    if (r.disposition != CURVE_PLAN_REPRESENTABLE || o.edge != -1 || o.limitMHz != 2182 ||
+        o.clockMHz != 0 || r.pinHolds) return 14753;
+    r = plan_rtx(n, flatten_request(57, 2189), -1005000);
+    o = curve_plan_edge_offer(r);
+    if (o.edge != 1 || o.limitMHz != 2190 || o.clockMHz != 0) return 14754;
+    // The hover text agrees.
+    long long base[VF_NUM_POINTS] = {};
+    for (int i = 0; i < VF_NUM_POINTS; ++i) base[i] = n.curve[i].freq_kHz;
+    char text[384] = {};
+    curve_anchor_window_describe(curve_anchor_window_khz(base, n.curve, 127, 57, -2500000,
+        1000000, -1005000), n.curve[57].volt_uV, text, sizeof(text));
+    if (!strstr(text, "a flat tail fits only from 2182 to 2190 MHz (measured driver limit), too"
+                      " narrow to hold through temperature drift. A pin holds up to 2175 MHz."))
+        return 14755;
+    // The refusal with the longer window sentence still leaves room for the
+    // recovery sentence in the service's 512-byte response.
+    r = plan_rtx(t, flatten_request(60, 1600), -1005000);
+    curve_plan_format_message(r, false, message, sizeof(message));
+    if (strlen(message) + strlen(" " GC_APPLY_RECOVERY_VERIFIED_TEXT ".") >= 480) return 14756;
+    return 0;
+}
+
+// 14757-14759: the post-write text when a point carries a range limit and its
+// stock clock moved during the Apply.
+int drift_mismatch_cases() {
+    char text[512] = {};
+    CurveTargetMismatch m = {};
+    m.ci = 60;
+    m.lockTail = true;
+    m.voltMV = 825;
+    m.actualMHz = 2497;
+    m.targetMHz = 2507;
+    m.stockKnown = true;
+    m.stockKHz = 1507000;
+    m.liveKHz = 2497000;
+    m.programmedKHz = 1000000;
+    m.rangeKnown = true;
+    m.rangeMinKHz = -2500000;
+    m.rangeMaxKHz = 1000000;
+    curve_target_mismatch_format(m, text, sizeof(text));
+    if (strcmp(text, "The flat tail point at 825 mV reached only 2497 MHz instead of 2507 MHz:"
+                     " it already carries the +1000 MHz maximum, and its stock clock fell from"
+                     " 1507 to 1497 MHz during the Apply (it drifts with temperature). At most"
+                     " 2482 MHz holds there") != 0) return 14757;
+    // Without the baseline the target is simply beyond the maximum.
+    m.stockKnown = false;
+    curve_target_mismatch_format(m, text, sizeof(text));
+    if (!strstr(text, "cannot reach 2507 MHz: that is 1010 MHz above its base 1497 MHz"))
+        return 14758;
+    // The mirror case at the minimum (a driver that honours the whole depth).
+    CurveTargetMismatch low = {};
+    low.ci = 30;
+    low.voltMV = 700;
+    low.actualMHz = 995;
+    low.targetMHz = 980;
+    low.stockKnown = true;
+    low.stockKHz = 3480000;
+    low.liveKHz = 995000;
+    low.programmedKHz = -2500000;
+    low.rangeKnown = true;
+    low.rangeMinKHz = -2500000;
+    low.rangeMaxKHz = 1000000;
+    curve_target_mismatch_format(low, text, sizeof(text));
+    if (strcmp(text, "VF point 30 at 700 mV stays at 995 MHz instead of 980 MHz: it already"
+                     " carries the -2500 MHz minimum, and its stock clock rose from 3480 to"
+                     " 3495 MHz during the Apply (it drifts with temperature). At least 1010 MHz"
+                     " holds there") != 0) return 14759;
+    return 0;
+}
+
 }  // namespace
 
 int run_vf_tail_floor_tests() {
@@ -412,5 +579,7 @@ int run_vf_tail_floor_tests() {
     if (int failure = planner_cases()) return failure;
     if (int failure = window_helper_cases()) return failure;
     if (int failure = mismatch_cases()) return failure;
+    if (int failure = drift_cases()) return failure;
+    if (int failure = drift_mismatch_cases()) return failure;
     return 0;
 }

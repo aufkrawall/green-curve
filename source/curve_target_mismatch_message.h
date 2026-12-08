@@ -16,6 +16,8 @@
 
 #include <stdio.h>
 
+#include "vf_stock_drift_policy.h"
+
 struct CurveTargetMismatch {
     int ci;
     bool lockTail;
@@ -60,6 +62,39 @@ static inline void curve_target_mismatch_format(const CurveTargetMismatch& m,
             label, m.actualMHz, m.targetMHz, -curve_target_mismatch_mhz(appliedKHz),
             (unsigned int)curve_target_mismatch_mhz(baseKHz),
             curve_target_mismatch_mhz(m.programmedKHz));
+        return;
+    }
+    // The point already carries a range limit and the target was inside the
+    // range over the stock clock read before the write: the stock clock moved
+    // by the time the driver applied it (vf_stock_drift_policy.h).  The driver
+    // applied the whole offset here, so live - programmed is the stock clock
+    // it used.  Name the clock that keeps the headroom from the new limit.
+    const long long margin = VF_STOCK_DRIFT_MARGIN_KHZ;
+    const long long movedKHz = m.liveKHz - m.programmedKHz;
+    const bool atMax = m.rangeKnown && m.programmedKHz >= m.rangeMaxKHz &&
+        m.actualMHz < m.targetMHz && requiredKHz <= m.rangeMaxKHz;
+    const bool atMin = m.rangeKnown && m.programmedKHz <= m.rangeMinKHz &&
+        m.actualMHz > m.targetMHz && requiredKHz >= m.rangeMinKHz;
+    if (atMax || atMin) {
+        const char* reached = atMax ? "reached only" : "stays at";
+        const long long holdKHz = atMax ? movedKHz + m.rangeMaxKHz - margin
+                                        : movedKHz + m.rangeMinKHz + margin;
+        char stockText[96] = {};
+        if (m.stockKnown && curve_target_mismatch_mhz(movedKHz) != curve_target_mismatch_mhz(baseKHz))
+            snprintf(stockText, sizeof(stockText), "its stock clock %s from %u to %u MHz",
+                movedKHz < baseKHz ? "fell" : "rose",
+                (unsigned int)curve_target_mismatch_mhz(baseKHz),
+                (unsigned int)curve_target_mismatch_mhz(movedKHz));
+        else
+            snprintf(stockText, sizeof(stockText), "its stock clock was %u MHz",
+                (unsigned int)curve_target_mismatch_mhz(movedKHz));
+        snprintf(out, outSize,
+            "%s %s %u MHz instead of %u MHz: it already carries the %+d MHz %s, and %s during"
+            " the Apply (it drifts with temperature). %s %u MHz holds there",
+            label, reached, m.actualMHz, m.targetMHz,
+            curve_target_mismatch_mhz(atMax ? m.rangeMaxKHz : m.rangeMinKHz),
+            atMax ? "maximum" : "minimum", stockText, atMax ? "At most" : "At least",
+            holdKHz > 0 ? (unsigned int)curve_target_mismatch_mhz(holdKHz) : 0u);
         return;
     }
     if (m.rangeKnown && requiredKHz < m.rangeMinKHz) {

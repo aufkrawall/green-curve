@@ -39,9 +39,6 @@ enum {
     // A tail point within this of the plateau collapsed onto it and carries
     // no depth evidence (the strict lock-tail verification tolerance).
     VF_TAIL_FLOOR_PLATEAU_TOL_KHZ = 8000,
-    // Headroom a suggested clock keeps above a measured bound: one observed
-    // temperature bin between two consecutive applies on the same GPU.
-    VF_TAIL_FLOOR_SUGGEST_MARGIN_KHZ = 15000,
 };
 
 struct VfTailFloorMeasurement {
