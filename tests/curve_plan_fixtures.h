@@ -84,6 +84,44 @@ void rtx_stock(Table* t, int rampStart) {
     }
 }
 
+// ---- RTX 5070 stock readback (2026-12-08) --------------------------------
+// Stock 1162 MHz at 800 mV (ci 56), 2205 at 875 mV (ci 68), 2452 at 920 mV
+// (ci 75) and 3187 at 1240 mV (ci 126); see tests/vf_tail_floor_tests.cpp.
+void tail_floor_segment(Table* t, int a, int b, unsigned int fa, unsigned int fb) {
+    for (int i = a; i <= b; ++i)
+        t->curve[i].freq_kHz = fa + (unsigned int)((long long)(fb - fa) * (i - a) / (b - a));
+}
+
+void rtx5070_stock(Table* t) {
+    rtx_stock(t, 45);
+    tail_floor_segment(t, 45, 56, 202000u, 1162000u);
+    tail_floor_segment(t, 56, 68, 1162000u, 2205000u);
+    tail_floor_segment(t, 68, 75, 2205000u, 2452000u);
+    tail_floor_segment(t, 75, 126, 2452000u, 3187000u);
+}
+
+DesiredSettings flatten_request(int lockCi, unsigned int lockMHz);
+
+// The 820 mV case: stock 1245/1335/1425/1507 MHz at 810/815/820/825 mV
+// (815 mV assumed), and a 2600 MHz flat tail at 820 mV (ci 59) with 2540 and
+// 2570 MHz typed at 810 and 815 mV, every one beyond the +1000 MHz maximum.
+void point_limit_fixture(Table* t) {
+    rtx5070_stock(t);
+    t->curve[57].freq_kHz = 1245000u;
+    t->curve[58].freq_kHz = 1335000u;
+    t->curve[59].freq_kHz = 1425000u;
+    t->curve[60].freq_kHz = 1507000u;
+}
+
+DesiredSettings point_limit_request() {
+    DesiredSettings d = flatten_request(59, 2600);
+    d.hasCurvePoint[57] = true;
+    d.curvePointMHz[57] = 2540;
+    d.hasCurvePoint[58] = true;
+    d.curvePointMHz[58] = 2570;
+    return d;
+}
+
 DesiredSettings flatten_request(int lockCi, unsigned int lockMHz) {
     DesiredSettings d = {};
     d.hasLock = true;

@@ -34,13 +34,16 @@ GC_NOINLINE static void gui_lock_tooltip_window_text(int vi, char* out, size_t o
     for (int i = 0; i < VF_NUM_POINTS; ++i) baseKHz[i] = curve_stock_base_khz_for_point(i);
     const VfOffsetRange range = vf_offset_range_current();
     const int tailFloorKHz = vf_tail_floor_current_khz();  // no I/O on hover
-    const CurveAnchorWindow w = curve_anchor_window_khz(baseKHz, g_app.curve,
+    CurveAnchorWindow w = curve_anchor_window_khz(baseKHz, g_app.curve,
         g_app.vfFloorBinding.floor.graphicsEnd, ci, range.minKHz, range.maxKHz, tailFloorKHz);
+    // Over a curve that carries offsets the base is an estimate: the clocks
+    // keep its error too, the same headroom Apply's offer keeps there.
+    w.estimated = g_app.stockBaseEstimate.valid && g_app.stockBaseEstimate.shaped;
     curve_anchor_window_describe(w, g_app.curve[ci].volt_uV, out, outSize);
     debug_log_on_change("lock tooltip: ci=%d base=%lld kHz range=%d..%d tailFloor=%d kHz"
-                        " measured=%d flattenLow=%lld high=%lld kHz\n",
+                        " measured=%d estimated=%d flattenLow=%lld high=%lld kHz\n",
         ci, baseKHz[ci], range.minKHz, range.maxKHz, tailFloorKHz, w.tailMeasured ? 1 : 0,
-        w.flattenLowKHz, w.highKHz);
+        w.estimated ? 1 : 0, w.flattenLowKHz, w.highKHz);
 }
 
 // WM_NOTIFY from the lock tooltip.  Returns true when handled.

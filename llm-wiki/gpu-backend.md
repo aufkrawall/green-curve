@@ -913,7 +913,10 @@ Source anchors: `source/curve_feasibility_plan.h`,
 - **Evidence decides what is proven.** UNSHAPED_LIVE (every graphics offset
   zero and the scalar known to be zero) and TRANSACTION_BASELINE (the
   post-reset readback inside the apply) prove baseline-derived failures;
-  LIVE_SHAPED_ESTIMATE makes them conditional. Hard offset-range bounds
+  LIVE_SHAPED_ESTIMATE makes them conditional. STOCK_ESTIMATE (2026-12-08,
+  GUI only: the stock-base estimate of a shaped curve with zero offsets,
+  `curve_plan_estimate.h`) proves nothing either; it feeds only the GUI's
+  estimate offer (see "Stock-drift headroom"). Hard offset-range bounds
   (`ANCHOR_ABOVE_RANGE`, `ANCHOR_BELOW_RANGE`, `POINT_OUT_OF_RANGE`, and
   `TAIL_ABSOLUTE_TARGET`) are proven whenever the baseline is trusted (updated
   2026-11-19: the one-bin `beyondBin` gate applies only to frequency-vs-plateau
@@ -1122,7 +1125,9 @@ point limits: `CurvePlanPointLimit` (`curve_feasibility_plan.h`),
 `curve_plan_point_hold_mhz()` / `curve_plan_append_point_list()` /
 `curve_plan_describe_further_issue()` (`curve_feasibility_message.h`),
 `curve_plan_suggest_point_fixes()` / `curve_plan_suggestion_replan()`
-(`curve_plan_suggestion.h`).
+(`curve_plan_suggestion.h`); estimate offers: `source/curve_plan_estimate.h`,
+`curve_plan_estimate_clear_miss()`, `gui_curve_estimate_intercept()`,
+`tests/curve_plan_estimate_tests.cpp` (14780-14797).
 
 - **Observation.** RTX 5070: the window offer moved a 2600 MHz flat tail at
   825 mV to the window top, 2507 MHz (post-reset stock 1507 + the +1000 MHz
@@ -1176,6 +1181,18 @@ point limits: `CurvePlanPointLimit` (`curve_feasibility_plan.h`),
   longest recovery sentence the service appends to its 512-byte result);
   what does not fit is counted as before ("N further constraints also
   fail"), so the outcome sentence is never cut off.
+- **Offers over a stock estimate.** On a curve that carries offsets the GUI
+  plans over its stock-base estimate (`VfStockBaseEstimate`, which now marks
+  `guessed[]` points interpolated without the aligned snapshot). The plan's
+  evidence `STOCK_ESTIMATE` proves nothing; `curve_plan_hold_margin_mhz()`
+  adds `VF_STOCK_ESTIMATE_MARGIN_KHZ` (30 MHz, about the estimate's own
+  15 MHz cache tolerance plus alignment) to the drift headroom, so window,
+  point and hover clocks keep 45 MHz and the text says "estimated";
+  `curve_plan_suggest_fix()` offers only when every issue is a lock or point
+  issue missing its estimated limit by more than 30 MHz
+  (`curve_plan_estimate_clear_miss()`), never a pin. Not used without a
+  usable estimate (a guessed graphics base, a separate graphics clock offset
+  or no estimate). The service's exact post-reset check is unchanged.
 - **Invariants:** the headroom never refuses a request and never changes a
   write; it only shapes what is shown and offered. Pure and shared with
   Linux (whose daemon has no GUI offer).

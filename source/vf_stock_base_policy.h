@@ -70,6 +70,10 @@ struct VfStockBaseEstimate {
     int clampedTailCount;
     int firstClampedTailCi;
     long long baseKHz[VF_NUM_POINTS];
+    // The base is a guess: interpolated between clean neighbours or bounded
+    // from one, with no aligned stock snapshot to take it from.  False for a
+    // clean point's live - offset and for a value from the aligned snapshot.
+    bool guessed[VF_NUM_POINTS];
 };
 
 // Observe a live curve snapshot and capture it when genuinely unshaped.
@@ -363,6 +367,7 @@ static inline VfStockBaseEstimate vf_estimate_stock_base(
             if (est < 0) est = 0;
             out.usedCachedStock = true;
         } else {
+            out.guessed[ci] = true;
             int loCi = -1;
             for (int j = k - 1; j >= 0; --j) {
                 if (!unreliable[writable[j]]) { loCi = writable[j]; break; }

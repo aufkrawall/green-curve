@@ -72,6 +72,10 @@ enum CurvePlanEvidence {
     CURVE_PLAN_EVIDENCE_LIVE_SHAPED_ESTIMATE = 1,
     CURVE_PLAN_EVIDENCE_UNSHAPED_LIVE = 2,
     CURVE_PLAN_EVIDENCE_TRANSACTION_BASELINE = 3,
+    // GUI only: the curve passed is the stock-base estimate of a shaped curve
+    // (vf_stock_base_policy.h) with zero offsets.  It proves nothing; it only
+    // lets the GUI offer clocks for a clear miss (curve_plan_estimate.h).
+    CURVE_PLAN_EVIDENCE_STOCK_ESTIMATE = 4,
 };
 
 // Where the VF point range came from.  A policy fallback is a range the
@@ -268,6 +272,7 @@ static inline const char* curve_plan_evidence_name(CurvePlanEvidence e) {
         case CURVE_PLAN_EVIDENCE_LIVE_SHAPED_ESTIMATE: return "live-shaped-estimate";
         case CURVE_PLAN_EVIDENCE_UNSHAPED_LIVE: return "unshaped-live";
         case CURVE_PLAN_EVIDENCE_TRANSACTION_BASELINE: return "transaction-baseline";
+        case CURVE_PLAN_EVIDENCE_STOCK_ESTIMATE: return "stock-estimate";
         default: return "unknown";
     }
 }

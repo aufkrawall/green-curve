@@ -14,7 +14,9 @@
 // failing too, changing the clocks would only trade one refusal for another.
 // Typed points move to the clock that holds there, together with the lock's
 // clock; the GUI re-plans that request (curve_plan_suggestion_replan()) and
-// offers it only when the planner no longer refuses it.  An accepted lock
+// offers it only when the planner no longer refuses it.  Over a stock
+// estimate (curve_plan_estimate.h) only clear misses get an offer, its clocks
+// keep the estimate's error as extra headroom, and nothing is pinned.  An accepted lock
 // closer to a window limit than the stock clock drifts gets an edge offer
 // instead (curve_plan_edge_offer()); the user may still apply it as asked.
 
@@ -49,10 +51,12 @@ static inline bool curve_plan_suggestion_any(const CurvePlanSuggestion& s) {
 static inline bool curve_plan_suggest_point_fixes(const CurvePlanResult& r,
                                                   CurvePlanSuggestion* s) {
     if (r.pointLimitOmitted > 0) return false;
+    const bool estimated = curve_plan_estimated(r);
     for (int k = 0; k < r.pointLimitCount; ++k) {
         const CurvePlanPointLimit& p = r.pointLimits[k];
-        const unsigned int hold = curve_plan_point_hold_mhz(p);
-        if (p.kind != CURVE_PLAN_POINT_ABSOLUTE || !p.proven || hold == 0) return false;
+        const unsigned int hold = curve_plan_point_hold_mhz(r, p);
+        if (p.kind != CURVE_PLAN_POINT_ABSOLUTE || (!p.proven && !estimated) || hold == 0)
+            return false;
         CurvePlanPointFix& f = s->pointFixes[s->pointFixCount++];
         f.ci = p.ci;
         f.voltUv = p.voltUv;
@@ -62,14 +66,50 @@ static inline bool curve_plan_suggest_point_fixes(const CurvePlanResult& r,
     return true;
 }
 
+// Over a stock estimate (CURVE_PLAN_EVIDENCE_STOCK_ESTIMATE): the issue
+// misses its estimated limit by more than the estimate's error, so the
+// request fails whichever way the estimate errs.
+static inline bool curve_plan_estimate_clear_miss(const CurvePlanResult& r,
+                                                  const CurvePlanIssue& i) {
+    const long long errHz = (long long)VF_STOCK_ESTIMATE_MARGIN_KHZ * 1000LL;
+    switch (i.reason) {
+        case CURVE_PLAN_REASON_ANCHOR_ABOVE_RANGE:
+            return i.adjustmentHz - i.limitHz > errHz;
+        case CURVE_PLAN_REASON_ANCHOR_BELOW_RANGE:
+            return i.limitHz - i.adjustmentHz > errHz;
+        case CURVE_PLAN_REASON_TAIL_UNREACHABLE:
+            return r.windowValid && r.windowLowShown && r.windowLowHz - r.lockHz > errHz;
+        case CURVE_PLAN_REASON_POINT_OUT_OF_RANGE:
+            if (r.pointLimitCount == 0 || r.pointLimitOmitted > 0) return false;
+            for (int k = 0; k < r.pointLimitCount; ++k) {
+                const CurvePlanPointLimit& p = r.pointLimits[k];
+                const long long reachHz = p.baseHz + p.limitHz;
+                const long long targetHz = (long long)p.targetMHz * 1000000LL;
+                const long long missHz = p.above ? targetHz - reachHz : reachHz - targetHz;
+                if (missHz <= errHz) return false;
+            }
+            return true;
+        default:
+            return false;
+    }
+}
+
 static inline CurvePlanSuggestion curve_plan_suggest_fix(const CurvePlanResult& r) {
     CurvePlanSuggestion s = {};
-    if (r.disposition != CURVE_PLAN_REFUSED || r.omittedIssues > 0) return s;
+    // Over a stock estimate nothing is proven: every issue must be one the
+    // offer fixes and a clear miss, and no pin is offered (Apply as asked
+    // takes the third button there).
+    const bool estimated = curve_plan_estimated(r);
+    if (estimated ? r.disposition != CURVE_PLAN_NEEDS_FRESH_BASELINE &&
+                    r.disposition != CURVE_PLAN_REFUSED
+                  : r.disposition != CURVE_PLAN_REFUSED) return s;
+    if (r.omittedIssues > 0) return s;
     bool lockIssue = false;
     bool pointIssue = false;
     for (int k = 0; k < r.issueCount; ++k) {
         const CurvePlanIssue& i = r.issues[k];
-        if (!i.proven) continue;
+        if (!i.proven && !estimated) continue;
+        if (estimated && !curve_plan_estimate_clear_miss(r, i)) return s;
         if (i.reason == CURVE_PLAN_REASON_POINT_OUT_OF_RANGE) {
             pointIssue = true;
             continue;
@@ -93,7 +133,7 @@ static inline CurvePlanSuggestion curve_plan_suggest_fix(const CurvePlanResult& 
             s.clockMHz = target;
         }
     }
-    if (s.pointFixCount == 0 && curve_plan_pin_would_hold(r)) {
+    if (s.pointFixCount == 0 && !estimated && curve_plan_pin_would_hold(r)) {
         s.usePin = true;
         s.pinMHz = r.lockMHz;
     }
@@ -144,6 +184,20 @@ static inline void curve_plan_format_point_fixes(const CurvePlanSuggestion& s, c
         curve_plan_appendf(out, outSize, "%s%u", k == 0 ? "" : k == n - 1 ? " and " : ", ",
             s.pointFixes[k].toMHz);
     curve_plan_appendf(out, outSize, " MHz");
+}
+
+// "the flat tail to 2410 MHz and the points at 810 and 815 mV to 2230 and
+// 2320 MHz": what taking the clock and point fixes sets (not the pin).
+static inline void curve_plan_format_fixes(const CurvePlanSuggestion& s, const char* lockNoun,
+                                           char* out, size_t outSize) {
+    if (!out || outSize == 0) return;
+    out[0] = 0;
+    char points[192] = {};
+    curve_plan_format_point_fixes(s, points, sizeof(points));
+    if (s.setClock)
+        curve_plan_appendf(out, outSize, "the %s to %u MHz", lockNoun ? lockNoun : "lock",
+            s.clockMHz);
+    if (points[0]) curve_plan_appendf(out, outSize, "%s%s", s.setClock ? " and " : "", points);
 }
 
 // A lock the plan accepts but that sits inside the drift headroom of one of
@@ -207,6 +261,9 @@ struct CurveAnchorWindow {
     long long highKHz;
     long long flattenLowKHz;
     long long pinLowKHz;
+    // Set by the caller when the base is the estimate of a shaped curve: the
+    // clocks then keep the estimate's error too, as Apply's offer does.
+    bool estimated;
 };
 
 static inline CurveAnchorWindow curve_anchor_window_khz(const long long* baseKHz,
@@ -240,7 +297,8 @@ static inline void curve_anchor_window_describe(const CurveAnchorWindow& w,
     if (!out || outSize == 0) return;
     out[0] = 0;
     if (!w.valid) return;
-    const unsigned int margin = VF_STOCK_DRIFT_MARGIN_KHZ / 1000;
+    const unsigned int margin = (unsigned int)((VF_STOCK_DRIFT_MARGIN_KHZ +
+        (w.estimated ? VF_STOCK_ESTIMATE_MARGIN_KHZ : 0)) / 1000);
     const unsigned int mv = voltUv / 1000u;
     const unsigned int high = curve_plan_floor_mhz(w.highKHz);
     const unsigned int holdHigh = high > margin ? high - margin : 0u;
@@ -272,9 +330,15 @@ static inline void curve_anchor_window_describe(const CurveAnchorWindow& w,
     } else {
         return;
     }
-    curve_plan_appendf(out, outSize,
-        " These clocks keep %u MHz inside the limits, since the stock clock drifts with"
-        " temperature.", margin);
+    if (w.estimated)
+        curve_plan_appendf(out, outSize,
+            " Estimated from this GPU's stock curve, since the curve carries offsets; these"
+            " clocks keep %u MHz inside the limits, for temperature drift and estimate error.",
+            margin);
+    else
+        curve_plan_appendf(out, outSize,
+            " These clocks keep %u MHz inside the limits, since the stock clock drifts with"
+            " temperature.", margin);
 }
 
 #endif  // GREEN_CURVE_CURVE_PLAN_SUGGESTION_H

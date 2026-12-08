@@ -22,10 +22,20 @@
 // limit (curve_plan_hold_window(), curve_anchor_window_describe()), and a
 // request closer than this to a limit is flagged before Apply instead of
 // refused: it may still hold, and the hard limit stays the planner's.
+//
+// Over a curve that carries offsets, the stock clocks are only estimated
+// (vf_stock_base_policy.h: a stock snapshot of this GPU aligned to the live
+// temperature, or a clean point's live - offset).  That estimate keeps up to
+// ~2 bins of error (its own cache tolerance is 15 MHz, plus the alignment),
+// so an estimate-based offer is made only for a request that misses an
+// estimated limit by more than VF_STOCK_ESTIMATE_MARGIN_KHZ, and the clocks it
+// offers keep that much more headroom (curve_plan_hold_margin_mhz()).
 
 enum {
     // One observed temperature bin between reads on the same GPU.
     VF_STOCK_DRIFT_MARGIN_KHZ = 15000,
+    // Error allowed for an estimated stock clock (about two bins).
+    VF_STOCK_ESTIMATE_MARGIN_KHZ = 30000,
 };
 
 #endif  // GREEN_CURVE_VF_STOCK_DRIFT_POLICY_H

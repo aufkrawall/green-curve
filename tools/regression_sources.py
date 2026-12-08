@@ -53,6 +53,7 @@ REGRESSION_SOURCES = (
     'curve_plan_tests.cpp',
     'curve_prefix_repair_tests.cpp',
     'vf_tail_floor_tests.cpp',
+    'curve_plan_estimate_tests.cpp',
     'profile_curve_assistance_tests.cpp',
     'profile_document_tests.cpp',
     'profile_document_contract_tests.cpp',

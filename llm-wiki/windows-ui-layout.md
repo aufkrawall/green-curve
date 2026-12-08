@@ -978,10 +978,23 @@ window yet.
   (e.g. a typed point inside the range but above the moved lock). The lock
   field is typed first (the only field that can refuse), then the point rows
   (all checked beforehand). UI actions: `lock window: set point ci=...`.
-  Offers need exact stock evidence: with anything programmed on the GPU
-  (curve offsets or a global offset) the GUI plan is an estimate, nothing is
-  refused there, and the service's post-reset check reports instead (same
-  text, no offer).
+  These offers need exact stock evidence; over a curve that carries offsets
+  see "Estimate offer" below.
+- **Estimate offer (2026-12-08).** With offsets programmed, the gui-draft
+  plan proves nothing (NEEDS_FRESH_BASELINE) and the service would reset
+  first; a refusal there leaves the GPU at defaults with no offer.
+  `gui_curve_estimate_intercept()` re-plans over the GUI's stock-base
+  estimate (`curve_plan_estimate.h`, evidence `stock-estimate`, logged as
+  `phase=gui-estimate` after a `curve-estimate: status=...` line) and offers
+  the same clock and point fixes, but only when (a) every graphics base is a
+  real reading or comes from the aligned stock snapshot (none guessed by
+  interpolation), (b) no separate graphics clock offset is active, (c) every
+  issue misses its estimated limit by more than 30 MHz
+  (`VF_STOCK_ESTIMATE_MARGIN_KHZ`), and (d) the fixed request re-plans
+  clean. Offered clocks keep 45 MHz inside the estimated limits (15 drift +
+  30 estimate). No pin offer. Always Yes/No/Cancel: Yes types the fixes, No
+  applies as asked (the service still decides after its reset), Cancel stops.
+  UI actions: `estimate offer: ...`.
 - **Lock edge offer (2026-12-08).** A plan the planner accepts but whose lock
   sits within 15 MHz of a window limit (`gui_curve_edge_intercept()`,
   `curve_plan_edge_offer()`, exact stock evidence only) shows "Adjust Lock":
@@ -1001,6 +1014,10 @@ window yet.
   keep 15 MHz inside the limits, since the stock clock drifts with
   temperature." The clocks it names keep that headroom; without a measured
   depth it names only the upper end. Computed per hover, never per snapshot.
+  Over a curve that carries offsets (`CurveAnchorWindow.estimated`) it keeps
+  the estimate offer's 45 MHz and ends "Estimated from this GPU's stock
+  curve, since the curve carries offsets; these clocks keep 45 MHz inside the
+  limits, for temperature drift and estimate error."
 - Gates: the intercept precedes `gui_mutation_queue_apply()`; the file names
   no writer (`gui_mutation_queue_`, `apply_desired_settings`, `nvapi_`,
   `nvml_`, `service_request_`).

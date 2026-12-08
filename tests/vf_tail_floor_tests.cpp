@@ -29,19 +29,6 @@
 
 namespace {
 
-void tail_floor_segment(Table* t, int a, int b, unsigned int fa, unsigned int fb) {
-    for (int i = a; i <= b; ++i)
-        t->curve[i].freq_kHz = fa + (unsigned int)((long long)(fb - fa) * (i - a) / (b - a));
-}
-
-void rtx5070_stock(Table* t) {
-    rtx_stock(t, 45);
-    tail_floor_segment(t, 45, 56, 202000u, 1162000u);
-    tail_floor_segment(t, 56, 68, 1162000u, 2205000u);
-    tail_floor_segment(t, 68, 75, 2205000u, 2452000u);
-    tail_floor_segment(t, 75, 126, 2452000u, 3187000u);
-}
-
 // The readback after the uniform tail write at `lockCi`: every tail point
 // `depthKHz` below stock, never below the plateau (the driver's monotonic rule).
 void after_flatten(const Table& stock, int lockCi, unsigned int lockKHz, long long depthKHz,
@@ -571,25 +558,7 @@ int drift_mismatch_cases() {
     return 0;
 }
 
-// The 2026-12-08 820 mV case: a flat tail at 2600 MHz (ci 59) with 2540 and
-// 2570 MHz typed at 810 and 815 mV, every one beyond the +1000 MHz maximum.
-void point_limit_fixture(Table* t) {
-    rtx5070_stock(t);
-    t->curve[57].freq_kHz = 1245000u;
-    t->curve[58].freq_kHz = 1335000u;
-    t->curve[59].freq_kHz = 1425000u;
-    t->curve[60].freq_kHz = 1507000u;
-}
-
-DesiredSettings point_limit_request() {
-    DesiredSettings d = flatten_request(59, 2600);
-    d.hasCurvePoint[57] = true;
-    d.curvePointMHz[57] = 2540;
-    d.hasCurvePoint[58] = true;
-    d.curvePointMHz[58] = 2570;
-    return d;
-}
-
+// The 2026-12-08 820 mV case (point_limit_fixture(), curve_plan_fixtures.h).
 CurvePlanResult replan_rtx(const Table& t, const DesiredSettings& d, const CurvePlanSuggestion& s,
                            const int* componentKHz = nullptr) {
     CurvePlanInput in = plan_input_windows(t, d, CURVE_PLAN_EVIDENCE_UNSHAPED_LIVE,
@@ -612,8 +581,8 @@ int point_limit_cases() {
         !find_issue(r, CURVE_PLAN_REASON_POINT_OUT_OF_RANGE)) return 14760;
     if (r.pointLimitCount != 2 || r.pointLimitOmitted != 0 || r.pointLimits[0].ci != 57 ||
         !r.pointLimits[0].above || curve_plan_point_reach_mhz(r.pointLimits[0]) != 2245 ||
-        curve_plan_point_hold_mhz(r.pointLimits[0]) != 2230 ||
-        curve_plan_point_hold_mhz(r.pointLimits[1]) != 2320) return 14761;
+        curve_plan_point_hold_mhz(r, r.pointLimits[0]) != 2230 ||
+        curve_plan_point_hold_mhz(r, r.pointLimits[1]) != 2320) return 14761;
     // The message names both points instead of "1 further constraint", and
     // still ends with its outcome inside the service's 512-byte result.
     char message[512];

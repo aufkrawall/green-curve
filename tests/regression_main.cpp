@@ -1134,6 +1134,9 @@ int run_live_sensor_tests();
 // Measured flatten-tail depth, the planner's clock window, its offers and the
 // v41 record (tests/vf_tail_floor_tests.cpp, 14630-14689).
 int run_vf_tail_floor_tests();
+// Lock and point offers over the stock estimate of a curve that carries
+// offsets (tests/curve_plan_estimate_tests.cpp, 14780-14799).
+int run_curve_plan_estimate_tests();
 // Live sensor strip formatter and the TUI header row
 // (tests/tui_sensor_strip_tests.cpp, 14600-14629).
 int run_tui_sensor_strip_tests();
@@ -2961,6 +2964,10 @@ static int run_all_tests(int argc, char** argv) {
     if (int tailFloorFailure = run_vf_tail_floor_tests()) {
         fprintf(stderr, "Flatten tail floor regression failed: %d\n", tailFloorFailure);
         return tailFloorFailure;
+    }
+    if (int estimateFailure = run_curve_plan_estimate_tests()) {
+        fprintf(stderr, "Curve plan stock-estimate regression failed: %d\n", estimateFailure);
+        return estimateFailure;
     }
     if (int sensorStripFailure = run_tui_sensor_strip_tests()) {
         fprintf(stderr, "TUI sensor strip regression failed: %d\n", sensorStripFailure);

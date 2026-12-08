@@ -77,10 +77,31 @@ struct CurvePlanHoldWindow {
     unsigned int highMHz;
 };
 
+static inline bool curve_plan_estimated(const CurvePlanResult& r) {
+    return r.evidence == CURVE_PLAN_EVIDENCE_STOCK_ESTIMATE;
+}
+
+// Headroom kept inside every limit shown or offered: the stock drift, plus
+// the estimate's own error when the limits rest on a stock estimate.
+static inline unsigned int curve_plan_hold_margin_mhz(const CurvePlanResult& r) {
+    return (unsigned int)((VF_STOCK_DRIFT_MARGIN_KHZ +
+        (curve_plan_estimated(r) ? VF_STOCK_ESTIMATE_MARGIN_KHZ : 0)) / 1000);
+}
+
+// "temperature drift" or "temperature drift and estimate error", and the
+// matching "estimated " before "limit".
+static inline const char* curve_plan_hold_reason(const CurvePlanResult& r) {
+    return curve_plan_estimated(r) ? "temperature drift and estimate error" : "temperature drift";
+}
+
+static inline const char* curve_plan_limit_word(const CurvePlanResult& r) {
+    return curve_plan_estimated(r) ? "estimated " : "";
+}
+
 static inline CurvePlanHoldWindow curve_plan_hold_window(const CurvePlanResult& r) {
     CurvePlanHoldWindow w = {};
     if (!r.windowValid || curve_plan_window_empty(r)) return w;
-    const unsigned int margin = VF_STOCK_DRIFT_MARGIN_KHZ / 1000;
+    const unsigned int margin = curve_plan_hold_margin_mhz(r);
     const unsigned int low = curve_plan_window_low_mhz(r);
     const unsigned int high = curve_plan_window_high_mhz(r);
     w.valid = high > 0;
@@ -117,7 +138,7 @@ static inline void curve_plan_append_window(const CurvePlanResult& r, char* out,
     const char* what = r.lockMode == LOCK_MODE_FLATTEN ? "a flat tail"
         : r.lockMode == LOCK_MODE_HARD ? "a pin" : "a lock";
     const CurvePlanHoldWindow hold = curve_plan_hold_window(r);
-    const unsigned int margin = VF_STOCK_DRIFT_MARGIN_KHZ / 1000;
+    const unsigned int margin = curve_plan_hold_margin_mhz(r);
     if (curve_plan_window_empty(r)) {
         curve_plan_appendf(out, outSize,
             " No %s is possible at %u mV (it needs at least %u MHz, %u mV reaches at most %u MHz).",
@@ -128,12 +149,13 @@ static inline void curve_plan_append_window(const CurvePlanResult& r, char* out,
             " drifts with temperature.", mv, what, low, high);
     } else if (hold.lowShown) {
         curve_plan_appendf(out, outSize,
-            " At %u mV %s holds from %u to %u MHz (%u MHz inside its %u..%u MHz limits, for"
-            " temperature drift).", mv, what, hold.lowMHz, hold.highMHz, margin, low, high);
+            " At %u mV %s holds from %u to %u MHz (%u MHz inside its %s%u..%u MHz limits, for"
+            " %s).", mv, what, hold.lowMHz, hold.highMHz, margin, curve_plan_limit_word(r), low,
+            high, curve_plan_hold_reason(r));
     } else {
         curve_plan_appendf(out, outSize,
-            " At %u mV %s holds up to %u MHz (%u MHz below its %u MHz limit, for temperature"
-            " drift).", mv, what, hold.highMHz, margin, high);
+            " At %u mV %s holds up to %u MHz (%u MHz below its %s%u MHz limit, for %s).", mv,
+            what, hold.highMHz, margin, curve_plan_limit_word(r), high, curve_plan_hold_reason(r));
     }
 }
 
@@ -155,10 +177,11 @@ static inline unsigned int curve_plan_point_reach_mhz(const CurvePlanPointLimit&
     return mhz > INT_MAX ? (unsigned int)INT_MAX : (unsigned int)mhz;
 }
 
-// The clock nearest the request that keeps the stock-drift headroom from that
-// bound (vf_stock_drift_policy.h), as for a lock; 0 when none does.
-static inline unsigned int curve_plan_point_hold_mhz(const CurvePlanPointLimit& p) {
-    const unsigned int margin = VF_STOCK_DRIFT_MARGIN_KHZ / 1000;
+// The clock nearest the request that keeps the plan's headroom from that
+// bound (curve_plan_hold_margin_mhz()), as for a lock; 0 when none does.
+static inline unsigned int curve_plan_point_hold_mhz(const CurvePlanResult& r,
+                                                     const CurvePlanPointLimit& p) {
+    const unsigned int margin = curve_plan_hold_margin_mhz(r);
     const unsigned int reach = curve_plan_point_reach_mhz(p);
     if (reach == 0) return 0;
     if (p.above) return reach > margin ? reach - margin : 0u;
@@ -176,7 +199,7 @@ static inline bool curve_plan_append_point_list(const CurvePlanResult& r, char* 
     if (n == 0 || r.pointLimitOmitted > 0 || n > CURVE_PLAN_MESSAGE_POINT_LIST_MAX) return false;
     for (int k = 0; k < n; ++k) {
         const CurvePlanPointLimit& p = r.pointLimits[k];
-        const unsigned int hold = curve_plan_point_hold_mhz(p);
+        const unsigned int hold = curve_plan_point_hold_mhz(r, p);
         curve_plan_appendf(out, outSize, "%s%u MHz at %u mV", k == 0 ? "" : k == n - 1 ? " and " : ", ",
             p.targetMHz, p.voltUv / 1000u);
         if (hold)
@@ -308,20 +331,21 @@ static inline void curve_plan_describe_issue(const CurvePlanResult& r,
                 curve_plan_signed_mhz(i.limitKHz), source);
             }
             if (i.affectedCount == 1 && r.pointLimitCount == 1 &&
-                curve_plan_point_hold_mhz(r.pointLimits[0]) > 0) {
+                curve_plan_point_hold_mhz(r, r.pointLimits[0]) > 0) {
                 const CurvePlanPointLimit& p = r.pointLimits[0];
                 curve_plan_appendf(out, outSize,
-                    " At %s %u MHz holds there (%u MHz %s its %u MHz limit, for temperature"
-                    " drift).", p.above ? "most" : "least", curve_plan_point_hold_mhz(p),
-                    (unsigned int)(VF_STOCK_DRIFT_MARGIN_KHZ / 1000), p.above ? "below" : "above",
-                    curve_plan_point_reach_mhz(p));
+                    " At %s %u MHz holds there (%u MHz %s its %s%u MHz limit, for %s).",
+                    p.above ? "most" : "least", curve_plan_point_hold_mhz(r, p),
+                    curve_plan_hold_margin_mhz(r), p.above ? "below" : "above",
+                    curve_plan_limit_word(r), curve_plan_point_reach_mhz(p),
+                    curve_plan_hold_reason(r));
             } else if (i.affectedCount > 1) {
                 char list[256] = {};
                 if (curve_plan_append_point_list(r, list, sizeof(list)))
                     curve_plan_appendf(out, outSize,
-                        " %d points are affected: %s, each %u MHz inside its limit for temperature"
-                        " drift.", i.affectedCount, list,
-                        (unsigned int)(VF_STOCK_DRIFT_MARGIN_KHZ / 1000));
+                        " %d points are affected: %s, each %u MHz inside its %slimit for %s.",
+                        i.affectedCount, list, curve_plan_hold_margin_mhz(r),
+                        curve_plan_limit_word(r), curve_plan_hold_reason(r));
                 else
                     curve_plan_appendf(out, outSize,
                         " %d points are affected; the worst is point %d at %u mV.",
@@ -427,13 +451,15 @@ static inline void curve_plan_format_message(const CurvePlanResult& r,
         ? outSize - CURVE_PLAN_MESSAGE_CALLER_RESERVE : 0;
     const int leadIndex = (int)(lead - r.issues);
     const bool leadLock = curve_plan_reason_is_lock(lead->reason);
+    // Over a stock estimate nothing is proven; every issue is described.
+    const bool estimated = curve_plan_estimated(r);
     int others = r.omittedIssues;
     char further[512];
     for (int k = 0; k < r.issueCount; ++k) {
         if (k == leadIndex) continue;
         const CurvePlanIssue& i = r.issues[k];
         further[0] = 0;
-        if (i.proven && !(leadLock && curve_plan_reason_is_lock(i.reason)))
+        if ((i.proven || estimated) && !(leadLock && curve_plan_reason_is_lock(i.reason)))
             curve_plan_describe_further_issue(r, i, further, sizeof(further));
         const int laterIssues = r.issueCount - 1 - k - (leadIndex > k ? 1 : 0);
         const size_t reserve = (others > 0 || laterIssues > 0 || r.omittedIssues > 0)
@@ -449,7 +475,11 @@ static inline void curve_plan_format_message(const CurvePlanResult& r,
     if (others > 0)
         curve_plan_appendf(out, outSize, " %d further constraint%s also fail%s.",
             others, others == 1 ? "" : "s", others == 1 ? "s" : "");
-    if (r.disposition == CURVE_PLAN_NEEDS_FRESH_BASELINE)
+    if (estimated)
+        curve_plan_appendf(out, outSize,
+            " These limits are estimated from this GPU's stock curve, since the current curve"
+            " carries offsets; Apply checks them exactly after its reset.");
+    else if (r.disposition == CURVE_PLAN_NEEDS_FRESH_BASELINE)
         curve_plan_appendf(out, outSize,
             " This is an estimate from a curve that still carries programmed offsets;"
             " full validation requires the normal protected Apply.");
@@ -577,7 +607,7 @@ static inline void curve_plan_log(const CurvePlanResult& r, const char* phase,
             "curve-plan: point-limit ci=%d/%umV target=%u MHz base=%lld Hz bound=%lld Hz"
             " reach=%u MHz hold=%u MHz side=%s kind=%d proven=%d%s\n",
             p.ci, p.voltUv / 1000u, p.targetMHz, p.baseHz, p.limitHz,
-            curve_plan_point_reach_mhz(p), curve_plan_point_hold_mhz(p),
+            curve_plan_point_reach_mhz(p), curve_plan_point_hold_mhz(r, p),
             p.above ? "max" : "min", (int)p.kind, p.proven ? 1 : 0,
             k + 1 == r.pointLimitCount && r.pointLimitOmitted > 0 ? " (more omitted)" : "");
         log(line);

@@ -5,6 +5,24 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2026-12-08: Lock and point offers over a curve that carries offsets
+
+- Gap: with offsets programmed (an applied profile, a global offset through
+  the curve), the GUI's plan proves nothing, so no offer; the service resets,
+  refuses after the reset and recovery leaves the GPU at defaults.
+- Change (agreed with the maintainer as a guarded form): the GUI re-plans
+  over its stock-base estimate (`curve_plan_estimate.h`, evidence
+  `stock-estimate`) and offers the same fixes when every graphics base is a
+  reading or from the aligned stock snapshot (`VfStockBaseEstimate.guessed`
+  new), no separate clock offset is active, and every issue misses by more
+  than 30 MHz; offered clocks keep 45 MHz; always Yes / No (apply as asked)
+  / Cancel; the hover text says "estimated" and keeps the same 45 MHz.
+  Tests 14780-14797.
+- Open: the estimate's real error on hardware is unmeasured; 30 MHz is the
+  estimate's own cache tolerance (15) plus alignment, not an observation.
+  With a uniform global offset applied as the driver's separate offset the
+  estimate is not used at all.
+
 ## 2026-12-08: Typed points beyond the range in the lock message and offer
 
 - Report: a 2600 MHz flat tail at 820 mV with 2540/2570 MHz typed at
