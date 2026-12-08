@@ -51,13 +51,20 @@ static void service_refresh_live_sensors() {
         }
     }
     // One line per change of WHICH readings work, never per refresh.
-    if (live.validMask != g_app.liveSensors.validMask)
+    // Synchronize g_app.liveSensors under g_appLock so concurrent pipe
+    // snapshot readers (populate_service_snapshot_locked) never observe a
+    // torn struct.
+    gc_u32 previousMask = 0;
+    EnterCriticalSection(&g_appLock);
+    previousMask = g_app.liveSensors.validMask;
+    g_app.liveSensors = live;
+    LeaveCriticalSection(&g_appLock);
+    if (live.validMask != previousMask)
         debug_log("service live sensors: available=0x%02x (was 0x%02x) gfx=%u mem=%u powerMw=%u util=%u\n",
                   (unsigned int)live.validMask,
-                  (unsigned int)g_app.liveSensors.validMask,
+                  (unsigned int)previousMask,
                   (unsigned int)live.graphicsClockMHz, (unsigned int)live.memoryClockMHz,
                   (unsigned int)live.powerDrawmW, (unsigned int)live.gpuUtilPct);
-    g_app.liveSensors = live;
 }
 
 // The record a published snapshot carries.  Fan validity comes from the last
@@ -75,29 +82,31 @@ static ServiceLiveSensors service_live_sensors_for_snapshot() {
 
 // The readout live_sensor_strip.h formats, from this process's state: the
 // service's own reading in the service (the --dump file), the last adopted
-// snapshot in the GUI (the graph header row).  Going through a snapshot view
-// keeps the validity rules in live_sensor_readout(), shared with Linux.
+// snapshot in the GUI (the graph header row).  Uses the stack-allocated field
+// view (live_sensor_readout_from_fields()) to avoid allocating a full 4.6 KB
+// ServiceSnapshot on every telemetry tick and graph repaint.
 static LiveSensorReadout live_sensor_readout_from_app() {
-    auto view = std::make_unique<ServiceSnapshot>();
-    memset(view.get(), 0, sizeof(*view));
-    view->initialized = g_app.loaded ? 1 : 0;
-    view->liveSensors = app_is_service_process() ? service_live_sensors_for_snapshot()
-                                                 : g_app.liveSensors;
-    view->gpuTemperatureValid = g_app.gpuTemperatureValid;
-    view->gpuTemperatureC = g_app.gpuTemperatureC;
-    view->fanCount = g_app.fanCount;
-    view->fanSupported = g_app.fanSupported;
-    view->powerLimitCurrentmW = g_app.powerLimitCurrentmW;
-    view->health.availableMutationDomains =
-        gpu_capability_available_domains(&g_app.gpuCapability);
-    // "No fan control" needs the probe's evidence, as on the wire.
-    view->health.capabilityDomainsPacked = gpu_capability_pack_domains(&g_app.gpuCapability);
-    view->health.capabilityMemoryTopology = (gc_u8)g_app.gpuCapability.memoryTopology;
-    for (unsigned int i = 0; i < MAX_GPU_FANS; ++i) {
-        view->fanPercent[i] = g_app.fanPercent[i];
-        view->fanRpm[i] = g_app.fanRpm[i];
+    LiveSensorReadoutInput in = {};
+    in.initialized = g_app.loaded;
+    if (app_is_service_process()) {
+        EnterCriticalSection(&g_appLock);
+        in.liveSensors = service_live_sensors_for_snapshot();
+        LeaveCriticalSection(&g_appLock);
+    } else {
+        in.liveSensors = g_app.liveSensors;
     }
-    return live_sensor_readout(view.get(), g_app.curve);
+    in.gpuTemperatureValid = g_app.gpuTemperatureValid != 0;
+    in.gpuTemperatureC = g_app.gpuTemperatureC;
+    in.fanCount = g_app.fanCount;
+    in.fanControlKnownAbsent = fan_control_known_absent(
+        g_app.fanCount > 0,
+        gpu_capability_domain_is_missing(
+            gpu_capability_get(&g_app.gpuCapability, SERVICE_MUTATION_DOMAIN_FAN)));
+    in.fan0Percent = g_app.fanPercent[0];
+    in.fan0Rpm = g_app.fanRpm[0];
+    in.powerLimitCurrentmW = g_app.powerLimitCurrentmW;
+    in.curve = g_app.curve;
+    return live_sensor_readout_from_fields(in);
 }
 
 // The --json snapshot's live fields (one line in write_json_snapshot(), which

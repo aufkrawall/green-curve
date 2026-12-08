@@ -55,16 +55,24 @@ static void vf_tail_floor_load_if_needed() {
             (unsigned int)strlen(buf));
     }
     bool applied = false;
+    bool skippedConcurrent = false;
     EnterCriticalSection(&g_appLock);
     if (!g_app.vfTailFloorAdopted && strcmp(g_app.configPath, configPath) == 0) {
-        StringCchCopyA(s_vfTailFloorLoadedFrom, ARRAY_COUNT(s_vfTailFloorLoadedFrom), configPath);
-        g_app.vfTailFloor = stored;
-        applied = true;
+        if (vf_tail_floor_should_load_from_config(
+                g_app.vfTailFloorAdopted, g_app.configPath, s_vfTailFloorLoadedFrom)) {
+            StringCchCopyA(s_vfTailFloorLoadedFrom, ARRAY_COUNT(s_vfTailFloorLoadedFrom), configPath);
+            g_app.vfTailFloor = stored;
+            applied = true;
+        } else {
+            skippedConcurrent = true;
+        }
     }
     LeaveCriticalSection(&g_appLock);
     if (applied) {
         if (stored.valid) vf_tail_floor_log("loaded", stored);
         else debug_log("tail floor: no stored record for current config\n");
+    } else if (skippedConcurrent) {
+        debug_log("tail floor: skipped stale config load (already updated for current config)\n");
     }
 }
 
@@ -119,7 +127,10 @@ static int vf_tail_floor_current_khz() {
 // and on the GUI's draft check, never per tick, so it may load the record.
 static int vf_tail_floor_plan_khz() {
     vf_tail_floor_load_if_needed();
-    return vf_tail_floor_current_khz();
+    EnterCriticalSection(&g_appLock);
+    const int khz = vf_tail_floor_current_khz();
+    LeaveCriticalSection(&g_appLock);
+    return khz;
 }
 
 // GUI served by the service: take the depth the service applies.  Logged
@@ -136,15 +147,23 @@ static void vf_tail_floor_adopt_from_service(const ServiceVfTailFloor& record) {
 }
 
 // Fold one measurement into the stored record and persist a change.
+// Synchronizes g_app.vfTailFloor under g_appLock while keeping disk I/O
+// strictly outside the lock.
 static VfTailFloorUpdate vf_tail_floor_record_measurement(const VfTailFloorMeasurement& m) {
-    if (g_app.vfTailFloorAdopted) return VF_TAIL_FLOOR_UPDATE_NONE;
     vf_tail_floor_load_if_needed();
-    const VfTailFloorUpdate update = vf_tail_floor_update(&g_app.vfTailFloor, m,
-        vf_tail_floor_current_topology_key(), g_app.nvapiImageVersionMs,
-        g_app.nvapiImageVersionLs);
+    const unsigned int topoKey = vf_tail_floor_current_topology_key();
+    VfTailFloorUpdate update = VF_TAIL_FLOOR_UPDATE_NONE;
+    VfTailFloor learnedSnapshot = {};
+    EnterCriticalSection(&g_appLock);
+    if (!g_app.vfTailFloorAdopted) {
+        update = vf_tail_floor_update(&g_app.vfTailFloor, m, topoKey,
+            g_app.nvapiImageVersionMs, g_app.nvapiImageVersionLs);
+        if (update == VF_TAIL_FLOOR_UPDATE_LEARNED) learnedSnapshot = g_app.vfTailFloor;
+    }
+    LeaveCriticalSection(&g_appLock);
     debug_log("tail floor: measurement %s\n", vf_tail_floor_update_name(update));
     if (update == VF_TAIL_FLOOR_UPDATE_NONE) return update;
-    if (update == VF_TAIL_FLOOR_UPDATE_LEARNED) vf_tail_floor_log("learned", g_app.vfTailFloor);
+    if (update == VF_TAIL_FLOOR_UPDATE_LEARNED) vf_tail_floor_log("learned", learnedSnapshot);
     vf_tail_floor_persist();
     return update;
 }

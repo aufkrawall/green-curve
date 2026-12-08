@@ -51,39 +51,71 @@ struct LiveSensorReadout {
     VfVoltageEstimate volt;
 };
 
+// Compact input view for live_sensor_readout_from_fields(), avoiding a 4.6 KB
+// ServiceSnapshot copy/allocation when the caller already holds the fields
+// (Windows GUI paint/telemetry and --dump/--json).
+struct LiveSensorReadoutInput {
+    bool initialized;
+    ServiceLiveSensors liveSensors;
+    bool gpuTemperatureValid;
+    int gpuTemperatureC;
+    unsigned int fanCount;
+    bool fanControlKnownAbsent;
+    unsigned int fan0Percent;
+    unsigned int fan0Rpm;
+    int powerLimitCurrentmW;
+    const VFCurvePoint* curve;
+};
+
+static inline LiveSensorReadout live_sensor_readout_from_fields(
+    const LiveSensorReadoutInput& in) {
+    LiveSensorReadout r = {};
+    r.volt = vf_estimate_active_voltage(nullptr, 0, false, 0);
+    if (!in.initialized) return r;
+    r.online = true;
+    const ServiceLiveSensors& s = in.liveSensors;
+    r.gfxValid = (s.validMask & SERVICE_SENSOR_GRAPHICS_CLOCK) != 0;
+    r.gfxMHz = r.gfxValid ? s.graphicsClockMHz : 0;
+    r.memValid = (s.validMask & SERVICE_SENSOR_MEMORY_CLOCK) != 0;
+    r.memMHz = r.memValid ? s.memoryClockMHz : 0;
+    r.tempValid = in.gpuTemperatureValid;
+    r.tempC = r.tempValid ? in.gpuTemperatureC : 0;
+    if (in.fanControlKnownAbsent) {
+        r.fan = LIVE_SENSOR_FAN_NONE;
+    } else if (in.fanCount > 0 && (s.fanPercentValidMask & 1u)) {
+        r.fan = LIVE_SENSOR_FAN_MEASURED;
+        r.fanPct = in.fan0Percent;
+        r.fanRpmValid = (s.fanRpmValidMask & 1u) != 0;
+        r.fanRpm = r.fanRpmValid ? in.fan0Rpm : 0;
+    }
+    r.powerValid = (s.validMask & SERVICE_SENSOR_POWER_DRAW) != 0;
+    r.powermW = r.powerValid ? s.powerDrawmW : 0;
+    r.limitValid = in.powerLimitCurrentmW > 0;
+    r.limitmW = r.limitValid ? (unsigned int)in.powerLimitCurrentmW : 0;
+    r.utilValid = (s.validMask & SERVICE_SENSOR_GPU_UTIL) != 0;
+    r.utilPct = r.utilValid ? s.gpuUtilPct : 0;
+    r.volt = vf_estimate_active_voltage(in.curve, VF_NUM_POINTS, r.gfxValid, r.gfxMHz);
+    return r;
+}
+
 // `snapshot` is the latest published state; nullptr (offline) yields a readout
 // with online=false and nothing valid.  `curve` lets a client estimate against
 // the VF table it displays (the GUI's own copy); nullptr uses the snapshot's.
 static inline LiveSensorReadout live_sensor_readout(const ServiceSnapshot* snapshot,
                                                     const VFCurvePoint* curve = nullptr) {
-    LiveSensorReadout r = {};
-    r.volt = vf_estimate_active_voltage(nullptr, 0, false, 0);
-    if (!snapshot || !snapshot->initialized) return r;
-    r.online = true;
-    const ServiceLiveSensors& s = snapshot->liveSensors;
-    r.gfxValid = (s.validMask & SERVICE_SENSOR_GRAPHICS_CLOCK) != 0;
-    r.gfxMHz = r.gfxValid ? s.graphicsClockMHz : 0;
-    r.memValid = (s.validMask & SERVICE_SENSOR_MEMORY_CLOCK) != 0;
-    r.memMHz = r.memValid ? s.memoryClockMHz : 0;
-    r.tempValid = snapshot->gpuTemperatureValid != 0;
-    r.tempC = r.tempValid ? snapshot->gpuTemperatureC : 0;
-    if (service_snapshot_fan_control_known_absent(snapshot)) {
-        r.fan = LIVE_SENSOR_FAN_NONE;
-    } else if (snapshot->fanCount > 0 && (s.fanPercentValidMask & 1u)) {
-        r.fan = LIVE_SENSOR_FAN_MEASURED;
-        r.fanPct = snapshot->fanPercent[0];
-        r.fanRpmValid = (s.fanRpmValidMask & 1u) != 0;
-        r.fanRpm = r.fanRpmValid ? snapshot->fanRpm[0] : 0;
-    }
-    r.powerValid = (s.validMask & SERVICE_SENSOR_POWER_DRAW) != 0;
-    r.powermW = r.powerValid ? s.powerDrawmW : 0;
-    r.limitValid = snapshot->powerLimitCurrentmW > 0;
-    r.limitmW = r.limitValid ? (unsigned int)snapshot->powerLimitCurrentmW : 0;
-    r.utilValid = (s.validMask & SERVICE_SENSOR_GPU_UTIL) != 0;
-    r.utilPct = r.utilValid ? s.gpuUtilPct : 0;
-    r.volt = vf_estimate_active_voltage(curve ? curve : snapshot->curve,
-                                        VF_NUM_POINTS, r.gfxValid, r.gfxMHz);
-    return r;
+    LiveSensorReadoutInput in = {};
+    if (!snapshot || !snapshot->initialized) return live_sensor_readout_from_fields(in);
+    in.initialized = true;
+    in.liveSensors = snapshot->liveSensors;
+    in.gpuTemperatureValid = snapshot->gpuTemperatureValid != 0;
+    in.gpuTemperatureC = snapshot->gpuTemperatureC;
+    in.fanCount = snapshot->fanCount;
+    in.fanControlKnownAbsent = service_snapshot_fan_control_known_absent(snapshot);
+    in.fan0Percent = snapshot->fanPercent[0];
+    in.fan0Rpm = snapshot->fanRpm[0];
+    in.powerLimitCurrentmW = snapshot->powerLimitCurrentmW;
+    in.curve = curve ? curve : snapshot->curve;
+    return live_sensor_readout_from_fields(in);
 }
 
 enum LiveSensorSegmentKind {

@@ -244,6 +244,27 @@ int tui_header(const StripFixture& f) {
     // nothing on screen changing, so no toggle target is registered.
     for (const ClickAction& a : layout.actions)
         if (a.type == ACTION_SENSOR_TOGGLE) return 14625;
+    // Direct field view matches the ServiceSnapshot view (zero-alloc GUI path).
+    LiveSensorReadoutInput direct = {};
+    direct.initialized = true;
+    direct.liveSensors = f.service.snapshot.liveSensors;
+    direct.gpuTemperatureValid = f.service.snapshot.gpuTemperatureValid != 0;
+    direct.gpuTemperatureC = f.service.snapshot.gpuTemperatureC;
+    direct.fanCount = f.service.snapshot.fanCount;
+    direct.fanControlKnownAbsent = service_snapshot_fan_control_known_absent(&f.service.snapshot);
+    direct.fan0Percent = f.service.snapshot.fanPercent[0];
+    direct.fan0Rpm = f.service.snapshot.fanRpm[0];
+    direct.powerLimitCurrentmW = f.service.snapshot.powerLimitCurrentmW;
+    direct.curve = f.service.snapshot.curve;
+    const LiveSensorReadout fromSnap = live_sensor_readout(&f.service.snapshot);
+    const LiveSensorReadout fromFields = live_sensor_readout_from_fields(direct);
+    if (fromFields.online != fromSnap.online || fromFields.gfxValid != fromSnap.gfxValid ||
+        fromFields.gfxMHz != fromSnap.gfxMHz || fromFields.memMHz != fromSnap.memMHz ||
+        fromFields.tempC != fromSnap.tempC || fromFields.fan != fromSnap.fan ||
+        fromFields.fanPct != fromSnap.fanPct || fromFields.fanRpm != fromSnap.fanRpm ||
+        fromFields.powermW != fromSnap.powermW || fromFields.limitmW != fromSnap.limitmW ||
+        fromFields.utilPct != fromSnap.utilPct || fromFields.volt.result != fromSnap.volt.result ||
+        fromFields.volt.voltageMv != fromSnap.volt.voltageMv) return 14626;
     return 0;
 }
 

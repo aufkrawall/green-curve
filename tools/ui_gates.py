@@ -484,6 +484,26 @@ def check_pending_changes(ctx, require_text, forbid_text):
     require_text(_p(ctx, "vf_tail_floor_runtime.h"),
                  "vf_tail_floor_should_load_from_config(",
                  "tail-floor loading uses the tested per-path zero-I/O predicate")
+    ctx.require_text_in_operation(
+        _p(ctx, "vf_tail_floor_runtime.h"),
+        "static VfTailFloorUpdate vf_tail_floor_record_measurement(",
+        "EnterCriticalSection(&g_appLock);",
+        "tail-floor measurement recording synchronizes g_app.vfTailFloor under g_appLock")
+    ctx.require_text_in_operation(
+        _p(ctx, "vf_tail_floor_runtime.h"),
+        "static int vf_tail_floor_plan_khz()",
+        "EnterCriticalSection(&g_appLock);",
+        "tail-floor planner reads synchronize g_app.vfTailFloor under g_appLock")
+    ctx.require_text_in_operation(
+        _p(ctx, "main_service_live_sensors.cpp"),
+        "static void service_refresh_live_sensors()",
+        "EnterCriticalSection(&g_appLock);",
+        "live sensor refresh synchronizes g_app.liveSensors under g_appLock")
+    live_sensors_cpp = _p(ctx, "main_service_live_sensors.cpp")
+    require_text(live_sensors_cpp, "live_sensor_readout_from_fields(",
+                 "Windows live sensor readout uses the stack-allocated field view")
+    forbid_text(live_sensors_cpp, "std::make_unique<ServiceSnapshot>()",
+                "Windows live sensor readout does not heap-allocate a full ServiceSnapshot per paint")
     require_text(_p(ctx, "gpu_backend_apply.cpp"),
                  "(desired->resetOcBeforeApply && !wroteIncomingGpuScalar) ? originalCurveFreqkHz : nullptr",
                  "mismatch wording treats originalCurveFreqkHz as stock only when no scalar offset shifted it")
