@@ -41,6 +41,7 @@ Flat-tail locks now say which clocks work instead of leaving you to guess, and L
 - **Curve points beyond the offset limit:** the error now names each such point with the clock that works there, and Apply offers to move them (with or without a lock).
 - **Offers on a tuned curve:** when a profile is already applied, Apply now offers estimated working clocks (or Pin when no flat tail fits), or applies as asked; a service-side lock refusal also offers the fix directly.
 - **Lock tooltips:** hovering a lock checkbox shows the clocks that point can be flattened or pinned at.
+- **Quieter Linux daemon log:** an open TUI no longer writes two journal lines per second; repeated client connections are summarized every 10 minutes.
 
 ### Fixed
 
@@ -67,7 +68,6 @@ Live sensors and quick profile switching while tuning, Linux readback warnings t
 ### Improved
 
 - **Linux readback warnings name the domain:** the TUI header and the live dump now say which settings are partial or overridden.
-- **Quieter Linux daemon log:** an open TUI or GUI no longer writes two journal lines per second; repeated client connections are summarized every 10 minutes.
 
 ### Fixed
 
