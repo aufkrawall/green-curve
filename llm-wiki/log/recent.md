@@ -5,6 +5,27 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2026-12-11: Isolated two-hop updater release simulation for 0.34.0
+
+- Ran the prescribed isolated two-hop updater simulation
+  (`update-procedure.md` Section 10, `tools/simulate_release.py`) for candidate
+  0.34.0 against the throwaway test clone, using the offline simulation key.
+- Baseline 0.33.0 was built from git tag `0.33.0`, repointed to the test
+  channel, installed silently, and confirmed to find no manifest before Hop 1.
+- Hop 1 published candidate 0.34.0 (`HEAD`); the live 0.33.0 Updates dialog
+  verified the v2 freshness envelope, staged and installed 0.34.0, relaunched
+  the GUI, and replayed the captured settings with 674/674 exported fields
+  matching (0 diffs).
+- Hop 2 published 0.34.1; the newly upgraded 0.34.0 client detected, verified,
+  installed and relaunched 0.34.1 with 674/674 fields matching (0 diffs), so
+  the new updater code has not regressed.
+- Teardown deleted both test releases, returned the test clone to private, and
+  restored `highest_seen_version` to 0.33.0 with the service stopped and the
+  applied settings carried across. The production repository's refs and the
+  0.33.0 release assets were byte-identical before and after; no production
+  asset, tag or manifest was touched. Details: updates.md, "Testing a release
+  without publishing one".
+
 ## 2026-12-11: Re-selection repeat count survives a cleared GPU binding
 
 - Review of the per-request log summaries: the peer table flushed its counts at
