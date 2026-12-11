@@ -207,6 +207,11 @@ The TUI supports full keyboard navigation and mouse interactions (clicks and scr
 - `Enter` activates buttons or enters numeric edit mode.
 - `Ctrl+Page Up` / `Ctrl+Page Down` switches tabs.
 - `Home` / `End` jumps through the VF curve.
+- `[` / `]` selects the previous or next saved profile, `1`–`5` any slot. Selecting does not change anything yet.
+- `L` loads the selected profile into the editor, `G` applies the editor to the GPU, `S` saves the editor to the selected slot.
+- `R` refreshes, `I` toggles live sensors, `F1` shows the keys, `Q` quits.
+
+The full interface needs a 72x24 terminal. Down to 40x8, a mini view still lets you select, load and apply profiles.
 
 ### Startup apply behavior
 

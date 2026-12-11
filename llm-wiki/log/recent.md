@@ -5,6 +5,22 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2026-12-11: Linux TUI selects, loads and applies in separate steps
+
+- A notebook user asked whether stepping the footer's slot arrows also applied
+  the profile. The arrows and `[`/`]` now only select; `L` loads and `G`
+  applies, both shown as buttons at every size.
+- Consequence handled with it: the selected slot and the editor's slot can now
+  differ, so the footer names both and Save asks before replacing a saved slot
+  the editor did not come from.
+- Below 72x24 a mini view (down to 40x8) replaces the resize notice. Under
+  40x8 every key but `Esc` and `q` is dropped; `g`, `s` and `l` used to act
+  there with nothing on screen.
+- Verified with the harness and in a pseudo-terminal without a daemon. Stale
+  risk: not yet driven against a live daemon. Details: config-profiles.md
+  "Linux TUI slot selection, Load, Save and the editor's slot" and
+  linux-scaffold.md "Responsive sizing".
+
 ## 2026-12-08: Code-review hardening of tail-floor, service locking, and GUI offers
 
 - Review of the post-0.33.0 changes (2026-12-07..08) and adjacent v40 live

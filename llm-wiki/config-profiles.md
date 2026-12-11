@@ -47,7 +47,7 @@ a load asked to discard unsaved edits nobody had made.
   into the record's slot forgets the record, since the editor may then hold
   the only copy.
 - **Load says it did not apply.** The status line reads "Loaded slot N into
-  the editor, not applied yet; APPLY (g) writes it to the GPU", or "the GPU
+  the editor, not applied yet; G applies it to the GPU", or "the GPU
   already runs it" for the running slot.
 - Diagnostics: `tui-draft: dirty A->B loaded= slot= slotRuns= detail=`
   (change-gated; the detail is the matcher's first mismatch),
@@ -62,54 +62,69 @@ a load asked to discard unsaved edits nobody had made.
   (field compare, no inert projection, old dirty prompt, plain projection each
   fail a case); not yet verified in a real terminal against a live daemon.
 
-## Quick profile slot switching (2026-12-01)
+## Linux TUI slot selection, Load, Save and the editor's slot (2026-12-11)
 
-Source anchors: `source/profile_slot_cycle_policy.h`,
-`source/linux_tui_profile_load.h` (`tui_request_profile_load_slot()`),
-`source/linux_tui_actions.cpp` (`quick_switch_profile_slot()`),
-`source/linux_tui_layout.cpp` (`draw_footer()`),
-`source/linux_tui_slot_state.h` (`tui_profile_slots_read()`),
-`tests/profile_slot_switch_tests.cpp` (14550-14569).
+Source anchors: `source/linux_tui_slot_select.h`,
+`source/profile_slot_cycle_policy.h`, `source/linux_tui_draft_origin.h`
+(`TuiSlotRecord::editorSlot`), `source/linux_tui_profile_load.h`
+(`tui_request_profile_load_slot()`, `tui_confirm_event()`),
+`source/linux_tui_profile_save.h`, `source/linux_tui_save_actions.cpp`,
+`source/linux_tui_layout.cpp` (`draw_footer()`, `tui_slot_label()`),
+`source/linux_tui_layout_confirm.h`, `source/linux_tui_slot_state.h`
+(`tui_profile_slots_read()`), `tests/profile_slot_switch_tests.cpp`
+(14550-14569, 14830-14839, 14854-14855), `tests/tui_profile_save_tests.cpp`
+(14840-14853).
 
-Linux TUI only. Asked for by a notebook user tuning undervolts: changing the
-active slot needed a trip to the Profiles tab. Windows keeps the slot combo
-plus Load: owner-drawn `<`/`>` buttons around the combo were tried on
-2026-12-01 and removed the same day at the maintainer's request, because the
-combo already reaches any slot in one step and the arrows crowded the row.
+Linux TUI only; Windows keeps the slot combo plus Load (owner-drawn arrows
+were tried on 2026-12-01 and removed the same day: the combo reaches any slot
+in one step). From 2026-12-01 to 2026-12-11 the footer arrows loaded the slot
+they stepped to. A user then could not tell whether stepping also applied the
+profile, so the steps were separated: **select, load, apply**.
 
-- **One step, saved slots only.** `<`/`>` load the previous/next SAVED slot,
-  wrapping 1..`CONFIG_NUM_SLOTS` and skipping empty slots
-  (`profile_slot_cycle_saved()`); with one saved slot it is reloaded, with none
-  the status line says so and nothing loads. Selecting an empty slot to save
-  into stays on the Profiles tab arrows (now also wrapping,
-  `profile_slot_cycle()`) or keys `1`..`5`.
+- **Selecting only selects.** `<`/`>` and `[`/`]` step the previous/next SAVED
+  slot, wrapping and skipping empty ones (`profile_slot_cycle_saved()`);
+  `1`..`5` and the Profiles tab arrows reach empty slots too, which is where a
+  slot to save into is chosen. None of them reads a profile or touches the
+  draft; the status line says the slot is not loaded and names `L`. ui_gates
+  forbid a load call or a `state.desired` access in `linux_tui_slot_select.h`.
 - **Saved flags must be read, not assumed.** The step uses
   `tui_profile_slots_read()`, which reports an unreadable or undecodable bank
-  instead of guessing; the quick switch then names the read error and loads
-  nothing. `tui_profile_slots_saved()` (capture/import destination labels)
-  still treats an unreadable bank as all-saved, which is the safe default for
-  "may I overwrite this slot?" but would send a quick switch into empty slots.
-- **Load's own path.** The quick switch calls the ordinary Load with an
-  explicit slot, so profile-document conversion, the unsaved-draft
-  confirmation and the "not applied" semantics are shared; nothing is written
-  to the GPU until Apply. Since 2026-12-07 the confirmation fires only for
-  edits since the slot record, not for a slot that is merely unapplied (see
-  "Linux TUI loaded-slot verdict and unsaved-edit baseline").
-- **The selection moves only on a successful load.** `currentSlot` changes
-  inside `tui_install_profile_load()`; a declined confirmation or a failed
-  read leaves the old slot selected, so a following Save cannot land in a
-  slot the user only switched past.
-- **Placement.** Linux TUI footer on every tab: `[<] [SLOT n] [>]` at the left
-  of the action row (compact: between RESET GPU and APPLY), keys `[` and `]`
-  (free before; F1 and the wide footer help name them).
+  instead of guessing, and the selection stays. `tui_profile_slots_saved()`
+  (capture/import labels, the Save question) treats an unreadable bank as
+  all-saved, the safe default for "may I overwrite this slot?".
+- **Load and Apply are visible at every size.** `L LOAD` and `G APPLY` sit in
+  the footer on every tab, labelled with their keys; compact terminals used to
+  have no Load button. F1 and the wide footer show `TUI_KEY_HELP`.
+- **Selected slot and editor slot are two facts.** The footer reads `SLOT 3`,
+  `SLOT 3 (loaded)` or `SLOT 3 (editor 2)`. `editorSlot` is the slot the
+  editor's content descends from. It outlives the slot record on purpose:
+  Apply replaces the draft with the accepted intent but the editor still shows
+  that slot. It ends with Reset GPU, Reset draft, a live state that differs
+  from what the editor showed, or the slot being cleared, imported into or
+  captured into.
+- **Save asks before replacing someone else's slot.** Because selecting does
+  not load, Save (which writes the SELECTED slot) asks when that slot is saved
+  and is not `editorSlot`. Its own slot and an empty slot stay one key. The
+  question freezes slot and record: the 1 Hz refresh may replace a clean
+  editor while the dialog is open. Keep is focused, and only a decline counts
+  before the dialog was drawn. Clear acts on the selected slot without a
+  question, as before.
+- **Load keeps its guard.** A Load asks only for edits since the slot record
+  (previous section); `currentSlot` follows a load only once it is installed.
 - **Windows Load keeps the combo on the loaded slot.** After a load,
   `refresh_profile_controls_from_config()` reselects the combo from
   `selected_slot`; when persisting `selected_slot` fails, the combo is put
   back on the slot actually loaded, so Save and Clear target what the editor
   shows.
-- Diagnostics: `profile-draft: quick switch from=N direction=D target=T`
-  (Linux debug log), `profile-draft: quick switch slot read failed: ...`,
-  then the ordinary load lines.
+- Diagnostics (Linux debug log): `profile-draft: slot selected from=N to=T
+  editor=E source=arrow|key|profiles-tab`, `profile-draft: slot step read
+  failed: ...`, `profile-save: request slot= saved= editor= ask=`,
+  `profile-save: replacement confirmed|declined slot=`, `tui-draft: live state
+  replaced slot N in the editor`.
+- Verified in a pseudo-terminal at 72x24, 100x30, 140x40, 40x8 and 30x6
+  without a daemon (select, load, declined and confirmed Save, blocked Apply).
+  Open: not yet driven against a live daemon, so the label after a real Apply
+  is covered by the lineage cases only.
 
 ## Unattended explicit-scope profile validation on Windows (2026-11-24)
 

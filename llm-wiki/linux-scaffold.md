@@ -2105,12 +2105,23 @@ invariant now lives in the full `linux_tui_layout*` family:
   work or of the estimate's state. Tests 14600-14624
   (`tests/tui_sensor_strip_tests.cpp`); the graph-row matrix
   (`tests/tui_graph_row_hit_tests.cpp`) now runs with the strip on.
-- **Responsive sizing:** 72x24 is the fail-closed minimum. Compact (<100), medium
+- **Responsive sizing:** 72x24 is the minimum of the full interface. Compact (<100), medium
   (100..139, or wider but under 36 rows), and wide (>=140x36, typically a
   maximized window) layouts reflow controls, graph/table
   widths, and virtualization while preserving a fixed header, tabs, action bar,
   and status row. The compiled layout matrix covers 72x24 through 220x70 on all
   tabs and checks exact cell count plus disjoint in-bounds controls.
+- **Below 72x24 (2026-12-11):** rule: a key acts only when the screen shows
+  what it acts on. From 40x8 up the mini view (`linux_tui_layout_mini.cpp`,
+  `TUI_BREAKPOINT_MINI`) shows GPU, state, sensors, the slot label, Load,
+  Apply, Refresh, Quit and a word-wrapped status; it draws the two-button
+  questions itself and names `Esc` for a dialog it cannot draw. Save is
+  refused there because the draft's values are not shown
+  (`linux_tui_small_terminal.h`). Below 40x8 `layout.tooSmall` is set, no
+  control exists, and `tui_handle_event()` drops everything but `Esc` and `q`
+  before any dialog, edit or shortcut sees it; those keys used to stay live
+  behind the resize notice. The ignored-input and refused-Save paths log one
+  line each. Tests 14860-14882 (`tests/tui_mini_view_tests.cpp`).
 - **Mouse:** SGR mouse (`?1000h`/`?1006h`) accepts left-button press for every
   interactive control. Wheel events are handled separately as scrolling and
   can never activate a control. Mouse hit testing consumes the same layout that
@@ -2119,9 +2130,9 @@ invariant now lives in the full `linux_tui_layout*` family:
   traversal; Enter/Space edits or activates; Page Up/Down virtual-scrolls the
   current table; Ctrl+Page Up/Down switches tabs; Home/End selects the first/last
   VF point; F1 opens help; `g`, `s`, `l`, `r`, `1`..`5`, `q` provide direct
-  actions, and `[`/`]` load the previous/next saved slot in one step (the
-  footer's `[<] SLOT n [>]`, config-profiles.md "Quick profile slot
-  switching"). Numeric fields accept direct typing plus arrow stepping.
+  actions, and `[`/`]` select the previous/next saved slot without loading it
+  (the footer's `[<] SLOT n [>]`, config-profiles.md "Linux TUI slot
+  selection, Load, Save and the editor's slot"). Numeric fields accept direct typing plus arrow stepping.
 - **Intent and hardware are separate:** startup adopts the daemon's active
   Green Curve intent for editable target fields, but active intent is ownership
   metadata, not evidence that another controller has not overwritten hardware.
