@@ -30,7 +30,11 @@ enum TuiBreakpoint {
     TUI_BREAKPOINT_COMPACT = 1,
     TUI_BREAKPOINT_MEDIUM = 2,
     TUI_BREAKPOINT_WIDE = 3,
+    // Below the full view's 72x24: slot, state, Load and Apply only.
+    TUI_BREAKPOINT_MINI = 4,
 };
+
+enum { TUI_FULL_COLS = 72, TUI_FULL_ROWS = 24, TUI_MINI_COLS = 40, TUI_MINI_ROWS = 8 };
 
 static inline const char* tui_breakpoint_name(TuiBreakpoint breakpoint) {
     switch (breakpoint) {
@@ -38,6 +42,7 @@ static inline const char* tui_breakpoint_name(TuiBreakpoint breakpoint) {
         case TUI_BREAKPOINT_COMPACT: return "compact";
         case TUI_BREAKPOINT_MEDIUM: return "medium";
         case TUI_BREAKPOINT_WIDE: return "wide";
+        case TUI_BREAKPOINT_MINI: return "mini";
         default: return "unknown";
     }
 }
@@ -276,10 +281,8 @@ struct TuiViewModel {
 struct TuiLayout {
     int width;
     int height;
-    int requiredCols;
-    int requiredRows;
     TuiBreakpoint breakpoint;
-    bool tooSmall;
+    bool tooSmall;  // Below the mini view: no controls, no keys but leaving.
     std::vector<TuiCell> cells;
     std::vector<ClickAction> actions;
     TuiRect graphRect;

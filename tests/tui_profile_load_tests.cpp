@@ -72,7 +72,7 @@ static int run() {
             cells.find("Discard and load") == std::string::npos || cells.find("Keep draft") == std::string::npos) return 9205;
     }
     TuiViewModel vm{}; vm.desired = &s.desired; vm.profileLoadPending = true;
-    TuiLayout small{}; build_tui_layout(vm, 40, 12, &small);
+    TuiLayout small{}; build_tui_layout(vm, 39, 12, &small);
     if (!small.tooSmall || !small.actions.empty()) return 9204;
     return 0;
 }

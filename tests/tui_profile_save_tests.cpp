@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 //
 // Saving in the Linux TUI (linux_tui_profile_save.h), assertion codes
-// 14840-14859: selecting a slot does not load it, so a Save asks before it
+// 14840-14853: selecting a slot does not load it, so a Save asks before it
 // replaces a slot the editor's content did not come from, and saves exactly
 // the draft it asked about.
 

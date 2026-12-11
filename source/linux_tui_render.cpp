@@ -4,6 +4,7 @@
 #include "linux_tui_internal.h"
 #include "linux_tui_capture_input.h"
 #include "linux_tui_transfer.h"
+#include "linux_tui_small_terminal.h"
 #include "linux_tui_profile_load.h"
 #include "linux_tui_profile_save.h"
 #include "linux_debug_log.h"
@@ -230,6 +231,8 @@ void activate_focused(TuiState* state) {
 
 void scroll_current_tab(TuiState* state, int direction, bool page) {
     if (state->tab == TUI_TAB_VF) {
+        // No list on screen (mini view): there is nothing to clamp against.
+        if (state->layout.vfVisibleRows <= 0) return;
         int amount = page ? state->layout.vfVisibleRows : 3;
         if (amount < 1) amount = 1;
         // Stops at both ends: the top is index 0 and the bottom is the last
@@ -500,6 +503,11 @@ static int tui_action_index_at(const TuiState& state, int x, int y) {
 
 void tui_handle_event(TuiState* state, const TuiInputEvent& event) {
     if (!state || event.type == TUI_INPUT_NONE) return;
+    if (state->layout.tooSmall && !tui_event_allowed_when_too_small(event)) {
+        linux_debug_logf("tui: input type=%d ignored at %dx%d, below the mini view",
+                         (int)event.type, state->layout.width, state->layout.height);
+        return;
+    }
     if (state->startupPicker.open) {
         if (event.type == TUI_INPUT_ESCAPE) {
             tui_apply_action(state, ClickAction{0, 0, 0, 0, ACTION_STARTUP_POLICY_CANCEL, 0, 0, 0});

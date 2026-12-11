@@ -228,11 +228,14 @@ void draw_footer(TuiCanvas* c) {
     TuiStyle statusStyle = !vm.serviceOnline ? TUI_STYLE_RED :
         (vm.service && vm.service->state.gpuPhase != SERVICE_GPU_PHASE_READY
             ? TUI_STYLE_ORANGE : TUI_STYLE_MUTED);
-    c->text(2, out->height - 1, out->width - 3, status, statusStyle);
-    if (out->width >= 140)
-        c->text(out->width / 2, out->height - 1, out->width / 2 - 2,
-                TUI_KEY_HELP, TUI_STYLE_DIM, true);
+    // The status ends before the key hint instead of running into it.
+    const int hint = out->width >= 140 ? tui_display_columns(TUI_KEY_HELP) : 0;
+    c->text(2, out->height - 1, out->width - 3 - (hint ? hint + 2 : 0), status, statusStyle);
+    if (hint)
+        c->text(out->width - 1 - hint, out->height - 1, hint, TUI_KEY_HELP, TUI_STYLE_DIM);
 }
+
+#include "linux_tui_layout_mini.cpp"
 
 }  // namespace
 
@@ -646,10 +649,9 @@ void build_tui_layout(const TuiViewModel& vm, int width, int height,
     *out = TuiLayout{};
     out->width = width > 0 ? width : 1;
     out->height = height > 0 ? height : 1;
-    out->requiredCols = 72;
-    out->requiredRows = 24;
-    out->tooSmall = width < out->requiredCols || height < out->requiredRows;
+    out->tooSmall = width < TUI_MINI_COLS || height < TUI_MINI_ROWS;
     out->breakpoint = out->tooSmall ? TUI_BREAKPOINT_TOO_SMALL
+        : width < TUI_FULL_COLS || height < TUI_FULL_ROWS ? TUI_BREAKPOINT_MINI
         : width >= 140 && height >= 36 ? TUI_BREAKPOINT_WIDE
         : width >= 100 ? TUI_BREAKPOINT_MEDIUM
         : TUI_BREAKPOINT_COMPACT;
@@ -658,15 +660,12 @@ void build_tui_layout(const TuiViewModel& vm, int width, int height,
     canvas.clear();
 
     if (out->tooSmall) {
-        canvas.text(2, 2, out->width - 2, "Green Curve Linux TUI",
-                    TUI_STYLE_TITLE);
-        char message[128] = {};
-        snprintf(message, sizeof(message),
-                 "Terminal too small: need 72x24, got %dx%d.", width, height);
-        canvas.text(2, 4, out->width - 2, message, TUI_STYLE_RED);
-        canvas.text(2, 6, out->width - 2,
-                    "Resize the terminal; no hidden control is active.",
-                    TUI_STYLE_MUTED);
+        draw_too_small(&canvas, width, height);
+        return;
+    }
+    if (out->breakpoint == TUI_BREAKPOINT_MINI) {
+        draw_mini_view(&canvas);
+        tui_draw_confirm_dialogs(&canvas);
         return;
     }
 

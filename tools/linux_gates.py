@@ -63,6 +63,15 @@ def check_tui_layout(ctx, require_text, forbid_text, require_order):
                  "TUI has spatial keyboard navigation")
     require_text(render_cpp, "renderedRows",
                  "TUI redraws only changed terminal rows")
+    # Below the mini view nothing is drawn that a key could refer to, so the
+    # filter runs before any dialog, edit or shortcut sees the event.
+    ctx.require_order_in_operation(
+        render_cpp, "void tui_handle_event(",
+        "state->layout.tooSmall && !tui_event_allowed_when_too_small(event)",
+        "if (state->startupPicker.open)",
+        "a terminal too small for the mini view accepts only leaving")
+    require_text(actions_cpp, "if (tui_save_hidden_at(state->layout.breakpoint))",
+                 "the mini view refuses a Save of values it does not show")
     # Apply/Reset and the live exports moved to linux_tui_mutation_actions.cpp
     # when linux_tui_actions.cpp hit the source-size ratchet; the seam is
     # "edits a draft in memory" versus "leaves the process".

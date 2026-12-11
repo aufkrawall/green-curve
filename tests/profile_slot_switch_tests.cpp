@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 aufkrawall
 // SPDX-License-Identifier: MIT
 //
-// TUI profile slot selection, assertion codes 14550-14569 and 14830-14839:
+// TUI profile slot selection, assertion codes 14550-14569, 14830-14839, 14854-14855:
 // the cycle policy (profile_slot_cycle_policy.h), selecting without loading
 // (linux_tui_slot_select.h), the load of an explicit slot through the
 // unsaved-draft confirmation, and the footer's slot, Load and Apply controls
@@ -225,7 +225,8 @@ int footer_controls() {
             vm.draftAttached = true;
             vm.selectedGpu = "0000:01:00.0 NVIDIA GeForce GTX 1060";
             vm.gpuCount = 1;
-            vm.status = "test";
+            const std::string longStatus(400, 's');
+            vm.status = longStatus.c_str();
             TuiLayout layout;
             build_tui_layout(vm, size[0], size[1], &layout);
             if (!tui_layout_actions_valid(layout)) return 14559;
@@ -258,6 +259,20 @@ int footer_controls() {
                 std::fprintf(stderr, "slot arrows missing: size=%dx%d tab=%d\n",
                              size[0], size[1], tab);
                 return 14560;
+            }
+            // A long status stops short of the key hint, which is complete.
+            if (size[0] >= 140) {
+                std::string statusRow;
+                for (int x = 0; x < layout.width; ++x)
+                    statusRow += layout.cells[(size_t)footerRow * layout.width + x].glyph;
+                const size_t hint = statusRow.find(TUI_KEY_HELP);
+                if (hint == std::string::npos || statusRow[hint - 1] != ' ' ||
+                    statusRow.find('s', hint + std::strlen(TUI_KEY_HELP)) != std::string::npos) {
+                    std::fprintf(stderr, "key hint overlaps: %s\n", statusRow.c_str());
+                    return 14854;
+                }
+            } else if (tui_display_columns(TUI_KEY_HELP) > 72 - 3) {
+                return 14855;  // F1 shows the same text on the status line
             }
             // < SLOT n >, in that order, on the footer row.
             if (!(layout.actions[previous].x2 < layout.actions[slotLabel].x1 &&

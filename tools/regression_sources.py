@@ -101,6 +101,7 @@ REGRESSION_SOURCES = (
     'tui_graph_row_hit_tests.cpp',
     'profile_slot_switch_tests.cpp',
     'tui_profile_save_tests.cpp',
+    'tui_mini_view_tests.cpp',
     'live_sensor_tests.cpp',
     'tui_sensor_strip_tests.cpp',
     'profile_lock_tail_ownership_tests.cpp',

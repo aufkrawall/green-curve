@@ -15,6 +15,7 @@
 #include "linux_tui_profile_load.h"
 #include "linux_tui_slot_select.h"
 #include "linux_tui_profile_save.h"
+#include "linux_tui_small_terminal.h"
 #include "linux_tui_transfer.h"
 #include "profile_slot_io_linux.h"
 #include "profile_document_slot.h"
@@ -470,6 +471,12 @@ void tui_handle_character(TuiState* state, char character) {
         case 'q': case 'Q': state->running = false; break;
         case 'g': case 'G': apply_to_gpu(state); break;
         case 's': case 'S':
+            if (tui_save_hidden_at(state->layout.breakpoint)) {
+                linux_debug_logf("profile-save: refused in the mini view");
+                snprintf(state->status, sizeof(state->status),
+                         "Enlarge the terminal to 72x24 to save; this view does not show the values");
+                break;
+            }
             tui_apply_action(state, ClickAction{0,0,0,0,ACTION_SAVE,0,0,0});
             break;
         case 'l': case 'L':

@@ -1125,10 +1125,11 @@ int run_intent_readback_inert_tests();
 // Linux TUI: no click target right of a graph glyph on the same row
 // (tests/tui_graph_row_hit_tests.cpp, 14530-14549).
 int run_tui_graph_row_hit_tests();
-// Quick profile slot switching: cycle policy, explicit-slot load and the TUI
+// TUI profile slot selection: cycle policy, explicit-slot load and the TUI
 // footer controls (tests/profile_slot_switch_tests.cpp, 14550-14569).
 int run_profile_slot_switch_tests();
 int run_tui_profile_save_tests();
+int run_tui_mini_view_tests();
 // Live sensors: estimated active voltage and the protocol v40 record
 // (tests/live_sensor_tests.cpp, 14570-14599).
 int run_live_sensor_tests();
@@ -2964,6 +2965,10 @@ static int run_all_tests(int argc, char** argv) {
     if (int profileSaveFailure = run_tui_profile_save_tests()) {
         fprintf(stderr, "TUI profile save regression failed: %d\n", profileSaveFailure);
         return profileSaveFailure;
+    }
+    if (int miniViewFailure = run_tui_mini_view_tests()) {
+        fprintf(stderr, "TUI mini view regression failed: %d\n", miniViewFailure);
+        return miniViewFailure;
     }
     if (int liveSensorFailure = run_live_sensor_tests()) {
         fprintf(stderr, "Live sensor regression failed: %d\n", liveSensorFailure);
@@ -8759,7 +8764,7 @@ static int run_all_tests(int argc, char** argv) {
             }
         }
         TuiLayout tooSmall;
-        build_tui_layout(vm, 71, 23, &tooSmall);
+        build_tui_layout(vm, 39, 8, &tooSmall);
         if (!tooSmall.tooSmall || !tooSmall.actions.empty()) return 207;
 
         // Native zero-RPM is visible and clickable in the Linux fan editor,

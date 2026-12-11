@@ -29,7 +29,11 @@
 
 ## Unreleased
 
-Flat-tail locks now say which clocks work instead of leaving you to guess, and switching profiles in the Linux TUI no longer reports false differences or asks about edits nobody made.
+Flat-tail locks now say which clocks work instead of leaving you to guess, and Linux TUI profile switching is explicit: select, load, apply, down to very small terminals.
+
+### New
+
+- **Linux TUI mini view:** terminals below 72x24 (down to 40x8) show GPU state and sensors and can select, load and apply a profile.
 
 ### Improved
 
@@ -38,17 +42,18 @@ Flat-tail locks now say which clocks work instead of leaving you to guess, and s
 - **Offers on a tuned curve:** when a profile is already applied, Apply now offers estimated working clocks (or Pin when no flat tail fits), or applies as asked; a service-side lock refusal also offers the fix directly.
 - **Lock tooltips:** hovering a lock checkbox shows the clocks that point can be flattened or pinned at.
 
-### Changed
-
-- **Linux TUI slot arrows:** the arrows and `[` `]` only select a saved slot; `L` loads it and `G` applies it. Both are buttons at every size, and the footer names the slot in the editor.
-- **Linux TUI Save:** asks before replacing a saved slot other than the one in the editor.
-
 ### Fixed
 
 - **Low-clock flat tails:** Green Curve learns how far the driver really lowers the curve and refuses an impossible flat tail before changing anything, instead of applying and rolling back.
 - **Flat-tail error messages:** a failed lock reports clocks in MHz against the real stock clock instead of misleading kHz offsets.
 - **Linux TUI profile switching:** loading the profile the GPU already runs no longer says the values differ or enables Apply.
+- **Linux TUI in tiny terminals:** keys no longer load, save or apply while the screen only asks for a larger window.
 - **Linux TUI unsaved-edit prompt:** switching away from a loaded profile only asks when it was actually edited, and the status line says a loaded profile is not applied yet.
+
+### Changed
+
+- **Linux TUI slot arrows:** the arrows and `[` `]` only select a saved slot; `L` loads it and `G` applies it. Both are buttons at every size, and the footer names the slot in the editor.
+- **Linux TUI Save:** asks before replacing a saved slot other than the one in the editor.
 
 ## 0.33.0
 
