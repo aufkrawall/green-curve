@@ -14,6 +14,7 @@
 #include "profile_save_policy.h"
 #include "linux_tui_profile_load.h"
 #include "linux_tui_slot_select.h"
+#include "linux_tui_profile_save.h"
 #include "linux_tui_transfer.h"
 #include "profile_slot_io_linux.h"
 #include "profile_document_slot.h"
@@ -336,6 +337,7 @@ void set_daemon_failure(TuiState* state, const char* fallback,
 }
 
 #include "linux_tui_mutation_actions.cpp"
+#include "linux_tui_save_actions.cpp"
 #include "linux_tui_startup_actions.cpp"
 
 }  // namespace
@@ -367,6 +369,11 @@ void tui_recompute_dirty(TuiState* state) {
 void tui_answer_profile_load(TuiState* state, bool discard) {
     if (state) tui_finish_profile_load(*state, discard,
         [](TuiState& draft) { bind_current_draft(&draft); tui_recompute_dirty(&draft); });
+}
+
+void tui_answer_profile_save(TuiState* state, bool replace) {
+    if (state) tui_finish_profile_save(*state, replace,
+        [&](int slot, const DesiredSettings& record) { save_record_to_slot(state, slot, record); });
 }
 
 #include "linux_tui_refresh.cpp"
@@ -410,8 +417,9 @@ void tui_cancel_edit(TuiState* state) {
 }
 
 namespace {
-// One read path for every Load, from any tab or key.  Imported profiles load like any other slot; captures bound to
-// curve voltages map onto the shown GPU's live curve.
+// One read path for every Load, from any tab or key.  Imported profiles load
+// like any other slot; captures bound to curve voltages map onto the shown
+// GPU's live curve.
 bool read_profile_slot_for_load(TuiState* state, int slot, DesiredSettings& loaded,
                                 char* why, size_t size) {
     LinuxProfileSlotIO io; ProfileCodecError error; bool found = false;
@@ -506,6 +514,11 @@ void tui_apply_action(TuiState* state, const ClickAction& action) {
     if (state->profileLoadPending) {
         if (action.type == ACTION_PROFILE_LOAD_DISCARD) tui_answer_profile_load(state, true);
         else if (action.type == ACTION_PROFILE_LOAD_KEEP) tui_answer_profile_load(state, false);
+        return;
+    }
+    if (state->saveConfirmPending) {
+        if (action.type == ACTION_PROFILE_SAVE_REPLACE) tui_answer_profile_save(state, true);
+        else if (action.type == ACTION_PROFILE_SAVE_KEEP) tui_answer_profile_save(state, false);
         return;
     }
     switch (action.type) {
@@ -647,58 +660,10 @@ void tui_apply_action(TuiState* state, const ClickAction& action) {
                      saved ? "" : " (not remembered: config.ini could not be written)");
             break;
         }
-        case ACTION_SAVE: {
-            char error[256] = {};
-            if (!save_profile_to_config_path(state->configPath,
-                    state->currentSlot, &state->desired,
-                    error, sizeof(error))) {
-                set_daemon_failure(state, "Profile save failed", error);
-                break;
-            }
-            // A draft without curve intent saves no curve.  Say so when the
-            // GPU carries one Green Curve did not set, instead of reporting a
-            // plain save over the curve the table shows (profile_save_policy.h).
-            const DesiredSettings& saved = state->desired;
-            bool draftHasCurve = saved.hasLock && saved.lockMHz > 0;
-            for (int ci = 0; ci < VF_NUM_POINTS && !draftHasCurve; ++ci)
-                draftHasCurve = (saved.hasCurvePoint[ci] && saved.curvePointMHz[ci] > 0) ||
-                    saved.curvePointCaptured[ci] != 0;
-            int omitted = 0;
-            int firstOmitted = -1;
-            if (!draftHasCurve && state->serviceOnline) {
-                int componentKHz[VF_NUM_POINTS] = {};
-                int ordinal = 0;
-                for (int ci = 0; ci < VF_NUM_POINTS; ++ci) {
-                    if (state->service.snapshot.curve[ci].freq_kHz == 0) continue;
-                    if (saved.hasGpuOffset && ordinal >= saved.gpuOffsetExcludeLowCount)
-                        componentKHz[ci] = saved.gpuOffsetMHz * 1000;
-                    ++ordinal;
-                }
-                omitted = profile_save_count_unsaved_programmed_points(
-                    state->service.snapshot.curve, state->service.snapshot.freqOffsets,
-                    componentKHz, &firstOmitted);
-            }
-            // The editor now matches what the slot holds: switching away
-            // loses nothing, even before an Apply.
-            tui_slot_record_note(&state->slotRecord, state->currentSlot, state->desired);
-            linux_debug_logf("profile-save: slot=%d source=staged-draft draftCurve=%d"
-                             " omittedProgrammedPoints=%d firstOmitted=ci%d\n",
-                             state->currentSlot, draftHasCurve ? 1 : 0, omitted,
-                             firstOmitted);
-            if (omitted > 0) {
-                snprintf(state->status, sizeof(state->status),
-                    "Saved slot %d without the GPU's current VF curve: it was not set by"
-                    " Green Curve (%d programmed points); use Import current GPU settings",
-                    state->currentSlot, omitted);
-            } else {
-                snprintf(state->status, sizeof(state->status),
-                         "Saved staged values to profile slot %d",
-                         state->currentSlot);
-            }
-            sync_startup_snapshot_after_profile_write(state,
-                state->currentSlot, true);
+        case ACTION_SAVE:
+            tui_request_profile_save(*state, transferStorage,
+                [&](int slot, const DesiredSettings& record) { save_record_to_slot(state, slot, record); });
             break;
-        }
         case ACTION_CLEAR_PROFILE: {
             char error[256] = {};
             if (!clear_profile_from_config_path(state->configPath,

@@ -48,6 +48,11 @@ struct TuiState {
     bool profileLoadPresented;
     int pendingProfileSlot;
     DesiredSettings pendingProfile;
+    // Save into a slot another profile lives in (linux_tui_profile_save.h).
+    bool saveConfirmPending;
+    bool saveConfirmPresented;
+    int pendingSaveSlot;
+    DesiredSettings pendingSave;
     TuiCaptureView capture;
     bool capturePresented;
     std::unique_ptr<HardwareCaptureObservation> captureObservation;
@@ -171,6 +176,7 @@ void tui_recompute_dirty(TuiState* state);
 void tui_refresh_startup_snapshot(TuiState* state);
 void tui_apply_action(TuiState* state, const ClickAction& action);
 void tui_answer_profile_load(TuiState* state, bool discard);
+void tui_answer_profile_save(TuiState* state, bool replace);
 void tui_begin_edit(TuiState* state, TuiField field, int index);
 void tui_commit_edit(TuiState* state);
 void tui_cancel_edit(TuiState* state);

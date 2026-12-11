@@ -1755,6 +1755,18 @@ def check_profile_draft_replacement(ctx, require_text, forbid_text):
                 "selecting a TUI slot never loads it")
     forbid_text(_p(ctx, "linux_tui_slot_select.h"), "state.desired",
                 "selecting a TUI slot never touches the editor draft")
+    # Selecting does not load, so every TUI Save goes through the question that
+    # protects a slot the editor's content did not come from.
+    require_text(actions, "tui_request_profile_save(*state, transferStorage,",
+                 "TUI Save asks before replacing another saved slot")
+    forbid_text(_p(ctx, "linux_tui_save_actions.cpp"), "state->currentSlot",
+                "a confirmed TUI save writes the slot it asked about")
+    forbid_text(_p(ctx, "linux_tui_save_actions.cpp"), "state->desired",
+                "a confirmed TUI save writes the record it asked about")
+    require_text(render, "state->saveConfirmPending && !state->layout.tooSmall && state->layout.actions.size() == 2",
+                 "the save question becomes actionable only once it is visible")
+    ctx.require_order_in_operation(render, "void tui_handle_event(", "if (tui_profile_save_event(*state,",
+                                   "if (state->edit.active)", "the save question precedes ordinary editing")
     # A failed selected_slot write must not move the combo (and so Save/Clear)
     # off the slot the editor now holds.
     ctx.require_text_in_operation(

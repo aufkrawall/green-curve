@@ -5,6 +5,7 @@
 #include "linux_tui_capture_input.h"
 #include "linux_tui_transfer.h"
 #include "linux_tui_profile_load.h"
+#include "linux_tui_profile_save.h"
 #include "linux_debug_log.h"
 
 #include <errno.h>
@@ -114,6 +115,7 @@ void populate_view_model(const TuiState& state, TuiViewModel* vm,
     vm->focusIndex = state.focusIndex;
     vm->dirty = state.dirty;
     vm->profileLoadPending = state.profileLoadPending; vm->pendingProfileSlot = state.pendingProfileSlot;
+    vm->saveConfirmPending = state.saveConfirmPending; vm->pendingSaveSlot = state.pendingSaveSlot;
     vm->capture = state.capture; vm->capture.report = &state.captureLines;
     vm->transfer = state.transfer; vm->transfer.path = tui_transfer_path_display(state.transferPath);
     vm->transfer.report = &state.transferLines;
@@ -374,6 +376,7 @@ void tui_render(TuiState* state) {
                  "Internal layout collision detected; controls disabled safely");
     }
     state->profileLoadPresented = state->profileLoadPending && !state->layout.tooSmall && state->layout.actions.size() == 2;
+    state->saveConfirmPresented = state->saveConfirmPending && !state->layout.tooSmall && state->layout.actions.size() == 2;
     tui_capture_present_layout(*state);
     tui_transfer_present_layout(*state);
     int actionCount = (int)state->layout.actions.size();
@@ -540,12 +543,14 @@ void tui_handle_event(TuiState* state, const TuiInputEvent& event) {
         [&] { activate_focused(state); },
         [&](int x, int y) { return tui_action_index_at(*state, x, y); })) return;
     ActionType clicked = ACTION_NONE;
-    if (state->profileLoadPending && event.type == TUI_INPUT_MOUSE && event.mousePress && event.mouseButton == 0) {
+    if ((state->profileLoadPending || state->saveConfirmPending) && event.type == TUI_INPUT_MOUSE && event.mousePress && event.mouseButton == 0) {
         const int hit = tui_action_index_at(*state, event.mouseX, event.mouseY);
         if (hit >= 0) clicked = state->layout.actions[hit].type;
     }
     if (tui_profile_load_event(*state, event, clicked,
         [&](bool discard) { tui_answer_profile_load(state, discard); })) return;
+    if (tui_profile_save_event(*state, event, clicked,
+        [&](bool replace) { tui_answer_profile_save(state, replace); })) return;
     if (state->edit.active) {
         if (event.type == TUI_INPUT_ESCAPE) tui_cancel_edit(state);
         else if (event.type == TUI_INPUT_ENTER) tui_commit_edit(state);

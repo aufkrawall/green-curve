@@ -74,16 +74,25 @@ static inline void tui_finish_profile_load(TuiState& state, bool discard, Bind b
     state.profileLoadPending = state.profileLoadPresented = false;
     state.pendingProfileSlot = 0; state.pendingProfile = {}; state.focusIndex = -1;
 }
+// The two-button questions (replace the draft, replace a slot): keys Y/N,
+// Enter on the focused button, or a click.  Nothing but a decline counts
+// before the dialog was drawn, and any other input is swallowed.
 template<class Answer>
-static inline bool tui_profile_load_event(TuiState& state, const TuiInputEvent& event, ActionType clicked, Answer answer) {
-    if (!state.profileLoadPending) return false;
+static inline bool tui_confirm_event(bool pending, bool presented, int& focusIndex, const TuiInputEvent& event,
+                                     ActionType clicked, ActionType accept, ActionType decline, Answer answer) {
+    if (!pending) return false;
     const bool key = event.type == TUI_INPUT_CHARACTER;
     if (event.type == TUI_INPUT_ESCAPE || (key && (event.character == 'n' || event.character == 'N')))
         answer(false);
-    else if (!state.profileLoadPresented) return true;
-    else if ((key && (event.character == 'y' || event.character == 'Y')) || clicked == ACTION_PROFILE_LOAD_DISCARD ||
-        (event.type == TUI_INPUT_ENTER && state.focusIndex == 0)) answer(true);
-    else if (clicked == ACTION_PROFILE_LOAD_KEEP || (event.type == TUI_INPUT_ENTER && state.focusIndex == 1)) answer(false);
-    else if (event.type == TUI_INPUT_TAB || event.type == TUI_INPUT_SHIFT_TAB) state.focusIndex = state.focusIndex == 0 ? 1 : 0;
+    else if (!presented) return true;
+    else if ((key && (event.character == 'y' || event.character == 'Y')) || clicked == accept ||
+        (event.type == TUI_INPUT_ENTER && focusIndex == 0)) answer(true);
+    else if (clicked == decline || (event.type == TUI_INPUT_ENTER && focusIndex == 1)) answer(false);
+    else if (event.type == TUI_INPUT_TAB || event.type == TUI_INPUT_SHIFT_TAB) focusIndex = focusIndex == 0 ? 1 : 0;
     return true;
+}
+template<class Answer>
+static inline bool tui_profile_load_event(TuiState& state, const TuiInputEvent& event, ActionType clicked, Answer answer) {
+    return tui_confirm_event(state.profileLoadPending, state.profileLoadPresented, state.focusIndex, event,
+        clicked, ACTION_PROFILE_LOAD_DISCARD, ACTION_PROFILE_LOAD_KEEP, answer);
 }

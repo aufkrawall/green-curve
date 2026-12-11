@@ -1128,6 +1128,7 @@ int run_tui_graph_row_hit_tests();
 // Quick profile slot switching: cycle policy, explicit-slot load and the TUI
 // footer controls (tests/profile_slot_switch_tests.cpp, 14550-14569).
 int run_profile_slot_switch_tests();
+int run_tui_profile_save_tests();
 // Live sensors: estimated active voltage and the protocol v40 record
 // (tests/live_sensor_tests.cpp, 14570-14599).
 int run_live_sensor_tests();
@@ -2957,8 +2958,12 @@ static int run_all_tests(int argc, char** argv) {
         return graphRowHitFailure;
     }
     if (int slotSwitchFailure = run_profile_slot_switch_tests()) {
-        fprintf(stderr, "Quick profile slot switch regression failed: %d\n", slotSwitchFailure);
+        fprintf(stderr, "TUI profile slot selection regression failed: %d\n", slotSwitchFailure);
         return slotSwitchFailure;
+    }
+    if (int profileSaveFailure = run_tui_profile_save_tests()) {
+        fprintf(stderr, "TUI profile save regression failed: %d\n", profileSaveFailure);
+        return profileSaveFailure;
     }
     if (int liveSensorFailure = run_live_sensor_tests()) {
         fprintf(stderr, "Live sensor regression failed: %d\n", liveSensorFailure);

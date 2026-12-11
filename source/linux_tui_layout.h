@@ -108,6 +108,8 @@ enum ActionType {
     ACTION_LOAD,
     ACTION_PROFILE_LOAD_DISCARD,
     ACTION_PROFILE_LOAD_KEEP,
+    ACTION_PROFILE_SAVE_REPLACE,
+    ACTION_PROFILE_SAVE_KEEP,
     ACTION_CAPTURE_SOURCE,
     ACTION_CAPTURE_DOMAIN,
     ACTION_CAPTURE_READ,
@@ -234,6 +236,8 @@ struct TuiViewModel {
     bool dirty;
     bool profileLoadPending;
     int pendingProfileSlot;
+    bool saveConfirmPending;
+    int pendingSaveSlot;
     TuiCaptureView capture;
     TuiTransferView transfer;
     bool serviceOnline;

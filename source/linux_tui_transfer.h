@@ -198,7 +198,7 @@ template<class IO, class Bind> static inline bool tui_transfer_action(TuiState& 
     const bool transferAction = action.type >= ACTION_TRANSFER_BEGIN && action.type <= ACTION_TRANSFER_CANCEL;
     if (!transferAction) return state.transfer.active;
     if (action.type == ACTION_TRANSFER_BEGIN) {
-        if (state.capture.active || state.profileLoadPending || state.transfer.active) return true;
+        if (state.capture.active || state.profileLoadPending || state.saveConfirmPending || state.transfer.active) return true;
         state.transfer = {}; state.transfer.active = true; state.transferProbe.reset();
         for (bool& enabled : state.transfer.rowEnabled) enabled = true;
         if (state.transferPath.empty()) {

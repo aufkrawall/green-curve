@@ -98,7 +98,7 @@ static inline void tui_capture_read(TuiState& state, Read read) {
 }
 template<class Read, class IO>
 static inline void tui_capture_begin(TuiState& state, Read read, IO& storage) {
-    if (state.profileLoadPending || state.capture.active || state.transfer.active) return;
+    if (state.profileLoadPending || state.saveConfirmPending || state.capture.active || state.transfer.active) return;
     state.capture = {}; state.capture.active = true; state.capturePresented = false; state.focusIndex = -1;
     bool saved[6];
     tui_profile_slots_saved(storage, state.configPath, saved);

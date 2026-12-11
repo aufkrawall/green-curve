@@ -41,6 +41,7 @@ Flat-tail locks now say which clocks work instead of leaving you to guess, and s
 ### Changed
 
 - **Linux TUI slot arrows:** the arrows and `[` `]` only select a saved slot; `L` loads it and `G` applies it. Both are buttons at every size, and the footer names the slot in the editor.
+- **Linux TUI Save:** asks before replacing a saved slot other than the one in the editor.
 
 ### Fixed
 
