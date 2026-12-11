@@ -1167,7 +1167,7 @@ int run_linux_read_request_tests();
 // (tests/xbar_read_log_tests.cpp, 7730-7739).
 int run_xbar_read_log_tests();
 // Per-request Linux daemon lines are summarized per peer / per binding
-// (tests/linux_repeat_log_tests.cpp, 14900-14919).
+// (tests/linux_repeat_log_tests.cpp, 14900-14921).
 int run_linux_repeat_log_tests();
 int run_clk_domain_dump_tests();
 int run_linux_clk_domain_dump_tests();

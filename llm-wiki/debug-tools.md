@@ -353,7 +353,7 @@ Source anchors: `source/debug_log_steady_state_policy.h`,
 `source/linux_backend_xbar.cpp`,
 `tools/log_gates.py` (`check_steady_state_lines`), tests 6700-6719 in
 `tests/diagnostics_followup_tests.cpp`, 7730-7739 in
-`tests/xbar_read_log_tests.cpp`, 14900-14919 in
+`tests/xbar_read_log_tests.cpp`, 14900-14921 in
 `tests/linux_repeat_log_tests.cpp` (`source/linux_daemon_peer_log.h`,
 `source/linux_backend_reselect_log.h`).
 
@@ -383,7 +383,7 @@ full; see the `xbar_read:` row.
 | `xbar refresh:` | XBAR/MSVDD/SYS/VIDEO offsets | measured XBAR kHz | offset change |
 | `xbar_read:` (Linux daemon refresh refusals) | refusal kind, request/response words, GET_CONTROL statuses | - | first refusal, refusal change, first clean read (`accepted after a refusal (N identical repeats not logged)`), rebind; summary `unchanged refusal repeated n=<N> windowS=<s>` |
 | `daemon: connection from` (Linux, one per client request) | peer pid, uid, primary gid (per-peer table, 8 slots) | gap between connections (ms) | first connection of a peer (`(new peer; repeats summarized)`); summaries `daemon: connections from pid=.. <steady|idle|evicted|final> n=<N> windowS=<s> gapMs=<min>..<max> last=<ms>` per 10 min, when the peer goes quiet for 10 min (checked on each connection and watchdog wakeup), on eviction, and at shutdown |
-| `linux_backend: same adapter re-selected` (Linux, every state read naming a GPU) | stored UUID absent, live UUID readable | - | first re-selection per binding, readability change, rebind; summary `same-adapter re-selection <unchanged|previous> repeated n=<N> windowS=<s>`. With a stored UUID (restore, fan-ownership recovery) `restore identity uuid=<matched|fallback> stored=1 observed=<0|1>` logs every time |
+| `linux_backend: same adapter re-selected` (Linux, every state read naming a GPU) | stored UUID absent, live UUID readable | - | first re-selection per binding, readability change, rebind; summary `same-adapter re-selection <unchanged|previous|final> repeated n=<N> windowS=<s>` (`final` when the binding is cleared: rebind, re-init, daemon exit). With a stored UUID (restore, fan-ownership recovery) `restore identity uuid=<matched|fallback> stored=1 observed=<0|1>` logs every time |
 | `service_runtime_pulse_done:` | fan mode, duty, curve/fixed, failing | temperature | first failing tick, recovery |
 | `service_fan_runtime_thread: waiting` | interval, curve/fixed | waitMs | interval/mode change |
 | `ensure_service_fan_runtime_thread: already running` | constant | - | every other plan |

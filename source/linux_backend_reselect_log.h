@@ -13,6 +13,8 @@
 //   - without one, the line is routine: the first re-selection and every
 //     change of whether the live UUID was readable log at once, and repeats
 //     are summarized per interval (debug_log_steady_state_policy.h).
+// linux_backend_shutdown() clears the binding on every rebind, re-init and
+// daemon exit, so it reports the pending repeat count first.
 // The caller serializes `tracker` (one per GPU binding, reset on rebind).
 #ifndef GREEN_CURVE_LINUX_BACKEND_RESELECT_LOG_H
 #define GREEN_CURVE_LINUX_BACKEND_RESELECT_LOG_H
@@ -54,6 +56,23 @@ static inline void linux_backend_log_same_adapter_reselect(
             observedUuidValid ? "readable" : "unreadable");
         emit(ctx, line);
     }
+}
+
+// Reports the pending repeat count of a binding that is about to be cleared and
+// empties the tracker.  Nothing when no repeat is pending, so discarding a
+// state that never served a poll stays silent.
+static inline void linux_backend_flush_same_adapter_reselect(
+    gc_log_steady::Tracker* tracker, unsigned long long nowMs,
+    LinuxReselectLogEmit emit, void* ctx) {
+    if (!tracker || !emit) return;
+    if (tracker->window.count > 0) {
+        char line[192];
+        snprintf(line, sizeof(line),
+            "linux_backend: same-adapter re-selection final repeated n=%llu windowS=%llu\n",
+            tracker->window.count, (nowMs - tracker->windowStartMs) / 1000ull);
+        emit(ctx, line);
+    }
+    *tracker = gc_log_steady::Tracker{};
 }
 
 #endif // GREEN_CURVE_LINUX_BACKEND_RESELECT_LOG_H

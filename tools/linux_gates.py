@@ -398,6 +398,8 @@ def check_debug_log(ctx, require_text, forbid_text):
                  "shutdown reports pending peer repeat counts")
     require_text(discovery_cpp, "linux_backend_log_same_adapter_reselect(&g->reselectLog,",
                  "routine same-adapter re-selection is summarized per binding")
+    require_text(discovery_cpp, "linux_backend_flush_same_adapter_reselect(&g->reselectLog,",
+                 "clearing a GPU binding reports its pending re-selection count")
     forbid_text(discovery_cpp, 'lb_log("linux_backend: restore identity uuid=%s\\n"',
                 "the select fast path must not log once per state poll")
     # The breadcrumb must stay async-signal-safe: write(2) only, no formatting.

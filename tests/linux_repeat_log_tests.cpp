@@ -199,6 +199,34 @@ static int run_reselect_log_cases() {
     gc_log_steady::Tracker untouched = {};
     linux_backend_log_same_adapter_reselect(&untouched, false, true, 1, nullptr, nullptr);
     if (untouched.haveKey) return 14919;
+
+    // Clearing a binding (rebind, re-init, daemon exit) reports the pending
+    // count once and empties the tracker.
+    gc_log_steady::Tracker closing = {};
+    for (unsigned long long t = 1000; t <= 8000; t += 1000)
+        linux_backend_log_same_adapter_reselect(&closing, false, true, t, capture, nullptr);
+    clear_log();
+    linux_backend_flush_same_adapter_reselect(&closing, 9000, capture, nullptr);
+    if (g_lines != 1 ||
+        std::strcmp(g_log,
+            "linux_backend: same-adapter re-selection final repeated n=7 windowS=8\n") ||
+        closing.haveKey || closing.window.count)
+        return 14920;
+    clear_log();
+    linux_backend_flush_same_adapter_reselect(&closing, 10000, capture, nullptr);
+    if (g_lines != 0) return 14920;
+
+    // No pending repeat (a discarded replacement, a single poll, a window just
+    // summarized): silent.
+    gc_log_steady::Tracker single = {};
+    linux_backend_flush_same_adapter_reselect(&single, 1, capture, nullptr);
+    if (g_lines != 0) return 14921;
+    linux_backend_log_same_adapter_reselect(&single, false, true, 1, capture, nullptr);
+    linux_backend_log_same_adapter_reselect(&single, false, true, 1 + interval, capture, nullptr);
+    clear_log();
+    linux_backend_flush_same_adapter_reselect(&single, 2 + interval, capture, nullptr);
+    linux_backend_flush_same_adapter_reselect(nullptr, 2 + interval, capture, nullptr);
+    if (g_lines != 0) return 14921;
     return 0;
 }
 

@@ -5,6 +5,19 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2026-12-11: Re-selection repeat count survives a cleared GPU binding
+
+- Review of the per-request log summaries: the peer table flushed its counts at
+  shutdown, but the same-adapter re-selection tracker lives in `LinuxGpuState`
+  and was zeroed with it, so up to one interval of repeats went unreported on
+  rebind, re-init and daemon exit.
+- `linux_backend_shutdown()` is the one place every binding is cleared, so it
+  now reports the pending count (`final`) first; a binding without repeats
+  stays silent. Tests `14920-14921`, gate in `check_debug_log()`.
+- The user-facing note for these summaries moved to the unreleased changelog
+  section, where the change ships. Stale risk: the summary lines are still not
+  checked against a live daemon.
+
 ## 2026-12-11: Linux TUI selects, loads and applies in separate steps
 
 - A notebook user asked whether stepping the footer's slot arrows also applied

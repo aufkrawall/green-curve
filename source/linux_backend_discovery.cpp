@@ -647,6 +647,8 @@ void linux_backend_shutdown(LinuxGpuState* g) {
     if (!g) return;
     // Library handles and the NVML reference belong to the driver context;
     // a GPU state, failed or live, never releases them.
+    linux_backend_flush_same_adapter_reselect(&g->reselectLog, pl_monotonic_ms(),
+                                              linux_backend_reselect_log_line, nullptr);
     memset(g, 0, sizeof(*g));
 }
 

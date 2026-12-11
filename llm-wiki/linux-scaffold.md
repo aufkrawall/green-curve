@@ -655,12 +655,14 @@ once, stamped by `[meta] linux_mem_migrated`:
   (`linux_daemon_peer_log.h`: first connection in full, `steady`/`idle`/
   `evicted`/`final` summaries with connection gaps); the routine re-selection
   without a stored UUID goes through a per-binding steady-state tracker
-  (`LinuxGpuState::reselectLog`, `linux_backend_reselect_log.h`). The old
+  (`LinuxGpuState::reselectLog`, `linux_backend_reselect_log.h`), whose pending
+  count `linux_backend_shutdown()` reports as `final` before it clears the
+  binding (rebind, re-init, daemon exit; 2026-12-11). The old
   `uuid=fallback` there only meant "the request carried no UUID", not a failed
   identity check. Restores with a stored UUID keep logging every time as
   `restore identity uuid=<verdict> stored=1 observed=<0|1>`. Table in
   [debug tools](debug-tools.md#steady-state-summaries-and-verbose-mode-added-2026-10-17);
-  tests `14900-14919`; gates in `check_debug_log()` (`tools/linux_gates.py`).
+  tests `14900-14921`; gates in `check_debug_log()` (`tools/linux_gates.py`).
 
 - **ClkDomains refusals logged once (2026-10-29).** Every daemon state read
   refreshes XBAR/SYS/VIDEO through `linux_xbar_refresh()`. Pascal answers the
