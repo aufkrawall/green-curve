@@ -188,34 +188,38 @@ void draw_footer(TuiCanvas* c) {
     c->hline(1, bar.y, out->width, TUI_STYLE_BORDER);
 
     int y = bar.y;
-    // Quick switch: [<] SLOT n [>] loads the previous/next saved slot in one
-    // step on every tab (keys [ and ]); SLOT n itself opens the Profiles tab.
-    char profile[64] = {};
-    snprintf(profile, sizeof(profile), "SLOT %d", vm.currentSlot);
+    // [<] SLOT n [>] only selects a saved slot (keys [ and ]); L LOAD puts it
+    // into the editor and G APPLY writes the editor to the GPU, on every tab
+    // and at every width.  SLOT n itself opens the Profiles tab.
+    char profile[32] = {};
+    tui_slot_label(profile, sizeof(profile), vm.currentSlot, vm.editorSlot);
+    const bool loaded = vm.editorSlot != 0 && vm.editorSlot == vm.currentSlot;
+    const int slotWidth = TUI_SLOT_LABEL_COLUMNS + 2;
+    const bool applicable = vm.dirty && vm.draftAttached;
     if (out->breakpoint == TUI_BREAKPOINT_COMPACT) {
-        c->button(TuiRect{2, y, 12, 1}, "REFRESH", ACTION_REFRESH);
-        c->button(TuiRect{15, y, 17, 1}, "RESET GPU", ACTION_APPLY_RESET);
-        c->button(TuiRect{33, y, 3, 1}, "<", ACTION_SLOT_QUICK_LOAD, 0, -1);
-        c->button(TuiRect{37, y, 8, 1}, profile, ACTION_TAB_SET, 0,
-                  TUI_TAB_PROFILES);
-        c->button(TuiRect{46, y, 3, 1}, ">", ACTION_SLOT_QUICK_LOAD, 0, 1);
-        c->button(TuiRect{out->width - 22, y, 16, 1}, "APPLY",
-                  ACTION_APPLY, 0, 0, vm.dirty && vm.draftAttached);
-        c->button(TuiRect{out->width - 5, y, 4, 1}, "Q", ACTION_QUIT);
+        c->button(TuiRect{2, y, 3, 1}, "<", ACTION_SLOT_STEP_SAVED, 0, -1);
+        c->button(TuiRect{5, y, slotWidth, 1}, profile, ACTION_TAB_SET, 0,
+                  TUI_TAB_PROFILES, loaded);
+        c->button(TuiRect{24, y, 3, 1}, ">", ACTION_SLOT_STEP_SAVED, 0, 1);
+        c->button(TuiRect{28, y, 8, 1}, "L LOAD", ACTION_LOAD);
+        c->button(TuiRect{37, y, 9, 1}, "G APPLY", ACTION_APPLY, 0, 0, applicable);
+        c->button(TuiRect{out->width - 25, y, 9, 1}, "REFRESH", ACTION_REFRESH);
+        c->button(TuiRect{out->width - 15, y, 11, 1}, "RESET GPU", ACTION_APPLY_RESET);
+        c->button(TuiRect{out->width - 3, y, 3, 1}, "Q", ACTION_QUIT);
     } else {
-        c->button(TuiRect{2, y, 3, 1}, "<", ACTION_SLOT_QUICK_LOAD, 0, -1);
-        c->button(TuiRect{6, y, 10, 1}, profile, ACTION_TAB_SET, 0,
-                  TUI_TAB_PROFILES);
-        c->button(TuiRect{17, y, 3, 1}, ">", ACTION_SLOT_QUICK_LOAD, 0, 1);
-        c->button(TuiRect{21, y, 9, 1}, "LOAD", ACTION_LOAD);
-        c->button(TuiRect{31, y, 9, 1}, "SAVE", ACTION_SAVE);
-        c->button(TuiRect{41, y, 9, 1}, "CLEAR", ACTION_CLEAR_PROFILE);
-        c->button(TuiRect{out->width - 48, y, 12, 1}, "RESET GPU",
+        c->button(TuiRect{2, y, 3, 1}, "<", ACTION_SLOT_STEP_SAVED, 0, -1);
+        c->button(TuiRect{6, y, slotWidth, 1}, profile, ACTION_TAB_SET, 0,
+                  TUI_TAB_PROFILES, loaded);
+        c->button(TuiRect{26, y, 3, 1}, ">", ACTION_SLOT_STEP_SAVED, 0, 1);
+        c->button(TuiRect{30, y, 8, 1}, "L LOAD", ACTION_LOAD);
+        c->button(TuiRect{39, y, 8, 1}, "S SAVE", ACTION_SAVE);
+        c->button(TuiRect{48, y, 7, 1}, "CLEAR", ACTION_CLEAR_PROFILE);
+        c->button(TuiRect{out->width - 41, y, 11, 1}, "RESET GPU",
                   ACTION_APPLY_RESET);
-        c->button(TuiRect{out->width - 35, y, 11, 1}, "REFRESH",
+        c->button(TuiRect{out->width - 29, y, 11, 1}, "R REFRESH",
                   ACTION_REFRESH);
-        c->button(TuiRect{out->width - 23, y, 18, 1}, "APPLY CHANGES",
-                  ACTION_APPLY, 0, 0, vm.dirty && vm.draftAttached);
+        c->button(TuiRect{out->width - 17, y, 12, 1}, "G APPLY",
+                  ACTION_APPLY, 0, 0, applicable);
         c->button(TuiRect{out->width - 4, y, 3, 1}, "Q", ACTION_QUIT);
     }
 
@@ -224,13 +228,24 @@ void draw_footer(TuiCanvas* c) {
         (vm.service && vm.service->state.gpuPhase != SERVICE_GPU_PHASE_READY
             ? TUI_STYLE_ORANGE : TUI_STYLE_MUTED);
     c->text(2, out->height - 1, out->width - 3, status, statusStyle);
-    const char* help = "Tab/Shift+Tab focus • Enter edit • [ ] switch slot • wheel/PgUp/PgDn scroll • Ctrl+PgUp/PgDn tabs • F1 help";
     if (out->width >= 140)
         c->text(out->width / 2, out->height - 1, out->width / 2 - 2,
-                help, TUI_STYLE_DIM, true);
+                TUI_KEY_HELP, TUI_STYLE_DIM, true);
 }
 
 }  // namespace
+
+// The F1 status line and the wide footer's hint: short enough to be
+// complete at 72 columns and in the right half of a 140-column footer.
+const char* const TUI_KEY_HELP =
+    "[ ] slot • L load • G apply • S save • R refresh • I sensors";
+
+void tui_slot_label(char* out, size_t size, int currentSlot, int editorSlot) {
+    if (!out || !size) return;
+    if (editorSlot == 0) snprintf(out, size, "SLOT %d", currentSlot);
+    else if (editorSlot == currentSlot) snprintf(out, size, "SLOT %d (loaded)", currentSlot);
+    else snprintf(out, size, "SLOT %d (editor %d)", currentSlot, editorSlot);
+}
 
 int tui_display_columns(const std::string& text) {
     int columns = 0;

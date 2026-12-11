@@ -105,6 +105,7 @@ void populate_view_model(const TuiState& state, TuiViewModel* vm,
     vm->desired = &state.desired;
     vm->service = state.serviceOnline ? &state.service : nullptr;
     vm->currentSlot = state.currentSlot;
+    vm->editorSlot = state.slotRecord.editorSlot;
     vm->showSensors = state.showSensors;
     vm->tab = state.tab;
     vm->selectedPoint = state.selectedPoint;
@@ -644,8 +645,7 @@ void tui_handle_event(TuiState* state, const TuiInputEvent& event) {
         case TUI_INPUT_END: select_curve_end(state, true); break;
         case TUI_INPUT_F1:
             state->tab = TUI_TAB_PROFILES;
-            snprintf(state->status, sizeof(state->status),
-                     "Help: Tab and Enter reach every control; [ ] load the previous/next saved slot; i toggles live sensors");
+            snprintf(state->status, sizeof(state->status), "%s", TUI_KEY_HELP);
             break;
         default: break;
     }

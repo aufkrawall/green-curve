@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 aufkrawall
 // SPDX-License-Identifier: MIT
 //
-// Quick profile slot switching, assertion codes 14550-14569:
-// the shared cycle policy (profile_slot_cycle_policy.h), the TUI load of an
-// explicit slot through the unsaved-draft confirmation, and the footer's
-// quick-switch controls at every breakpoint.
+// TUI profile slot selection, assertion codes 14550-14569 and 14830-14839:
+// the cycle policy (profile_slot_cycle_policy.h), selecting without loading
+// (linux_tui_slot_select.h), the load of an explicit slot through the
+// unsaved-draft confirmation, and the footer's slot, Load and Apply controls
+// at every breakpoint.
 
 #include "linux_tui_internal.h"
 #include "linux_debug_log.h"
@@ -20,6 +21,7 @@
 namespace profile_slot_switch_fixture {
 static void linux_debug_logf(const char*, ...) {}
 #include "linux_tui_profile_load.h"
+#include "linux_tui_slot_select.h"
 
 static int cycle_policy() {
     // Wraps at both ends of 1..5; a stale slot is treated as slot 1.
@@ -34,7 +36,7 @@ static int cycle_policy() {
         profile_slot_cycle_saved(3, 1, 5, saved) != 1 ||
         profile_slot_cycle_saved(1, -1, 5, saved) != 3 ||
         profile_slot_cycle_saved(4, -1, 5, saved) != 3) return 14552;
-    // One saved slot: the switch reloads it instead of doing nothing.
+    // One saved slot: the selection goes there and stays there.
     bool one[6] = {false, false, false, false, true, false};
     if (profile_slot_cycle_saved(4, 1, 5, one) != 4 ||
         profile_slot_cycle_saved(2, -1, 5, one) != 4) return 14553;
@@ -80,7 +82,7 @@ static int explicit_slot_load() {
     return 0;
 }
 
-// The quick switch SKIPS empty slots, so it must not inherit the capture
+// The slot arrows SKIP empty slots, so they must not inherit the capture
 // labels' "unreadable bank = every slot saved" default.
 struct SlotBankIO {
     bool present = true;
@@ -103,12 +105,12 @@ static int strict_slot_read() {
         saved[1] || !saved[2] || saved[3] || !saved[4] || saved[5]) return 14563;
     if (profile_slot_cycle_saved(2, 1, 5, saved) != 4 ||
         profile_slot_cycle_saved(4, 1, 5, saved) != 2) return 14564;
-    // No config yet: nothing saved, so the switch reports "save one first".
+    // No config yet: nothing saved, so the step reports "save one first".
     io.present = false;
     if (!tui_profile_slots_read(io, "config.ini", saved, error) ||
         profile_slot_cycle_saved(1, 1, 5, saved) != 0) return 14565;
     // An undecodable bank (NUL in the text) is an error with every slot
-    // unsaved, never the all-saved guess that sent the switch into empty slots.
+    // unsaved, never the all-saved guess that would select empty slots.
     io.present = true;
     io.bytes = std::string("[profile1]\ngpu_offset_mhz=1\n", 28) + std::string(1, '\0');
     error = {};
@@ -118,6 +120,60 @@ static int strict_slot_read() {
     bool labels[6];
     tui_profile_slots_saved(io, "config.ini", labels);
     for (int slot = 1; slot <= 5; ++slot) if (!labels[slot]) return 14568;
+    return 0;
+}
+
+// The arrows move the selection and nothing else: no load, no question, the
+// draft and the slot it came from stay.
+static int select_without_load() {
+    auto state = std::make_unique<TuiState>(); auto& s = *state;
+    SlotBankIO io;
+    io.bytes = "[profile2]\ngpu_offset_mhz=90\n[profile4]\nmem_offset_mhz=500\n";
+    s.desired.hasPowerLimit = 1; s.desired.powerLimitPct = 77;
+    tui_slot_record_note(&s.slotRecord, 2, s.desired);
+    s.currentSlot = 2; s.loadedProfile = true;
+    s.desired.powerLimitPct = 78; s.dirty = true;  // an edit a load would ask about
+    const DesiredSettings before = s.desired;
+    tui_step_saved_profile_slot(s, 1, io);
+    if (s.currentSlot != 4 || s.profileLoadPending || !s.dirty || !s.loadedProfile ||
+        !desired_settings_equal(&before, &s.desired) || s.slotRecord.editorSlot != 2 ||
+        !std::strstr(s.status, "Slot 4 selected, not loaded")) {
+        std::fprintf(stderr, "select only: slot=%d status=%s\n", s.currentSlot, s.status);
+        return 14830;
+    }
+    tui_step_saved_profile_slot(s, -1, io);
+    if (s.currentSlot != 2 || !std::strstr(s.status, "the one in the editor")) return 14831;
+    // Nothing saved, or an unreadable bank: the selection stays.
+    io.present = false; s.currentSlot = 3;
+    tui_step_saved_profile_slot(s, 1, io);
+    if (s.currentSlot != 3 || !std::strstr(s.status, "No saved profile slot")) return 14832;
+    io.present = true; io.bytes = std::string(1, '\0');
+    tui_step_saved_profile_slot(s, 1, io);
+    if (s.currentSlot != 3 || !std::strstr(s.status, "could not be read")) return 14833;
+    return 0;
+}
+
+// The slot the editor descends from outlives Apply's record, and ends with
+// the slot's content or the draft's.
+static int editor_slot_lineage() {
+    auto origin = std::make_unique<TuiSlotRecord>();
+    auto draft = std::make_unique<DesiredSettings>();
+    tui_slot_record_note(origin.get(), 2, *draft);
+    tui_slot_record_forget(origin.get());                     // Apply
+    if (origin->valid || origin->editorSlot != 2) return 14834;
+    if (tui_slot_record_slot_rewritten(origin.get(), 3) || origin->editorSlot != 2) return 14835;
+    if (tui_slot_record_slot_rewritten(origin.get(), 2) || origin->editorSlot != 0) return 14836;
+    tui_slot_record_note(origin.get(), 5, *draft);
+    tui_slot_record_detach(origin.get());                     // Reset, live state
+    if (origin->valid || origin->editorSlot != 0) return 14837;
+    char label[32];
+    tui_slot_label(label, sizeof(label), 3, 0);
+    if (std::strcmp(label, "SLOT 3")) return 14838;
+    tui_slot_label(label, sizeof(label), 3, 3);
+    if (std::strcmp(label, "SLOT 3 (loaded)")) return 14838;
+    tui_slot_label(label, sizeof(label), 3, 2);
+    if (std::strcmp(label, "SLOT 3 (editor 2)") ||
+        (int)std::strlen(label) != TUI_SLOT_LABEL_COLUMNS) return 14838;
     return 0;
 }
 }  // namespace profile_slot_switch_fixture
@@ -163,6 +219,7 @@ int footer_controls() {
             vm.desired = &fixture.desired;
             vm.service = &fixture.service;
             vm.currentSlot = 3;
+            vm.editorSlot = 2;
             vm.tab = (TuiTab)tab;
             vm.serviceOnline = true;
             vm.draftAttached = true;
@@ -173,29 +230,40 @@ int footer_controls() {
             build_tui_layout(vm, size[0], size[1], &layout);
             if (!tui_layout_actions_valid(layout)) return 14559;
             const int footerRow = size[1] - 2;  // action row of the footer bar
-            int previous = -1, next = -1, slotLabel = -1;
+            int previous = -1, next = -1, slotLabel = -1, load = -1, apply = -1;
             for (int i = 0; i < (int)layout.actions.size(); ++i) {
                 const ClickAction& a = layout.actions[i];
                 if (a.y1 != footerRow) continue;
-                if (a.type == ACTION_SLOT_QUICK_LOAD && a.value == -1) previous = i;
-                if (a.type == ACTION_SLOT_QUICK_LOAD && a.value == 1) next = i;
+                if (a.type == ACTION_SLOT_STEP_SAVED && a.value == -1) previous = i;
+                if (a.type == ACTION_SLOT_STEP_SAVED && a.value == 1) next = i;
                 if (a.type == ACTION_TAB_SET && a.value == TUI_TAB_PROFILES &&
                     a.y1 == footerRow) slotLabel = i;
+                if (a.type == ACTION_LOAD) load = i;
+                if (a.type == ACTION_APPLY) apply = i;
+            }
+            const auto text_of = [&](int index) {
+                const ClickAction& a = layout.actions[index];
+                std::string text;
+                for (int x = a.x1; x <= a.x2; ++x)
+                    text += layout.cells[(size_t)(footerRow - 1) * layout.width + (x - 1)].glyph;
+                return text;
+            };
+            // Load and Apply are clickable on every tab and name their keys.
+            if (load < 0 || apply < 0 || text_of(load).find("L LOAD") == std::string::npos ||
+                text_of(apply).find("G APPLY") == std::string::npos) {
+                std::fprintf(stderr, "load/apply missing: size=%dx%d tab=%d\n", size[0], size[1], tab);
+                return 14839;
             }
             if (previous < 0 || next < 0 || slotLabel < 0) {
-                std::fprintf(stderr, "quick switch missing: size=%dx%d tab=%d\n",
+                std::fprintf(stderr, "slot arrows missing: size=%dx%d tab=%d\n",
                              size[0], size[1], tab);
                 return 14560;
             }
             // < SLOT n >, in that order, on the footer row.
             if (!(layout.actions[previous].x2 < layout.actions[slotLabel].x1 &&
                   layout.actions[slotLabel].x2 < layout.actions[next].x1)) return 14561;
-            // The label names the current slot.
-            const ClickAction& label = layout.actions[slotLabel];
-            std::string text;
-            for (int x = label.x1; x <= label.x2; ++x)
-                text += layout.cells[(size_t)(footerRow - 1) * layout.width + (x - 1)].glyph;
-            if (text.find("SLOT 3") == std::string::npos) return 14562;
+            // The label names the selected slot and the one in the editor, uncut.
+            if (text_of(slotLabel).find("SLOT 3 (editor 2)") == std::string::npos) return 14562;
         }
     }
     return 0;
@@ -207,5 +275,7 @@ int run_profile_slot_switch_tests() {
     if (int failure = profile_slot_switch_fixture::cycle_policy()) return failure;
     if (int failure = profile_slot_switch_fixture::explicit_slot_load()) return failure;
     if (int failure = profile_slot_switch_fixture::strict_slot_read()) return failure;
+    if (int failure = profile_slot_switch_fixture::select_without_load()) return failure;
+    if (int failure = profile_slot_switch_fixture::editor_slot_lineage()) return failure;
     return footer_controls();
 }

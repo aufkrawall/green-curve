@@ -7,8 +7,8 @@
 
 // Freeze the loaded record before asking. Confirmation never rereads another
 // process's newer file generation, writes a slot or invokes the daemon.
-// Loading never writes the GPU; every status line says so, because the quick
-// switch made "did that apply it?" a natural question.
+// Loading never writes the GPU; every status line says so, because "did that
+// apply it?" is a natural question.
 template<class Bind>
 static inline void tui_install_profile_load(TuiState& state, const DesiredSettings& loaded, int slot, Bind bind) {
     state.desired = loaded; state.currentSlot = slot; state.edit = {}; state.loadedProfile = true;
@@ -18,7 +18,7 @@ static inline void tui_install_profile_load(TuiState& state, const DesiredSettin
         snprintf(state.status, sizeof(state.status), "Loaded slot %d; the GPU already runs it", slot);
     else if (state.draftAttached)
         snprintf(state.status, sizeof(state.status),
-                 "Loaded slot %d into the editor, not applied yet; APPLY (g) writes it to the GPU", slot);
+                 "Loaded slot %d into the editor, not applied yet; G applies it to the GPU", slot);
     else if (state.serviceOnline) {
         const gc_u32 requested = service_desired_mutation_domains(&state.desired);
         const gc_u32 missing = service_snapshot_missing_mutation_domains(&state.desired, &state.service.snapshot);
@@ -33,7 +33,7 @@ static inline void tui_install_profile_load(TuiState& state, const DesiredSettin
 }
 // Load `slot` into the editor.  currentSlot changes only when the record is
 // actually installed: a failed read or a kept draft leaves the selection where
-// it was, so a quick switch the user declined cannot retarget Save.
+// it was.
 template<class Read, class Bind>
 static inline void tui_request_profile_load_slot(TuiState& state, int slot, Read read, Bind bind) {
     auto loaded = std::make_unique<DesiredSettings>(); char error[256]{};

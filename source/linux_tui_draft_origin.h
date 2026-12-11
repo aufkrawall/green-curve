@@ -34,10 +34,15 @@
 #include "desired_active_intent_match.h"
 #include "service_inert_request_domains.h"
 
-// The editor content as last read from or written to `slot`.
+// The editor content as last read from or written to `slot`.  `editorSlot` is
+// the slot the editor's content descends from (0: none).  It outlives the
+// record: Apply replaces the draft with the accepted intent, yet the editor
+// still shows that slot's settings.  The footer names it beside the selected
+// slot, and Save asks before replacing any other saved slot.
 struct TuiSlotRecord {
     DesiredSettings record;
     int slot;
+    int editorSlot;
     bool valid;
 };
 
@@ -46,20 +51,31 @@ static inline void tui_slot_record_note(TuiSlotRecord* origin, int slot,
     if (!origin) return;
     origin->record = record;
     origin->slot = slot;
+    origin->editorSlot = slot;
     origin->valid = true;
 }
 
+// The draft is no longer the stored record, but may still descend from it.
 static inline void tui_slot_record_forget(TuiSlotRecord* origin) {
     if (!origin) return;
     origin->valid = false;
     origin->slot = 0;
 }
 
+// The editor now holds something no slot provided (Reset, live state).
+static inline void tui_slot_record_detach(TuiSlotRecord* origin) {
+    if (!origin) return;
+    tui_slot_record_forget(origin);
+    origin->editorSlot = 0;
+}
+
 // Something other than the editor rewrote or cleared `slot` (Clear, a capture
 // or an import into it): the remembered record is no longer what the slot
 // holds, so the editor's copy may be the only one left.
 static inline bool tui_slot_record_slot_rewritten(TuiSlotRecord* origin, int slot) {
-    if (!origin || !origin->valid || origin->slot != slot) return false;
+    if (!origin) return false;
+    if (origin->editorSlot == slot) origin->editorSlot = 0;
+    if (!origin->valid || origin->slot != slot) return false;
     tui_slot_record_forget(origin);
     return true;
 }

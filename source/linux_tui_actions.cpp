@@ -13,8 +13,7 @@
 #include "auto_apply_failure_notice_policy.h"
 #include "profile_save_policy.h"
 #include "linux_tui_profile_load.h"
-#include "linux_tui_slot_state.h"
-#include "profile_slot_cycle_policy.h"
+#include "linux_tui_slot_select.h"
 #include "linux_tui_transfer.h"
 #include "profile_slot_io_linux.h"
 #include "profile_document_slot.h"
@@ -411,8 +410,7 @@ void tui_cancel_edit(TuiState* state) {
 }
 
 namespace {
-// One read path for every Load: the footer, the Profiles tab and the quick
-// switch.  Imported profiles load like any other slot; captures bound to
+// One read path for every Load, from any tab or key.  Imported profiles load like any other slot; captures bound to
 // curve voltages map onto the shown GPU's live curve.
 bool read_profile_slot_for_load(TuiState* state, int slot, DesiredSettings& loaded,
                                 char* why, size_t size) {
@@ -451,30 +449,6 @@ void request_profile_slot_load(TuiState* state, int slot) {
         [](TuiState& draft) { bind_current_draft(&draft); tui_recompute_dirty(&draft); });
 }
 
-// Quick switch: step to the previous/next SAVED slot and load it in one
-// action, through the same read and unsaved-draft confirmation as Load.
-void quick_switch_profile_slot(TuiState* state, int direction) {
-    bool saved[CONFIG_NUM_SLOTS + 1] = {};
-    LinuxProfileSlotIO io;
-    ProfileCodecError error;
-    if (!tui_profile_slots_read(io, state->configPath, saved, error)) {
-        linux_debug_logf("profile-draft: quick switch slot read failed: %.160s", error.message);
-        snprintf(state->status, sizeof(state->status),
-                 "Profile slots could not be read: %.200s", error.message);
-        return;
-    }
-    const int target = profile_slot_cycle_saved(state->currentSlot, direction,
-                                                CONFIG_NUM_SLOTS, saved);
-    linux_debug_logf("profile-draft: quick switch from=%d direction=%d target=%d",
-                     state->currentSlot, direction, target);
-    if (target == 0) {
-        snprintf(state->status, sizeof(state->status),
-                 "No saved profile slot to switch to; save one first");
-        return;
-    }
-    request_profile_slot_load(state, target);
-}
-
 }  // namespace
 
 void tui_handle_character(TuiState* state, char character) {
@@ -500,16 +474,13 @@ void tui_handle_character(TuiState* state, char character) {
             tui_apply_action(state, ClickAction{0,0,0,0,ACTION_SENSOR_TOGGLE,0,0,0});
             break;
         case '[':
-            tui_apply_action(state, ClickAction{0,0,0,0,ACTION_SLOT_QUICK_LOAD,0,-1,0});
+            tui_apply_action(state, ClickAction{0,0,0,0,ACTION_SLOT_STEP_SAVED,0,-1,0});
             break;
         case ']':
-            tui_apply_action(state, ClickAction{0,0,0,0,ACTION_SLOT_QUICK_LOAD,0,1,0});
+            tui_apply_action(state, ClickAction{0,0,0,0,ACTION_SLOT_STEP_SAVED,0,1,0});
             break;
         case '1': case '2': case '3': case '4': case '5':
-            state->currentSlot = character - '0';
-            snprintf(state->status, sizeof(state->status),
-                     "Selected profile slot %d; press Load to stage it",
-                     state->currentSlot);
+            tui_select_profile_slot(*state, character - '0', "key");
             break;
         default: break;
     }
@@ -651,18 +622,15 @@ void tui_apply_action(TuiState* state, const ClickAction& action) {
             toggle_fan_zero_rpm(state);
             break;
         case ACTION_SLOT_DELTA:
-            // Cycles 1..CONFIG_NUM_SLOTS like the footer quick switch.
-            state->currentSlot = profile_slot_cycle(state->currentSlot,
-                                                    action.value, CONFIG_NUM_SLOTS);
-            snprintf(state->status, sizeof(state->status),
-                     "Selected profile slot %d; press Load to stage it",
-                     state->currentSlot);
+            // Every slot, empty ones included: where to save is chosen here.
+            tui_select_profile_slot(*state, profile_slot_cycle(state->currentSlot,
+                action.value, CONFIG_NUM_SLOTS), "profiles-tab");
             break;
         case ACTION_LOAD:
             request_profile_slot_load(state, state->currentSlot);
             break;
-        case ACTION_SLOT_QUICK_LOAD:
-            quick_switch_profile_slot(state, action.value);
+        case ACTION_SLOT_STEP_SAVED:
+            tui_step_saved_profile_slot(*state, action.value, transferStorage);
             break;
         case ACTION_SENSOR_TOGGLE: {
             state->showSensors = !state->showSensors;
@@ -751,7 +719,7 @@ void tui_apply_action(TuiState* state, const ClickAction& action) {
             state->desired = state->acceptedDesired;
             state->dirty = false;
             state->loadedProfile = false;
-            tui_slot_record_forget(&state->slotRecord);
+            tui_slot_record_detach(&state->slotRecord);
             bind_current_draft(state);
             snprintf(state->status, sizeof(state->status),
                      "Discarded staged changes and restored accepted live intent");

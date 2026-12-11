@@ -1741,16 +1741,20 @@ def check_read_miss_is_not_a_disconnect(ctx, require_text, forbid_text):
                  "the status line says the shown values are the last live ones")
 
 
-def check_profile_draft_replacement(ctx, require_text):
+def check_profile_draft_replacement(ctx, require_text, forbid_text):
     actions = _p(ctx, "linux_tui_actions.cpp")
     render = _p(ctx, "linux_tui_render.cpp")
     helper = _p(ctx, "linux_tui_profile_load.h")
     gui = _p(ctx, "config_profiles_gui_state.cpp")
     require_text(actions, "tui_request_profile_load_slot(*state,", "TUI Load uses the frozen candidate and dirty-draft guard")
-    # TUI quick slot switching (footer < > and [ ]) is Load with an explicit slot,
-    # never a second load path without the guard.
-    require_text(actions, "request_profile_slot_load(state, target);",
-                 "TUI quick switch loads through the guarded Load path")
+    # The TUI's slot arrows and number keys only select; Load is its own action,
+    # and a selection must never reach a load path.
+    require_text(actions, "tui_step_saved_profile_slot(*state, action.value, transferStorage);",
+                 "TUI slot arrows step the selection")
+    forbid_text(_p(ctx, "linux_tui_slot_select.h"), "tui_request_profile_load",
+                "selecting a TUI slot never loads it")
+    forbid_text(_p(ctx, "linux_tui_slot_select.h"), "state.desired",
+                "selecting a TUI slot never touches the editor draft")
     # A failed selected_slot write must not move the combo (and so Save/Clear)
     # off the slot the editor now holds.
     ctx.require_text_in_operation(
@@ -1927,7 +1931,7 @@ def check_owner_drawn_text_is_literal(ctx, require_text, forbid_text):
 def check_all(ctx, require_text, forbid_text):
     check_live_sensor_row(ctx, require_text, forbid_text)
     check_canonical_tui_documents(ctx, require_text, forbid_text)
-    check_profile_draft_replacement(ctx, require_text)
+    check_profile_draft_replacement(ctx, require_text, forbid_text)
     check_visibility_neutral_projection(ctx, require_text, forbid_text)
     check_manual_refresh_preserves_presentation(ctx, require_text, forbid_text)
     check_manual_apply_origin(ctx, require_text)

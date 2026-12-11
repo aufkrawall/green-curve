@@ -38,6 +38,10 @@ Flat-tail locks now say which clocks work instead of leaving you to guess, and s
 - **Offers on a tuned curve:** when a profile is already applied, Apply now offers estimated working clocks (or Pin when no flat tail fits), or applies as asked; a service-side lock refusal also offers the fix directly.
 - **Lock tooltips:** hovering a lock checkbox shows the clocks that point can be flattened or pinned at.
 
+### Changed
+
+- **Linux TUI slot arrows:** the arrows and `[` `]` only select a saved slot; `L` loads it and `G` applies it. Both are buttons at every size, and the footer names the slot in the editor.
+
 ### Fixed
 
 - **Low-clock flat tails:** Green Curve learns how far the driver really lowers the curve and refuses an impossible flat tail before changing anything, instead of applying and rolling back.

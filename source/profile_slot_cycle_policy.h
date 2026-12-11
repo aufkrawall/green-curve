@@ -1,9 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 aufkrawall
 // SPDX-License-Identifier: MIT
 //
-// Quick profile slot switching, shared by the Linux TUI footer and the
-// Windows profile row.  Pure, so the wrap-around and the empty-slot skip are
-// covered by the regression harness on every host.
+// Stepping the Linux TUI's slot selection.  Pure, so the wrap-around and the
+// empty-slot skip are covered by the regression harness on every host.
 #ifndef GREEN_CURVE_PROFILE_SLOT_CYCLE_POLICY_H
 #define GREEN_CURVE_PROFILE_SLOT_CYCLE_POLICY_H
 
@@ -20,9 +19,9 @@ static inline int profile_slot_cycle(int current, int delta, int count) {
 
 // The next SAVED slot in `direction` (negative: previous, otherwise next),
 // wrapping and skipping empty slots.  `saved` is indexed 1..count (index 0 is
-// ignored).  The current slot is the last candidate, so with one saved slot a
-// quick switch reloads it rather than doing nothing.  Returns 0 when no slot
-// holds a profile, which the callers report instead of loading.
+// ignored).  The current slot is the last candidate, so with one saved slot
+// the selection stays there.  Returns 0 when no slot holds a profile, which
+// the callers report instead of moving the selection.
 static inline int profile_slot_cycle_saved(int current, int direction,
                                            int count, const bool* saved) {
     if (count < 1 || !saved) return 0;

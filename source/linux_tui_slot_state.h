@@ -19,9 +19,9 @@ template<class IO> static inline void tui_profile_slots_saved(IO& storage, const
         saved[slot] = found && !profile_codec::trim(body).empty();
     }
 }
-// Strict variant for callers that SKIP empty slots (the footer quick switch):
+// Strict variant for callers that SKIP empty slots (the footer slot arrows):
 // every slot starts unsaved and a read/decode/extract failure returns false
-// with `error` set, so the caller reports it instead of loading a slot that
+// with `error` set, so the caller reports it instead of selecting a slot that
 // was only assumed to be saved.
 template<class IO> static inline bool tui_profile_slots_read(IO& storage, const char* config, bool saved[6],
                                                              ProfileCodecError& error) {

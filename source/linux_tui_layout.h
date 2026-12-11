@@ -137,9 +137,9 @@ enum ActionType {
     ACTION_STARTUP_POLICY_OPEN,
     ACTION_STARTUP_POLICY_SET,
     ACTION_STARTUP_POLICY_CANCEL,
-    // Footer quick switch: load the previous (-1) / next (+1) saved slot in
-    // one step, through Load's unsaved-draft confirmation.
-    ACTION_SLOT_QUICK_LOAD,
+    // Footer slot arrows: select the previous (-1) / next (+1) SAVED slot.
+    // Selecting never loads; Load is its own key and button.
+    ACTION_SLOT_STEP_SAVED,
     // Header row 2: switch between the live sensor strip and the GPU
     // metadata line (key i); remembered in config.ini [ui] live_sensors.
     ACTION_SENSOR_TOGGLE,
@@ -223,6 +223,9 @@ struct TuiViewModel {
     const DesiredSettings* desired;
     const ServiceResponse* service;
     int currentSlot;
+    // The slot the editor's content came from (0: none of them), which the
+    // selected slot need not be (linux_tui_draft_origin.h).
+    int editorSlot;
     TuiTab tab;
     int selectedPoint;
     int vfScroll;
@@ -289,6 +292,11 @@ struct TuiLayout {
 };
 
 int tui_display_columns(const std::string& text);
+// Slot selector text: "SLOT 3" (selected only), "SLOT 3 (loaded)" or
+// "SLOT 3 (editor 2)" when the editor still holds another slot.
+enum { TUI_SLOT_LABEL_COLUMNS = 17 };
+void tui_slot_label(char* out, size_t size, int currentSlot, int editorSlot);
+extern const char* const TUI_KEY_HELP;
 int tui_column_to_byte_offset(const std::string& text, int column);
 // Header readback banner: `label` followed by the affected domains
 // ("... READBACK PARTIAL: vf-curve,clock-lock "), or `label` alone when the

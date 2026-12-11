@@ -375,11 +375,19 @@ static bool tui_refresh_from_daemon(TuiState* state, bool userRequested,
                              "(slot=%d loaded=%d record=%d binding=%d)", state->currentSlot,
                              state->loadedProfile ? 1 : 0, state->slotRecord.valid ? 1 : 0,
                              bindingStillValid ? 1 : 0);
+        const DesiredSettings shown = state->desired;
         desired_from_live_response(next, &state->desired);
         state->acceptedDesired = state->desired;
         state->dirty = false;
         state->loadedProfile = false;
+        // After an Apply the editor keeps showing the applied slot's settings;
+        // only when the live state moved on does it stop descending from it.
+        const int editorSlot = state->slotRecord.editorSlot;
         tui_slot_record_forget(&state->slotRecord);
+        if (editorSlot && !desired_settings_equal(&shown, &state->desired)) {
+            tui_slot_record_detach(&state->slotRecord);
+            linux_debug_logf("tui-draft: live state replaced slot %d in the editor", editorSlot);
+        }
         bind_current_draft(state);
         if (!wasOnline || state->selectedPoint < 0 ||
             state->selectedPoint >= VF_NUM_POINTS ||
