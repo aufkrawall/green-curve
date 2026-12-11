@@ -1,5 +1,22 @@
 # In-app updater
 
+## 0.34.0 release verification (verified 2026-12-11)
+
+Source anchors: `tools/release_post.py`, `tools/update_signing.py`,
+`source/update_manifest_policy.h`, `tests/update_release_034_tests.cpp`.
+
+`0.34.0` was released from `56b4fb9a1e407de0d85e7761c6885ae248df4069`; the
+release workflow published 30 program assets and posted a `success`
+`Provenance & Attestation` commit status. `release_post.py` verified both setup
+executables' checksums and exact-commit/workflow provenance, signed the
+floorless v1 manifest and the v2 freshness envelope, uploaded all four updater
+assets (34 total), and passed anonymous fixed-URL, installer hash/redirect and
+release-body checks. The native policy harness against the live manifest
+returns `AVAILABLE` for every public release 0.23..0.33.0 on both x64 and
+arm64, `UP_TO_DATE` for 0.34/0.34.0 and `REJECTED` for 0.34.1/0.35. A
+production 0.33.0 installation then updated itself through the Updates dialog
+to 0.34.0 and replayed all 674 exported settings fields (0 diffs).
+
 ## Release input review (verified 2026-10-01)
 
 Source anchors: `tools/update_manifest_tools.py`, `tools/update_signing.py`,

@@ -5,6 +5,23 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2026-12-11: Stable 0.34.0 released with signed updater manifests
+
+- Released `0.34.0` from `56b4fb9a1e407de0d85e7761c6885ae248df4069` after CI
+  run `48715170131` passed. Release workflow `48718781656` created the signed
+  tag, published 30 assets, attested them, and posted a `success`
+  `Provenance & Attestation` status.
+- `tools/release_post.py` (`--dry-run` then live) verified both installers'
+  checksums and exact-commit provenance, signed the floorless v1 and v2
+  manifests, uploaded all four updater assets (34 total), and passed anonymous
+  delivery, installer hash/redirect and `CHANGELOG.md` body checks.
+- The native policy harness against the live manifest returned `AVAILABLE` for
+  every public release 0.23..0.33.0 on x64 and arm64, `UP_TO_DATE` for
+  0.34/0.34.0 and `REJECTED` for 0.34.1/0.35.
+- A production 0.33.0 client updated itself through the Updates dialog to
+  0.34.0 and replayed 674/674 exported settings fields (0 diffs). Arch remote
+  digests were repinned from the published assets.
+
 ## 2026-12-11: Isolated two-hop updater release simulation for 0.34.0
 
 - Ran the prescribed isolated two-hop updater simulation

@@ -1,5 +1,13 @@
 # Build System
 
+## 0.34.0 release build (verified 2026-12-11)
+
+`python build.py` produced fresh 0.34.0 Windows x64/ARM64 setups and `.7z`
+archives (both MSVC-ABI and release-toolchain variants), Linux x64/ARM64
+tarballs and the eight distribution packages; `python build.py --test` passed
+for the release commit. The Arch recipes' remote digests were repinned from the
+published 0.34.0 tag archive and Linux tarballs.
+
 ## Security gate and artifact follow-up (verified 2026-10-01)
 
 Source anchors: `tools/secret_scan.py`, `.github/workflows/ci.yml`, `.github/workflows/release.yml`,
