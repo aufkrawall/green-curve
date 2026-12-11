@@ -116,7 +116,7 @@ Run `greencurve-<version>-windows-<arch>-setup.exe`. The installer:
 For unattended or scripted deployments:
 
 ```powershell
-greencurve-0.33.0-windows-x64-setup.exe /S
+greencurve-0.34.0-windows-x64-setup.exe /S
 ```
 
 Flags include `/D=<path>` to choose the installation folder, `--no-start-menu`, `--desktop`, `--launch`, and `--uninstall`.
@@ -185,13 +185,13 @@ Each release ships native packages for Arch, Debian/Ubuntu, Fedora and openSUSE;
 
 ```bash
 # Arch Linux
-sudo pacman -U greencurve-0.33.0-1-arch-x86_64.pkg.tar.zst
+sudo pacman -U greencurve-0.34.0-1-arch-x86_64.pkg.tar.zst
 # Debian / Ubuntu
-sudo apt install ./greencurve-0.33.0-1-debian-amd64.deb
+sudo apt install ./greencurve-0.34.0-1-debian-amd64.deb
 # Fedora / openSUSE: trust the package signing key once, then install
 sudo rpm --import https://github.com/aufkrawall/green-curve/releases/latest/download/greencurve-packages.asc
-sudo dnf install ./greencurve-0.33.0-1-fedora-x86_64.rpm
-sudo zypper install ./greencurve-0.33.0-1-suse-x86_64.rpm
+sudo dnf install ./greencurve-0.34.0-1-fedora-x86_64.rpm
+sudo zypper install ./greencurve-0.34.0-1-suse-x86_64.rpm
 ```
 
 Then enable the daemon with `sudo systemctl enable --now greencurve.service`. The NVIDIA proprietary driver must be installed separately. Release rpms are OpenPGP-signed with the key in [`packaging/greencurve-packages.asc`](packaging/greencurve-packages.asc) (also attached to each release; fingerprint `3398 3571 B8BE 81C7 8BF3  286A C852 B47E 8D7D D9D7`); `rpm -K <file>` checks a download. Every release is install-tested on Debian, Ubuntu, Fedora, openSUSE and Arch before it is published. Local `python build.py` builds under `dist/linux-<arch>/` produce unsigned rpms.

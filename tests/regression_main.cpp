@@ -3499,6 +3499,16 @@ static int run_all_tests(int argc, char** argv) {
             GC_UPDATE_RESTORE_DISCARD) return 14297;
         if (gc_update_restore_decide("0.33.0", "0.32", 30) !=
             GC_UPDATE_RESTORE_DISCARD) return 14298;
+
+        // 0.34.0 release verification: a capture bound to 0.34.0 is replayed by
+        // 0.34.0, and discarded while either 0.33 spelling still runs (the
+        // install did not complete).
+        if (gc_update_restore_decide("0.34.0", "0.34.0", 30) !=
+            GC_UPDATE_RESTORE_APPLY) return 14928;
+        if (gc_update_restore_decide("0.34.0", "0.33.0", 30) !=
+            GC_UPDATE_RESTORE_DISCARD) return 14929;
+        if (gc_update_restore_decide("0.34.0", "0.33", 30) !=
+            GC_UPDATE_RESTORE_DISCARD) return 14930;
     }
 
     // F-08-001: IPC object size and field layout sanity
