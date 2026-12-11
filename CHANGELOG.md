@@ -27,7 +27,7 @@
 
 # Changelog
 
-## Unreleased
+## 0.34.0
 
 Flat-tail locks now say which clocks work instead of leaving you to guess, and Linux TUI profile switching is explicit: select, load, apply, down to very small terminals.
 
@@ -37,7 +37,7 @@ Flat-tail locks now say which clocks work instead of leaving you to guess, and L
 
 ### Improved
 
-- **Lock clock guidance:** a lock that cannot apply now names the working clock range and offers to set one, or switch to Pin. Suggested clocks keep room for temperature drift, and Apply warns before a lock right at a limit.
+- **Lock clock guidance:** a lock that cannot apply names the working clock range and offers to set one, or switch to Pin; suggestions keep room for temperature drift and Apply warns at a limit.
 - **Curve points beyond the offset limit:** the error now names each such point with the clock that works there, and Apply offers to move them (with or without a lock).
 - **Offers on a tuned curve:** when a profile is already applied, Apply now offers estimated working clocks (or Pin when no flat tail fits), or applies as asked; a service-side lock refusal also offers the fix directly.
 - **Lock tooltips:** hovering a lock checkbox shows the clocks that point can be flattened or pinned at.
@@ -55,6 +55,18 @@ Flat-tail locks now say which clocks work instead of leaving you to guess, and L
 
 - **Linux TUI slot arrows:** the arrows and `[` `]` only select a saved slot; `L` loads it and `G` applies it. Both are buttons at every size, and the footer names the slot in the editor.
 - **Linux TUI Save:** asks before replacing a saved slot other than the one in the editor.
+
+### Compatibility notes
+
+Existing configuration and profiles remain compatible. App and background service (Linux daemon) move to protocol v41; update them together.
+
+### Downloads and verification
+
+- **Windows:** use the setup installer to install or upgrade, or `.7z` for a portable copy.
+- **Linux:** install the package for your distribution, or extract `.tar.xz` and run `greencurve-setup.sh`.
+- **Verification:** packages include SHA-256 files and [GitHub build attestations](https://github.com/aufkrawall/green-curve/attestations); verify with `gh attestation verify <artifact> --repo aufkrawall/green-curve`.
+
+**Full changelog:** [0.33.0...0.34.0](https://github.com/aufkrawall/green-curve/compare/0.33.0...0.34.0)
 
 ## 0.33.0
 
