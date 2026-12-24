@@ -215,9 +215,11 @@ static ServiceRuntimeLockHolderText service_runtime_lock_holder_text() {
     char lastHolder[128] = {};
     service_runtime_lock_describe_holder(lastHolder, sizeof(lastHolder));
     service_runtime_lock_holder_clear(&g_serviceRuntimeLockHolder);
-    ReleaseMutex(g_serviceRuntimeLock);
+    // Cleared while this thread still owns the mutex, so no later owner's
+    // bookkeeping can be overwritten.
     g_serviceRuntimeLockOwnerThreadId = 0;
     g_serviceRuntimeLockDepth = 0;
+    ReleaseMutex(g_serviceRuntimeLock);
     debug_log("service runtime serialization: %s observed abandoned mutex (VEH-corroborated=%d, last holder: %s); hardware gate is permanently closed for this process\n",
         operation && operation[0] ? operation : "wait",
         corroborated ? 1 : 0, lastHolder);
@@ -239,11 +241,16 @@ static ServiceRuntimeLockHolderText service_runtime_lock_holder_text() {
 
 [[noreturn]] static void service_runtime_reject_poisoned_acquisition(
     const char* operation, bool ownsMutex) {
+    // Owner, depth and holder record belong to whoever holds the lock: this
+    // acquisition was never recorded, and a thread that holds it from an
+    // outer level keeps holding it until it exits (the next acquirer then
+    // sees WAIT_ABANDONED). Zeroing them here, from a thread that usually
+    // does not own the mutex at all, made a wedged holder that came back fail
+    // its own release as "unbalanced", latch a lockout and exit the process
+    // with the wrong code under a controlled restart.
     if (ownsMutex && g_serviceRuntimeLock) {
         ReleaseMutex(g_serviceRuntimeLock);
     }
-    g_serviceRuntimeLockOwnerThreadId = 0;
-    g_serviceRuntimeLockDepth = 0;
     InterlockedExchange(&g_serviceClientRequestsReady, 0);
     bool corroborated = InterlockedExchangeAdd(
         &g_serviceRuntimePoisonCorroborated, 0) != 0;

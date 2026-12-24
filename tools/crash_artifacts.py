@@ -125,6 +125,24 @@ def _check_driver_recovery_wiring(ctx, require_text, forbid_text, require_order)
         "a device arrival during a pending recovery write is read as readiness")
 
 
+def _check_runtime_lock_bookkeeping(ctx):
+    """Only the owner of the runtime mutex touches its owner/depth/holder
+    bookkeeping. A rejected acquisition after poison used to zero it from a
+    thread that usually did not own the mutex, so a wedged holder that came
+    back failed its own release as unbalanced, latched a lockout and exited
+    with the wrong code under a controlled restart (2026-12-24 review)."""
+    identity_cpp = _p(ctx, "main_service_runtime_identity.cpp")
+    reject = "[[noreturn]] static void service_runtime_reject_poisoned_acquisition("
+    for needle in ("g_serviceRuntimeLockOwnerThreadId = 0;", "g_serviceRuntimeLockDepth = 0;",
+                   "service_runtime_lock_holder_clear("):
+        ctx.forbid_text_in_operation(identity_cpp, reject, needle,
+            "a rejected acquisition never rewrites the lock owner's bookkeeping")
+    ctx.require_order_in_operation(identity_cpp,
+        "[[noreturn]] static void service_runtime_mutex_abandoned(",
+        "g_serviceRuntimeLockDepth = 0;", "ReleaseMutex(g_serviceRuntimeLock);",
+        "the abandoned-mutex path clears ownership before it releases the mutex")
+
+
 def check_windows_crash_artifacts(ctx, require_text, forbid_text, require_order,
                                   require_text_count):
     """F-CRASH-1/2: where a Windows crash artifact goes, and which crashes make one.
@@ -270,6 +288,7 @@ def check_windows_crash_artifacts(ctx, require_text, forbid_text, require_order,
                  "service_ordinary_start_yields_to_recovery_helper(",
                  "the yield follows the shared, tested policy")
     _check_driver_recovery_wiring(ctx, require_text, forbid_text, require_order)
+    _check_runtime_lock_bookkeeping(ctx)
 
     # The user-facing crash-dump notice: scanned with the service's rights,
     # written under the user's token, and the dumps themselves never leave the
