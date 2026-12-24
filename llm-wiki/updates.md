@@ -1316,7 +1316,8 @@ Two things this must get right or it proves nothing:
   `source/config_utils.cpp`, through `tools/windows_config_lock.py`; a mutex
   creation or wait failure prevents configuration I/O. The descriptor and
   access contract match the application even when tooling creates the mutex
-  first. `tools/simulate_release_tests.py` covers byte preservation, absent
+  first; the trust rule compares binary SIDs, never SDDL text, which prints
+  some accounts as aliases, and an unbounded wait is refused on every platform. `tools/simulate_release_tests.py` covers byte preservation, absent
   section/key restoration, unrelated update-setting retention, an edit
   completed before lock acquisition, refusal before I/O, and native Windows
   mutual exclusion/release on a scratch mutex; since 2026-10-22 also the

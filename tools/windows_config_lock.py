@@ -13,7 +13,7 @@ LocalSystem or Administrators; every wait is bounded.
 import ctypes
 import itertools
 import os
-import re
+import struct
 import threading
 from contextlib import ExitStack, contextmanager
 
@@ -65,8 +65,7 @@ def _apis():
     for name, args, res in (
             ("ConvertStringSecurityDescriptorToSecurityDescriptorW",
              [wstr, u32, ctypes.POINTER(vp), vp], ctypes.c_int),
-            ("ConvertSecurityDescriptorToStringSecurityDescriptorW",
-             [vp, u32, u32, ctypes.POINTER(wstr), vp], ctypes.c_int),
+            ("GetSecurityDescriptorLength", [vp], u32),
             ("ConvertSidToStringSidW", [vp, ctypes.POINTER(wstr)], ctypes.c_int),
             ("CreateWellKnownSid", [u32, vp, vp, ctypes.POINTER(u32)], ctypes.c_int),
             ("CheckTokenMembership", [vp, vp, ctypes.POINTER(ctypes.c_int)], ctypes.c_int),
@@ -114,24 +113,65 @@ def _sid_text(security, sid):
         ctypes.WinDLL("kernel32").LocalFree(ctypes.cast(text, ctypes.c_void_p))
 
 
-def descriptor_is_trusted(sddl, boundary_sid_text):
-    """The trust rule of service_private_lock_descriptor_is_trusted(), on SDDL."""
-    trusted = {"SY", "BA", "S-1-5-18", "S-1-5-32-544", boundary_sid_text}
-    owner = re.match(r"O:([^:]+?)(?:G:|D:|S:|$)", sddl)
-    if not owner or owner.group(1) not in trusted:
+def sid_bytes(text):
+    """The binary form of a numeric SID string (S-1-5-...)."""
+    parts = text.split("-")
+    if len(parts) < 4 or parts[0] != "S":
+        raise ValueError("a numeric SID string is required")
+    subs = [int(part) for part in parts[3:]]
+    return struct.pack("<BB", int(parts[1]), len(subs)) + \
+        int(parts[2]).to_bytes(6, "big") + struct.pack(f"<{len(subs)}I", *subs)
+
+
+_TRUSTED_SIDS = (sid_bytes("S-1-5-18"), sid_bytes("S-1-5-32-544"))
+_SE_DACL_PRESENT = 0x0004
+_SE_SELF_RELATIVE = 0x8000
+
+
+def _sid_at(raw, offset, end):
+    """The SID stored at `offset`, or None when it does not fit before `end`."""
+    if offset + 8 > end or raw[offset] != 1:
+        return None
+    length = 8 + 4 * raw[offset + 1]
+    return raw[offset:offset + length] if offset + length <= end else None
+
+
+def descriptor_is_trusted(raw, boundary_sid):
+    """The trust rule of service_private_lock_descriptor_is_trusted().
+
+    `raw` is a self-relative security descriptor and `boundary_sid` a binary
+    SID. SIDs are compared as bytes, never as SDDL text: Windows prints some
+    accounts as an alias instead of the numeric SID.
+    """
+    trusted = (*_TRUSTED_SIDS, bytes(boundary_sid))
+    if len(raw) < 20:
         return False
-    dacl = re.search(r"D:([A-Z]*)((?:\([^)]*\))*)", sddl)
-    if not dacl or "NO_ACCESS_CONTROL" in sddl:
+    _revision, _, control, owner, _group, _sacl, dacl = struct.unpack_from("<BBHIIII", raw)
+    if not control & _SE_SELF_RELATIVE or not owner or \
+            _sid_at(raw, owner, len(raw)) not in trusted:
         return False
-    for ace in re.findall(r"\(([^)]*)\)", dacl.group(2)):
-        fields = ace.split(";")
-        if len(fields) < 6:
+    if not control & _SE_DACL_PRESENT or not dacl or dacl + 8 > len(raw):
+        return False
+    _, _, acl_size, ace_count, _ = struct.unpack_from("<BBHHH", raw, dacl)
+    end = dacl + acl_size
+    if end > len(raw):
+        return False
+    at = dacl + 8
+    for _ in range(ace_count):
+        if at + 8 > end:
             return False
-        if fields[0] == "D":
-            continue
-        if fields[0] != "A" or fields[5] not in trusted:
+        ace_type, _, ace_size = struct.unpack_from("<BBH", raw, at)
+        if ace_size < 8 or at + ace_size > end:
             return False
+        if ace_type != 1:  # ACCESS_DENIED_ACE_TYPE only narrows access
+            if ace_type != 0 or _sid_at(raw, at + 8, at + ace_size) not in trusted:
+                return False
+        at += ace_size
     return True
+
+
+def _descriptor_bytes(security, descriptor):
+    return ctypes.string_at(descriptor, security.GetSecurityDescriptorLength(descriptor))
 
 
 @contextmanager
@@ -176,17 +216,11 @@ def _namespace_lock(kernel, security, boundary_name, alias, boundary_sid, label,
                                     _OWNER_SECURITY_INFORMATION | _DACL_SECURITY_INFORMATION,
                                     None, None, None, None, ctypes.byref(current)) != 0:
             raise OSError(ctypes.get_last_error(), "Configuration lock security unreadable")
-        text = ctypes.c_wchar_p()
         try:
-            if not security.ConvertSecurityDescriptorToStringSecurityDescriptorW(
-                    current, 1, _OWNER_SECURITY_INFORMATION | _DACL_SECURITY_INFORMATION,
-                    ctypes.byref(text), None):
-                raise ctypes.WinError(ctypes.get_last_error())
-            trusted = descriptor_is_trusted(text.value, boundary_text)
+            trusted = descriptor_is_trusted(_descriptor_bytes(security, current),
+                                            sid_bytes(boundary_text))
         finally:
             kernel.LocalFree(current)
-            if text:
-                kernel.LocalFree(ctypes.cast(text, ctypes.c_void_p))
         if not trusted:
             raise PermissionError("Configuration lock names another account; refusing to wait on it")
         result = kernel.WaitForSingleObject(mutex, timeout_ms)
@@ -250,10 +284,11 @@ def config_storage_lock(name=None, timeout_ms=5000):
     Windows machine configuration must never be edited under an unrelated
     host lock.
     """
-    if os.name != "nt":
-        raise RuntimeError("Windows configuration storage requires its native locks")
+    # Arguments before the platform, so a wrong call fails the same everywhere.
     if timeout_ms is None or timeout_ms < 0 or timeout_ms >= 0xFFFFFFFF:
         raise ValueError("configuration lock waits are bounded")
+    if os.name != "nt":
+        raise RuntimeError("Windows configuration storage requires its native locks")
     kernel, security = _apis()
     if name is not None:
         with _fixture_lock(kernel, security, name, timeout_ms):

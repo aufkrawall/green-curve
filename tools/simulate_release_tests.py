@@ -4,12 +4,14 @@
 """Unit and regression tests for tools/simulate_release.py."""
 
 import argparse
+import ctypes
 import hashlib
 import io
 import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -604,18 +606,65 @@ class WindowsConfigLockTests(unittest.TestCase):
                          (ROOT_DIR / "source" / "config_utils.cpp").read_text(encoding="utf-8"))
         self.assertEqual(windows_config_lock.CONFIG_MUTEX_ACCESS, 0x00120001)
 
+    @staticmethod
+    def _descriptor(owner, aces, dacl=True):
+        """A self-relative security descriptor: owner SID plus (type, SID) ACEs."""
+        sid = windows_config_lock.sid_bytes
+        body = b"".join(struct.pack("<BBHI", kind, 0, 8 + len(sid(who)), 0x1F0001) + sid(who)
+                        for kind, who in aces)
+        acl = struct.pack("<BBHHH", 2, 0, 8 + len(body), len(aces), 0) + body
+        owner_sid = sid(owner)
+        control = 0x8000 | (0x0004 if dacl else 0)
+        return struct.pack("<BBHIIII", 1, 0, control, 20, 0, 0,
+                           20 + len(owner_sid) if dacl else 0) + owner_sid + (acl if dacl else b"")
+
     def test_trust_rule_matches_the_application(self):
-        user = "S-1-5-21-1-2-3-1001"
-        trusted = windows_config_lock.descriptor_is_trusted
-        self.assertTrue(trusted(f"O:{user}D:P(A;;0x1f0001;;;{user})(A;;0x1f0001;;;SY)", user))
-        self.assertTrue(trusted("O:SYD:P(A;;0x1f0001;;;BA)(A;;0x1f0001;;;SY)", "S-1-5-32-544"))
-        self.assertTrue(trusted("O:SYD:P(D;;GA;;;WD)(A;;GA;;;SY)", user))
-        self.assertFalse(trusted(f"O:S-1-5-21-9-9-9-1002D:P(A;;GA;;;{user})", user))
-        self.assertFalse(trusted(f"O:{user}D:P(A;;GA;;;{user})(A;;0x100001;;;AU)", user))
-        self.assertFalse(trusted("O:SYD:NO_ACCESS_CONTROL", user))
-        with self.assertRaises(ValueError):
-            with windows_config_lock.config_storage_lock("Local\\x", timeout_ms=0xFFFFFFFF):
-                pass
+        user, other = "S-1-5-21-1-2-3-1001", "S-1-5-21-9-9-9-1002"
+        system, admins, everyone = "S-1-5-18", "S-1-5-32-544", "S-1-1-0"
+        allow, deny, callback = 0, 1, 9
+        build = self._descriptor
+
+        def trusted(raw, boundary):
+            return windows_config_lock.descriptor_is_trusted(
+                raw, windows_config_lock.sid_bytes(boundary))
+        good = build(user, [(allow, user), (allow, system)])
+        self.assertTrue(trusted(good, user))
+        self.assertTrue(trusted(build(system, [(allow, admins), (allow, system)]), admins))
+        self.assertTrue(trusted(build(system, [(deny, everyone), (allow, system)]), user))
+        self.assertFalse(trusted(good, other))
+        self.assertFalse(trusted(build(other, [(allow, user)]), user))
+        self.assertFalse(trusted(build(user, [(allow, user), (allow, everyone)]), user))
+        self.assertFalse(trusted(build(user, [(callback, user)]), user))
+        self.assertFalse(trusted(build(user, [], dacl=False), user))
+        for cut in range(len(good)):
+            self.assertFalse(trusted(good[:cut], user), cut)
+
+    def test_unbounded_waits_are_refused_on_every_platform(self):
+        for timeout in (None, -1, 0xFFFFFFFF):
+            with self.subTest(timeout=timeout), self.assertRaises(ValueError):
+                with windows_config_lock.config_storage_lock("Local\\x", timeout_ms=timeout):
+                    pass
+
+    @unittest.skipUnless(os.name == "nt", "Windows security descriptors")
+    def test_trust_rule_accepts_an_account_windows_prints_as_an_alias(self):
+        # The built-in Administrator of this machine: SDDL text names it LA.
+        kernel, security = windows_config_lock._apis()
+        account = windows_config_lock._sid_text(
+            security, windows_config_lock._process_user_sid(kernel, security))
+        if not account.startswith("S-1-5-21-"):
+            self.skipTest("the account running the tests has no machine-relative SID")
+        machine = account.rsplit("-", 1)[0]
+        for rid, expected in (("500", True), ("501", False)):
+            descriptor = ctypes.c_void_p()
+            self.assertTrue(security.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                f"O:{machine}-{rid}D:P(A;;GA;;;{machine}-{rid})(A;;GA;;;SY)", 1,
+                ctypes.byref(descriptor), None))
+            try:
+                raw = windows_config_lock._descriptor_bytes(security, descriptor)
+            finally:
+                kernel.LocalFree(descriptor)
+            self.assertIs(windows_config_lock.descriptor_is_trusted(
+                raw, windows_config_lock.sid_bytes(f"{machine}-500")), expected)
 
     @unittest.skipUnless(os.name == "nt", "Windows account lock")
     def test_account_lock_excludes_other_threads_and_releases(self):
