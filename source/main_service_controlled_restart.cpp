@@ -537,6 +537,12 @@ static bool service_prepare_controlled_restart(const char* reason,
         if (helper && WaitForSingleObject(helper, 0) == WAIT_TIMEOUT) {
             debug_log("controlled recovery: poisoned runtime committed through durable snapshot/helper only (%s)\n",
                 reason && reason[0] ? reason : "corroborated driver failure");
+            // ExitProcess ends the log writer thread wherever it is, so lines
+            // it has not written yet (this one included) can be lost; on
+            // 2026-12-24 the log ended just before this line and could not
+            // say whether it was reached. Hand them to the write-through
+            // crash breadcrumb first, as the other exits do.
+            debug_log_drain_pending_for_crash();
             g_serviceStatus.dwControlsAccepted = 0;
             g_serviceStatus.dwWin32ExitCode = NO_ERROR;
             g_serviceStatus.dwServiceSpecificExitCode = 0;
@@ -576,6 +582,7 @@ static bool service_prepare_controlled_restart(const char* reason,
     debug_log("controlled recovery: poisoned runtime stopped without replay (%s%s%s)\n",
         reason && reason[0] ? reason : "unspecified",
         err[0] ? ": " : "", err[0] ? err : "");
+    debug_log_drain_pending_for_crash();
     g_serviceStatus.dwControlsAccepted = 0;
     g_serviceStatus.dwWin32ExitCode = ERROR_PROCESS_ABORTED;
     g_serviceStatus.dwServiceSpecificExitCode = ERROR_ABANDONED_WAIT_0;

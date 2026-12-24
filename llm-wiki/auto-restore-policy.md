@@ -478,7 +478,13 @@ This uses a nonce-bound controlled-restart protocol, not a reusable marker:
    `--recovery-restart-helper` with a protected snapshot, random nonce, and the
    previous process identity.
 2. The old service reports `SERVICE_STOP_PENDING` and exits with the dedicated
-   controlled-recovery exit code. It never self-publishes `SERVICE_STOPPED`:
+   controlled-recovery exit code. Since 2026-12-24 it first drains queued log
+   lines (its own `poisoned runtime committed` line included) to the
+   write-through crash breadcrumb `greencurve_crash.txt` in the service data
+   folder, as the no-replay stop now does too: `ExitProcess` ends the log
+   writer wherever it is, and the field log that prompted this ended just
+   before the commit line, so it could not show whether the commit happened.
+   It never self-publishes `SERVICE_STOPPED`:
    SCM owns that final transition after the old dispatcher is fully detached.
 3. Only that exact exit lets the helper subscribe to SCM status changes. It
    keeps the old process object pinned against PID reuse and waits for SCM's

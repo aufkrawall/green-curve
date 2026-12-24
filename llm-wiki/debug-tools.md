@@ -303,6 +303,15 @@ reset and no recovery was running. A `waited` value far above the 250 ms
 budget (1125 ms in that case) means the reading thread itself was not
 scheduled: the whole system stalled, not just the lock.
 
+Last lines of a poisoned-runtime restart (2026-12-24). The service's exits that
+end in `ExitProcess` (ordinary restart, failure-action yield, and since
+2026-12-24 both exits of the controlled restart: `poisoned runtime committed`
+and `stopped without replay`) first copy every line the log writer has not
+written yet to the write-through crash breadcrumb `greencurve_crash.txt` in the
+SYSTEM-profile data folder (admin only). When the user log ends right after
+`recovery ledger: corroborating evidence coalesced`, read the breadcrumb's
+tail before concluding the commit was never reached.
+
 The pre-0.26 signature is a `read kind=2 reason=telemetry cadence
 durationMs=500 success=0 ... Timed out during reading service response`
 followed within ~250 ms by the service's own `response write failed ...

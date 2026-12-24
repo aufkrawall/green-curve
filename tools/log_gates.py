@@ -111,6 +111,7 @@ def check_all(ctx, require_text, require_text_in_operation,
     check_cli_log_appends(ctx, require_text)
     check_auto_apply_failure_notice(ctx, require_text)
     check_runtime_lock_holder(ctx, require_text, require_order_in_operation)
+    check_poisoned_runtime_exit_drains_log(ctx, require_order_in_operation)
 
 
 # The per-tick lines measured at ~97% of the 0.28 field log.  Each must route
@@ -403,4 +404,31 @@ def check_runtime_lock_holder(ctx, require_text, require_order_in_operation):
     host = _read(_p(ctx, "main_service_host.cpp"))
     if host.count("(runtime lock holder: %s)") != 2 or host.count("runtime lock holder: %s)") < 3:
         _fail("main_service_host.cpp: the wedge watchdog lines name the runtime lock holder")
+
+
+def check_poisoned_runtime_exit_drains_log(ctx, require_order_in_operation):
+    # ExitProcess ends the log writer wherever it is. The poisoned-runtime
+    # restart's commit exit used to leave its own "committed" line (and any
+    # other queued line) in the ring, so the log could not say whether the
+    # restart was committed. Both of its exits drain to the write-through
+    # crash breadcrumb first, like the ordinary-restart and yield exits.
+    restart = _p(ctx, "main_service_controlled_restart.cpp")
+    anchor = "[[noreturn]] static void service_emergency_restart_from_poisoned_runtime("
+    require_order_in_operation(restart, anchor,
+        "poisoned runtime committed through durable snapshot/helper only",
+        "debug_log_drain_pending_for_crash();",
+        "the poisoned-runtime commit drains queued log lines")
+    require_order_in_operation(restart, anchor,
+        "debug_log_drain_pending_for_crash();",
+        "ExitProcess(SERVICE_CONTROLLED_RECOVERY_EXIT_CODE);",
+        "the drain comes before the controlled-recovery exit")
+    require_order_in_operation(restart, anchor,
+        "poisoned runtime stopped without replay",
+        "debug_log_drain_pending_for_crash();\n    g_serviceStatus.dwControlsAccepted = 0;\n    g_serviceStatus.dwWin32ExitCode = ERROR_PROCESS_ABORTED;",
+        "the no-replay stop drains queued log lines before it exits")
+    text = _read(restart)
+    region = text[text.index(anchor):]
+    region = region[:region.index("static void service_abort_controlled_restart(")]
+    if region.count("debug_log_drain_pending_for_crash();") != 2 or region.count("ExitProcess(") != 2:
+        _fail("main_service_controlled_restart.cpp: each poisoned-runtime exit drains the log once")
 

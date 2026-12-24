@@ -34,6 +34,7 @@ Clearer Windows service logs when the GPU driver stalls.
 ### Improved
 
 - **Service log when a read waits:** a state read that has to fall back to cached values now names what held the service up and for how long, instead of always blaming a recovery.
+- **Service restart diagnostics:** when the service restarts itself after a driver hang, its last log lines are kept in its crash notes instead of being lost.
 
 ## 0.34.0
 
