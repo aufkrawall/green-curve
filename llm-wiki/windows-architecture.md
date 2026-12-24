@@ -13,7 +13,7 @@ Source anchors: `source/config_steady_state_policy.h`,
 
 Routine 1-3 s GPU telemetry (`SERVICE_CMD_GET_TELEMETRY` and its GUI snapshot
 adoption) must perform zero `config.ini` reads, zero `GetFileAttributesExW`
-metadata queries, and zero acquisitions of `Global\GreenCurveConfigMutex-v2`:
+metadata queries, and zero acquisitions of the config transaction lock:
 
 - **Service pipe `[debug]` refresh:** `main_service_pipe.cpp` gates
   `refresh_service_debug_logging_from_config()` on
@@ -68,8 +68,8 @@ metadata queries, and zero acquisitions of `Global\GreenCurveConfigMutex-v2`:
   `start-on-logon: click reconciled stale painted state (painted=%d disk=%d target=%d)`.
 
 **Open questions / stale-risk:**
-- Verified via unit/native temp-INI and real `Global\GreenCurveConfigMutex-v2`
-  lock-timeout tests (`14300-14331`), source gates, `clang-tidy`, and full
+- Verified via unit/native temp-INI and real config-lock (account lock since
+  2026-12-24) lock-timeout tests (`14300-14331`), source gates, `clang-tidy`, and full
   deliverable builds; live Process Monitor tracing on an installed Windows
   service + GUI session has not yet been re-run after these commits. An
   external edit to `[debug]` in `config.ini` while the GUI remains hidden in
@@ -518,11 +518,32 @@ compatible with v4 records.
   kill the resident tray process. A stale Run value also checks the config and
   exits when the preference has been disabled.
 - Configs remain per-user even though GPU state is machine-global
-- GUI/service INI access is serialized by the protected
-  `Global\\GreenCurveConfigMutex-v2`, not a session-local mutex. Authenticated
-  callers receive only mutex wait/release rights; setup/wait failure is
-  fail-closed. Whole-file profile rewrites retain it through atomic rename and
-  profile-API cache flush, so they cannot write back a stale logon selection.
+- GUI/service INI access is serialized by the config transaction lock
+  (`source/config_storage_lock_win32.h`, 2026-12-24), built on the private
+  namespaces of `service_private_lock_win32.h`. The **account lock** is one per
+  account, bound to the account's SID: only that account's processes, or the
+  service impersonating it (the boundary is checked against the impersonation
+  token), can create it, and only the account and LocalSystem may open it
+  (medium label). The **machine lock** is bound to Administrators and grants
+  Administrators and LocalSystem (LocalSystem named itself in the DACL and the
+  owner check; creating the namespace relies on the LocalSystem token's enabled
+  Administrators group, and a token without it is logged once): LocalSystem
+  and elevated administrators take it, so their writes to the machine-wide bank
+  serialize; unelevated processes only read the bank. Every non-LocalSystem
+  process takes its account lock (and, if elevated, the machine lock) after
+  `g_configLock`; the service takes `g_configLock` and the machine lock. The
+  logon transaction takes the signed-in account's lock first, through
+  `enter_config_storage_lock_for_account()` (impersonating the session token,
+  refused inside a transaction or on an impersonating thread), then the
+  ordinary lock. Every wait is bounded (5 s), the service's account wait is
+  also ended by service stop; a timeout keeps the logon intent pending until
+  the next config change. The service opens its own lock handles at startup
+  (`config_storage_lock_prepare()`), before any thread impersonates a client.
+  The service's other reads of the signed-in account's file (debug settings,
+  flatten-depth cache, profile-source labels) take only the machine lock and
+  `g_configLock`. Setup/wait failure is fail-closed. Whole-file profile rewrites
+  retain the lock through atomic rename and profile-API cache flush, so they
+  cannot write back a stale logon selection. Tests `15100-15110`.
 - **Shared "all users" default**: an admin shares a profile (settings, stable
   GPU binding, and default) via the **"Share with all users"** checkbox; it is
   stored in the `%ProgramData%\Green Curve\shared-profiles.ini` bank. If a
@@ -547,7 +568,7 @@ compatible with v4 records.
 
 ## Security
 
-- Service pipe SDDL remains `D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)`: SYSTEM + Administrators full, Authenticated Users read+write, plus `PIPE_REJECT_REMOTE_CLIENTS` (no network).
+- Service pipe SDDL is `SERVICE_PIPE_SDDL` in `source/service_pipe_access.h`, `D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x0012018b;;;AU)`: SYSTEM + Administrators full; Authenticated Users `FILE_GENERIC_READ | FILE_WRITE_DATA | FILE_WRITE_ATTRIBUTES` (connect, exchange messages, set message read mode) but not `FILE_CREATE_PIPE_INSTANCE`, which `GENERIC_WRITE` maps to on a pipe, so only privileged processes can add a server instance. Clients open with `SERVICE_PIPE_CLIENT_ACCESS` (a `GENERIC_WRITE` request is refused by this ACL; an update closes and relaunches the GUI, so old and new halves do not meet). Plus `PIPE_REJECT_REMOTE_CLIENTS` (no network). Native fixture case 740-746 in `tests/windows_pipe_regression.cpp` (2026-12-24).
 - **F-SEC-3 ("only the active interactive session may drive GPU OC/RESET") is enforced SERVER-SIDE**, not by the pipe ACL: `get_pipe_client_identity()` impersonates the exact connected client, opens and duplicates its thread token, immediately reverts, and derives SID, session, authentication LUID, groups/admin membership, and integrity level from that stable token. `GetNamedPipeClientProcessId` provides the pre-read availability hint and diagnostic correlation, never command authorization; a payload PID mismatch is rejected. Control and file-output requests require medium-or-higher integrity in addition to the active-session/admin policy. Impersonation is RAII-guarded and every path reverts.
 - `source/service_client_impersonation.h` owns file-command impersonation.
   Failed identity restoration terminates the process with
@@ -572,6 +593,7 @@ compatible with v4 records.
 - **Unicode filesystem boundary:** internal paths remain UTF-8. `win32_utf8_paths.h` performs strict `MB_ERR_INVALID_CHARS` UTF-8→UTF-16 conversion and wraps filesystem, directory, canonicalization/final-path, module/system path, INI/profile, enumeration, and file-open APIs. Conversion failures log the operation and Win32 error without logging the sensitive path. Existing path-size limits remain intentional; this does not claim partial long-path support.
 - **Service-binary EoP hardening (F-SEC-1):** the SCM registers the service by absolute path. On install, `ensure_secure_service_binary_path()` uses the current executable directory as the adjacent service directory, applies and verifies protected DACLs on the directory and binary (SYSTEM + Administrators Full, BUILTIN\Users Read+Execute, inheritance disabled), and **fails closed** if hardening or verification fails. This preserves side-by-side GUI/service layout without registering an unprotected user-writable SYSTEM service binary. On uninstall, `cleanup_secure_service_binary_after_remove()` uses the SCM-registered path captured before `DeleteService` and reverts the protected binary and directory DACLs to inherited ACLs so the unregistered payload can be managed normally. Helpers live in `source/service_acl.cpp` (unit-tested). **Location policy (2026-09-22):** "under Program Files" is no longer a gate — `service_path_chain_policy.h` / `service_path_chain.cpp` prove the actual property per path component (admin-owned, non-reparse, no non-admin substitution rights anywhere in the parent chain), and the administrator acknowledges anything weaker; see `installer.md` "Where may it be installed?". A filesystem without persistent ACLs (FAT/exFAT) skips hardening as a loud, acknowledged capability gap instead of failing mysteriously.
 - **Shared-bank config DACL (F-SEC-6):** the shared bank (`%ProgramData%\Green Curve\shared-profiles.ini`) and its directory get a protected DACL (`SYSTEM` + `Administrators`: Full, `BUILTIN\Users`: Read / Read+Execute) so unelevated GUIs can read and display/load the shared profiles but cannot modify them, and a non-admin cannot plant/delete files in the bank directory (`apply_protected_machine_config_dacl` / `apply_protected_machine_config_dir_dacl`). Admin-only writes are also enforced by explicit `is_elevated()` checks in every writer. Publish, clear, default-slot, policy, and migration writes now fail closed if the DACL cannot be applied and verified.
+- **Service-owned cross-process locks (2026-12-24):** the automatic-restore lockout lock and the recovery-ledger lock, shared by the service and its controlled-restart helper, live in a private object namespace whose boundary descriptor holds the LocalSystem SID (`source/service_private_lock_win32.h`, service wrapper `main_service_private_lock.cpp`). Windows creates such a namespace only for a token that holds every boundary SID, so its names exist only as LocalSystem made them; each process keeps its namespace handle for its lifetime. Lock objects get `D:P(A;;GA;;;SY)`. Before the first wait the owner and every allow ACE must be LocalSystem or Administrators, otherwise the object is closed and refused. Waits are bounded (30 s). A refusal, setup failure or expired bound fails closed: the lockout read reports a lockout, the ledger reports the spam threshold. Diagnostics (rate-limited): `service private lock: namespace created|opened ...`, `service private lock: <lock> <status> (step=... error=...); failing closed`. Tests `15010-15020`; gate `_check_service_private_locks()` in `tools/crash_artifacts.py`, which also refuses any new `Global\`/`Local\` object name in `source/`.
 - **DLL-search hardening (F-SEC-2):** `initialize_process_mitigations()` (`process_hardening.cpp`) calls `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_USER_DIRS)` + `SetDllDirectoryW(L"")` before any runtime `LoadLibrary`, blocking DLL planting of non-KnownDLLs (e.g. `dbghelp.dll`, `version.dll`).
 - **IPC trust boundary (F-SEC-4):** `validate_desired_settings_for_ipc()` clamps every numeric field reachable from an Authenticated-User request — including `lockCi`, `gpuOffsetExcludeLowCount`, `fanMode`, and the embedded fan curve — before the service applies it. Wire booleans are fixed-width `gc_bool8`; request/response validators canonicalize them to `0/1` before privileged logic or GUI adoption.
 - **GPU target/recovery identity:** APPLY/RESET requests validate the requested GPU index and PCI identity against the live adapter list before mutating service-global selection. Controlled-recovery snapshots persist both desired settings and target `GpuAdapterInfo`; old snapshots without identity are cleared, and a validated controlled restore skips rather than targeting a different adapter. Ordinary startup never consumes the snapshot.

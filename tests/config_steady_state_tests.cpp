@@ -218,8 +218,7 @@ struct ConfigMutexHoldFixture {
 
 static DWORD WINAPI config_mutex_hold_thread(LPVOID arg) {
     ConfigMutexHoldFixture* fx = static_cast<ConfigMutexHoldFixture*>(arg);
-    HANDLE mutex = OpenMutexA(SYNCHRONIZE | MUTEX_MODIFY_STATE, FALSE,
-        "Global\\GreenCurveConfigMutex-v2");
+    HANDLE mutex = config_storage_lock_open_account_peer_for_test();
     if (mutex) {
         DWORD wait = WaitForSingleObject(mutex, 5000);
         if (wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED) {
@@ -242,7 +241,7 @@ static DWORD WINAPI config_mutex_hold_thread(LPVOID arg) {
 int run_config_steady_state_native_tests(const char* scratchConfigPath) {
     // 14323-14326, 14330-14331: Native Windows execution of
     // config_section_presence() and load_configured_gpu_selection(), including
-    // a deterministic real Global\GreenCurveConfigMutex-v2 lock timeout.
+    // a deterministic real account-lock timeout.
     if (!scratchConfigPath || !scratchConfigPath[0]) return 14323;
     char iniPath[MAX_PATH] = {};
     snprintf(iniPath, sizeof(iniPath), "%s.steady_state.ini", scratchConfigPath);
@@ -278,7 +277,7 @@ int run_config_steady_state_native_tests(const char* scratchConfigPath) {
         return 14326;
     }
 
-    // 14330-14331: Hold Global\GreenCurveConfigMutex-v2 on a peer thread and
+    // 14330-14331: Hold this account's config lock on a peer thread and
     // trigger a deterministic 0 ms WAIT_TIMEOUT with zero sleeps.
     ConfigMutexHoldFixture fx = {};
     fx.heldEvent = CreateEventA(nullptr, TRUE, FALSE, nullptr);

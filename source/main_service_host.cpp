@@ -206,7 +206,7 @@ static void WINAPI service_main(DWORD argc, LPWSTR* argv) {
     }
     debug_log("service state: initialized instance=%llu gpuGeneration=1 phase=STARTING\n",
         (unsigned long long)g_serviceInstanceId);
-
+    service_prepare_config_lock();  // before any thread impersonates a client
     // F-SEC-5 / policy: SENSITIVE program artifacts (crash dumps, service logs,
     // restart/reapply state) live only under SYSTEM %LOCALAPPDATA%\Green Curve.
     // Clear any such legacy artifacts older builds left world-readable in

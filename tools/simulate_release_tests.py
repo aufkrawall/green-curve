@@ -592,15 +592,43 @@ class HighestSeenRestoreTests(unittest.TestCase):
 
 class WindowsConfigLockTests(unittest.TestCase):
     def test_lock_contract_matches_the_application(self):
-        source = (ROOT_DIR / "source" / "config_utils.cpp").read_text(encoding="utf-8")
-        self.assertIn('"' + windows_config_lock.CONFIG_MUTEX_NAME.replace("\\", "\\\\") + '"',
-                      source)
-        # The C++ descriptor is a sequence of adjacent string literals.
-        # SDDL itself contains semicolons: bound by its closing declaration.
-        descriptor = source.split("CONFIG_INTERPROCESS_MUTEX_SDDL =", 1)[1].split('";', 1)[0]
-        self.assertEqual("".join(re.findall(r'"([^\"]*)"', descriptor + '"')),
-                         windows_config_lock.CONFIG_MUTEX_SDDL)
-        self.assertEqual(windows_config_lock.CONFIG_MUTEX_ACCESS, 0x00100001)
+        header = (ROOT_DIR / "source" / "config_storage_lock_win32.h").read_text(encoding="utf-8")
+        for macro, value in (
+                ("CONFIG_ACCOUNT_LOCK_BOUNDARY", windows_config_lock.CONFIG_ACCOUNT_LOCK_BOUNDARY),
+                ("CONFIG_MACHINE_LOCK_BOUNDARY", windows_config_lock.CONFIG_MACHINE_LOCK_BOUNDARY),
+                ("CONFIG_LOCK_LEAF", windows_config_lock.CONFIG_LOCK_LEAF),
+                ("CONFIG_ACCOUNT_LOCK_LABEL", windows_config_lock.CONFIG_ACCOUNT_LOCK_LABEL),
+                ("CONFIG_MACHINE_LOCK_LABEL", windows_config_lock.CONFIG_MACHINE_LOCK_LABEL)):
+            self.assertIn(f'#define {macro} L"{value}"', header)
+        self.assertNotIn("GreenCurveConfigMutex",
+                         (ROOT_DIR / "source" / "config_utils.cpp").read_text(encoding="utf-8"))
+        self.assertEqual(windows_config_lock.CONFIG_MUTEX_ACCESS, 0x00120001)
+
+    def test_trust_rule_matches_the_application(self):
+        user = "S-1-5-21-1-2-3-1001"
+        trusted = windows_config_lock.descriptor_is_trusted
+        self.assertTrue(trusted(f"O:{user}D:P(A;;0x1f0001;;;{user})(A;;0x1f0001;;;SY)", user))
+        self.assertTrue(trusted("O:SYD:P(A;;0x1f0001;;;BA)(A;;0x1f0001;;;SY)", "S-1-5-32-544"))
+        self.assertTrue(trusted("O:SYD:P(D;;GA;;;WD)(A;;GA;;;SY)", user))
+        self.assertFalse(trusted(f"O:S-1-5-21-9-9-9-1002D:P(A;;GA;;;{user})", user))
+        self.assertFalse(trusted(f"O:{user}D:P(A;;GA;;;{user})(A;;0x100001;;;AU)", user))
+        self.assertFalse(trusted("O:SYD:NO_ACCESS_CONTROL", user))
+        with self.assertRaises(ValueError):
+            with windows_config_lock.config_storage_lock("Local\\x", timeout_ms=0xFFFFFFFF):
+                pass
+
+    @unittest.skipUnless(os.name == "nt", "Windows account lock")
+    def test_account_lock_excludes_other_threads_and_releases(self):
+        def acquire():
+            try:
+                with windows_config_lock.config_storage_lock(timeout_ms=0):
+                    return "acquired"
+            except TimeoutError:
+                return "busy"
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            with windows_config_lock.config_storage_lock():
+                self.assertEqual(worker.submit(acquire).result(timeout=10), "busy")
+            self.assertEqual(worker.submit(acquire).result(timeout=10), "acquired")
 
     @unittest.skipUnless(os.name == "nt", "Windows named mutex fixture")
     def test_native_mutex_excludes_other_threads_and_releases(self):

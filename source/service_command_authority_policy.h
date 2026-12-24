@@ -125,7 +125,7 @@ static inline ServiceCommandAuthorityTier service_command_authority_tier(
 // EVERY tier needs at least medium integrity, READ included.
 //
 // The READ tier is the one the pipe ACL alone was supposed to carry, and the
-// pipe ACL is `GRGW` for Authenticated Users -- which is broader than medium
+// pipe ACL grants read/write to Authenticated Users -- which is broader than medium
 // integrity.  A low-integrity process (a sandboxed app, a low-MIL renderer) in
 // the active session therefore passed the session and PID gates and was handed
 // the authoritative envelope: GPU model names, PCI IDs, fan RPM, the applied

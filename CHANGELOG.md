@@ -47,6 +47,10 @@ Safer automatic restore after Windows or Linux stops unexpectedly, and clearer W
 - **Automatic restore after an unexpected shutdown:** if Windows crashed, lost power or was reset while your settings were applied, they are no longer applied again at the next logon until you press Apply.
 - **Linux automatic restore after an unexpected shutdown:** if the machine crashed, hung or lost power while your settings were applied (also after stopping the daemon by hand), the daemon no longer re-applies them at the next boot until you Apply or Reset; normal reboots are unaffected.
 
+### Security
+
+- **Background service:** hardened the service's internal synchronization objects and the permissions of its connection to the app.
+
 ## 0.34.0
 
 Flat-tail locks now say which clocks work instead of leaving you to guess, and Linux TUI profile switching is explicit: select, load, apply, down to very small terminals.

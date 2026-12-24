@@ -185,6 +185,114 @@ def _check_runtime_lock_bookkeeping(ctx):
         "the abandoned-mutex path clears ownership before it releases the mutex")
 
 
+# Every named kernel object in source/ by its literal prefix. Global\ is one
+# directory every account can create names in, and so is Local\ inside the
+# service (session 0 maps it to the same directory); only the names below may
+# use them, each for a reason that does not involve the service's own state.
+_NAMED_OBJECT_LITERAL = re.compile(r'"((?:Global|Local)\\\\[^"]*)"')
+_NAMED_OBJECT_ALLOWED = {
+    # The GUI's per-session single-instance objects (never used by the service).
+    ("main.cpp", "Local\\\\GreenCurveSingleInstance"),
+    ("app_shared.h", "Local\\\\GreenCurveMainWindowReady"),
+}
+
+
+def _check_service_private_locks(ctx, require_text, require_order):
+    """The service's cross-process locks live in the LocalSystem-bound private
+    namespace of service_private_lock_win32.h (tests 15010-15019): created with
+    a protected DACL, refused unless only privileged trustees can hold them,
+    and never waited on without a bound."""
+    lock_h = _p(ctx, "service_private_lock_win32.h")
+    ctx.require_text_in_operation(lock_h, "static inline PSID service_private_lock_boundary_sid(",
+        "CreateWellKnownSid(WinLocalSystemSid,",
+        "a namespace without an explicit boundary SID is bound to LocalSystem")
+    ctx.require_text_in_operation(lock_h,
+        "static inline bool service_private_lock_namespace_ensure_locked(",
+        "AddSIDToBoundaryDescriptor(&boundary, sid)",
+        "the namespace boundary carries the boundary SID")
+    ctx.require_text_in_operation(lock_h, "static inline bool service_private_lock_make_descriptor(",
+        'L"D:P(A;;GA;;;%ls)"', "namespace and lock objects get a protected DACL for the boundary SID")
+    open_op = "static inline ServicePrivateLockStatus service_private_lock_open("
+    ctx.require_order_in_operation(lock_h, open_op, "CreateMutexExW(&attributes, name, 0,",
+        "service_private_lock_handle_is_trusted(mutex, sid, &trustError)",
+        "every opened lock is verified before it is handed out")
+    ctx.forbid_text_in_operation(lock_h, open_op, "WaitFor", "opening a lock never waits")
+    wait_op = "static inline ServicePrivateLockStatus service_private_lock_wait("
+    ctx.require_text_in_operation(lock_h, wait_op, "timeoutMs == INFINITE",
+        "an unbounded wait is refused")
+    acquire = "static inline ServicePrivateLockStatus service_private_lock_acquire("
+    ctx.require_order_in_operation(lock_h, acquire, "service_private_lock_open(ns, leaf, &mutex, diag)",
+        "service_private_lock_wait(mutex, timeoutMs, nullptr, diag)",
+        "an acquisition waits only on a verified handle")
+    shard = _p(ctx, "main_service_private_lock.cpp")
+    require_text(shard, 'L"GreenCurveServiceLocks", nullptr);',
+                 "the service's lock namespace uses the LocalSystem boundary")
+    for name, anchor, leaf in (
+            ("main_service_persist.cpp", "static HANDLE service_acquire_auto_restore_lockout_mutex()",
+             "SERVICE_AUTO_RESTORE_LOCKOUT_LOCK_NAME"),
+            ("main_service_recovery_ledger.cpp", "static HANDLE service_acquire_recovery_ledger_mutex()",
+             "SERVICE_RECOVERY_LEDGER_LOCK_NAME")):
+        path = _p(ctx, name)
+        ctx.require_text_in_operation(path, anchor, f"service_acquire_private_lock({leaf},",
+                                      f"{name} takes its lock from the LocalSystem-only namespace")
+        for needle in ("CreateMutex", "WaitForSingleObject", "INFINITE"):
+            ctx.forbid_text_in_operation(path, anchor, needle,
+                                         f"{name} never opens or waits on its lock directly")
+
+    # The service resolves a logon profile under the account's own config
+    # lock, taken before the ordinary lock (config_storage_lock_win32.h).
+    sessions = _p(ctx, "main_service_sessions.cpp")
+    resolve = "static ServiceLogonProfileResolveResult service_load_logon_profile_from_context("
+    ctx.require_order_in_operation(sessions, resolve,
+        "service_enter_config_account_lock(context, &accountLock)",
+        "enter_config_storage_lock(&configMutex)",
+        "the logon transaction takes the account lock before the ordinary config lock")
+    ctx.require_order_in_operation(sessions, resolve,
+        "leave_config_storage_lock(configMutex);\n    leave_config_storage_lock_for_account(&accountLock);",
+        "return transactionResult;", "the logon transaction leaves both locks in reverse order")
+    ctx.require_text_in_operation(sessions, "static bool service_enter_config_account_lock(",
+        "enter_config_storage_lock_for_account(token, g_serviceStopEvent, lock,",
+        "the service's account-lock wait is interrupted by service stop")
+    require_text(shard, "config_storage_lock_prepare(lockErr, sizeof(lockErr));",
+                 "the service prepares its config locks through the shared helper")
+    require_order(_p(ctx, "main_service_host.cpp"), "service_prepare_config_lock();",
+                  "service_cleanup_legacy_programdata();",
+                  "the service opens its config locks before any thread impersonates a client")
+
+    # The config lock is per account plus a privileged machine lock
+    # (config_storage_lock_win32.h, tests 15100-15109).
+    cfg = _p(ctx, "config_utils.cpp")
+    cfg_h = _p(ctx, "config_storage_lock_win32.h")
+    for needle in ("GreenCurveConfigMutex", "INFINITE"):
+        ctx.forbid_text_in_operation(cfg, "bool enter_config_storage_lock(HANDLE* acquiredMutex)", needle,
+                                     "the config lock has no shared name and no unbounded wait")
+    require_text(cfg_h, 'L"GreenCurveConfigAccount", (PSID)s->accountSid,', "account lock bound to the process account")
+    require_text(cfg_h, 'L"GreenCurveConfigMachine", (PSID)s->adminsSid,\n        (PSID)s->systemSid, CONFIG_MACHINE_LOCK_LABEL);',
+                 "machine lock bound to Administrators and granting LocalSystem explicitly")
+    require_text(cfg_h, "S:(ML;;NW;;;ME)", "account lock stays usable at medium integrity")
+    require_text(cfg_h, "s->takeAccount = !isSystem;", "every process but LocalSystem takes its account lock")
+    acct = "bool enter_config_storage_lock_for_account("
+    ctx.require_order_in_operation(cfg, acct, "if (t_configLockDepth > 0) {",
+        "service_private_lock_wait(mutex, timeout, cancelEvent, &diag);",
+        "the account path is refused inside a transaction before it could wait")
+    ctx.forbid_text_in_operation(cfg, acct, "EnterCriticalSection", "the account path never waits under g_configLock")
+
+    # No other named object in a shared directory.
+    for directory, _dirs, files in os.walk(ctx.SOURCE_DIR):
+        for file_name in files:
+            if not file_name.endswith((".c", ".cpp", ".h", ".hpp", ".inl")):
+                continue
+            path = os.path.join(directory, file_name)
+            with open(path, "r", encoding="utf-8", errors="replace") as handle:
+                text = handle.read()
+            for match in _NAMED_OBJECT_LITERAL.finditer(text):
+                if (file_name, match.group(1)) not in _NAMED_OBJECT_ALLOWED:
+                    print("Regression source check FAILED: named kernel object "
+                          f"{match.group(1)} in {file_name} uses a shared directory; "
+                          "service-owned objects belong in service_private_lock_win32.h")
+                    raise SystemExit(1)
+
+
 def check_windows_crash_artifacts(ctx, require_text, forbid_text, require_order,
                                   require_text_count):
     """F-CRASH-1/2: where a Windows crash artifact goes, and which crashes make one.
@@ -332,6 +440,7 @@ def check_windows_crash_artifacts(ctx, require_text, forbid_text, require_order,
     _check_driver_recovery_wiring(ctx, require_text, forbid_text, require_order)
     _check_boot_session_wiring(ctx, require_text, forbid_text, require_order)
     _check_runtime_lock_bookkeeping(ctx)
+    _check_service_private_locks(ctx, require_text, require_order)
 
     # The user-facing crash-dump notice: scanned with the service's rights,
     # written under the user's token, and the dumps themselves never leave the

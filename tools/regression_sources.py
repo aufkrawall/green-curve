@@ -46,6 +46,8 @@ REGRESSION_SOURCES = (
     'service_runtime_lock_holder_tests.cpp',
     'service_boot_session_tests.cpp',
     'linux_boot_end_tests.cpp',
+    'service_private_lock_tests.cpp',
+    'config_lock_scope_tests.cpp',
     'peer_stall_tests.cpp',
     'gpu_location_role_tests.cpp',
     'gpu_intent_owner_tests.cpp',

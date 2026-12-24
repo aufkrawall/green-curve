@@ -68,6 +68,11 @@ rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
   fixtures and harness also ran under WSL (exit 0). Not run on a Linux
   machine with a GPU, and no daemon was started.
 
+## 2026-12-24: Service-owned locks, config lock scopes and the pipe client grant
+
+- The lockout and recovery-ledger locks now follow the rule in windows-architecture.md, "Security" (protected DACL, owner/DACL check before any wait, bounded wait, fail closed); tests 15010-15020, gate `_check_service_private_locks()`.
+- The config transaction lock is now per account plus a privileged machine lock (windows-architecture.md, "Logon behavior"); tests 15100-15110. The pipe grants clients read, write-data and write-attributes only; fixture 740-746.
+
 ## 2026-12-24: Service behaviour during a driver stall before a bugcheck
 
 - Field log (Windows, RTX 5070, driver 621.47, HAGS on): a GPU stress load

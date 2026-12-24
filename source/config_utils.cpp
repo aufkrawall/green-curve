@@ -11,7 +11,8 @@
 // them here made them unreachable from the Linux binary and from the
 // config_strings fuzz target on a Linux host.
 
-static HANDLE g_configInterprocessMutex = nullptr;
+#include "config_storage_lock_win32.h"
+
 static volatile LONG g_configMutexTestTimeoutMs = -1;
 
 void config_storage_lock_set_test_timeout_ms(int timeoutMs) {
@@ -19,59 +20,24 @@ void config_storage_lock_set_test_timeout_ms(int timeoutMs) {
         timeoutMs >= 0 ? (LONG)timeoutMs : -1);
 }
 
-// The GUI runs in an interactive WTS session while the service runs in session
-// 0.  A Local\\ mutex silently creates one unrelated lock per session, so it
-// cannot serialize their access to the same per-user INI file.  Use one Global
-// object and grant every authenticated caller only the two mutex rights it
-// needs: wait (SYNCHRONIZE) and release (MUTEX_MODIFY_STATE).  The explicit
-// medium integrity label lets the unelevated GUI open an object first created by
-// the SYSTEM service without widening the DACL.
-static const char* const CONFIG_INTERPROCESS_MUTEX_NAME =
-    "Global\\GreenCurveConfigMutex-v2";
-static const DWORD CONFIG_INTERPROCESS_MUTEX_ACCESS =
-    SYNCHRONIZE | MUTEX_MODIFY_STATE;
-static const char* const CONFIG_INTERPROCESS_MUTEX_SDDL =
-    "D:P"
-    "(A;;0x00100001;;;SY)"
-    "(A;;0x00100001;;;BA)"
-    "(A;;0x00100001;;;AU)"
-    "S:(ML;;NW;;;ME)";
-
-static void log_config_mutex_failure(const char* operation, DWORD error) {
-    char warning[192] = {};
-    StringCchPrintfA(warning, ARRAY_COUNT(warning),
-        "[GreenCurve] ERROR: config mutex %s failed (error %lu)\n",
-        operation && operation[0] ? operation : "operation",
-        (unsigned long)error);
-    OutputDebugStringA(warning);
+static DWORD config_lock_timeout_ms() {
+    const LONG testTimeout = InterlockedCompareExchange(
+        &g_configMutexTestTimeoutMs, -1, -1);
+    return testTimeout >= 0 ? (DWORD)testTimeout : CONFIG_LOCK_DEFAULT_TIMEOUT_MS;
 }
 
-static HANDLE ensure_config_interprocess_mutex() {
-    if (g_configInterprocessMutex) return g_configInterprocessMutex;
-
-    PSECURITY_DESCRIPTOR descriptor = nullptr;
-    if (!ConvertStringSecurityDescriptorToSecurityDescriptorA(
-            CONFIG_INTERPROCESS_MUTEX_SDDL, SDDL_REVISION_1,
-            &descriptor, nullptr)) {
-        log_config_mutex_failure("security descriptor creation", GetLastError());
-        return nullptr;
-    }
-
-    SECURITY_ATTRIBUTES attributes = {};
-    attributes.nLength = sizeof(attributes);
-    attributes.lpSecurityDescriptor = descriptor;
-    attributes.bInheritHandle = FALSE;
-    HANDLE mutex = CreateMutexExA(&attributes,
-        CONFIG_INTERPROCESS_MUTEX_NAME, 0,
-        CONFIG_INTERPROCESS_MUTEX_ACCESS);
-    DWORD createError = mutex ? ERROR_SUCCESS : GetLastError();
-    LocalFree(descriptor);
-    if (!mutex) {
-        log_config_mutex_failure("creation/open", createError);
-        return nullptr;
-    }
-    g_configInterprocessMutex = mutex;
-    return g_configInterprocessMutex;
+// The GUI runs in an interactive WTS session while the service runs in session
+// 0, and several accounts may be signed in at once.  The lock that serializes
+// config files is therefore neither session-local nor shared by every
+// account: see config_storage_lock_win32.h for the account and machine locks
+// and the order they are taken in.
+bool config_storage_lock_prepare(char* err, size_t errSize) {
+    if (err && errSize) err[0] = 0;
+    HANDLE account = nullptr;
+    HANDLE machine = nullptr;
+    if (config_lock_process_handles(&account, &machine)) return true;
+    set_message(err, errSize, "Config lock setup failed");
+    return false;
 }
 
 bool enter_config_storage_lock(HANDLE* acquiredMutex) {
@@ -79,45 +45,172 @@ bool enter_config_storage_lock(HANDLE* acquiredMutex) {
     *acquiredMutex = nullptr;
     EnterCriticalSection(&g_configLock);
 
-    HANDLE mutex = ensure_config_interprocess_mutex();
-    if (!mutex) {
+    HANDLE account = nullptr;
+    HANDLE machine = nullptr;
+    if (!config_lock_process_handles(&account, &machine)) {
         LeaveCriticalSection(&g_configLock);
         return false;
     }
-
-    const LONG testTimeout = InterlockedCompareExchange(
-        &g_configMutexTestTimeoutMs, -1, -1);
-    const DWORD CONFIG_MUTEX_TIMEOUT_MS = testTimeout >= 0
-        ? (DWORD)testTimeout : 5000u;
-    DWORD waitResult = WaitForSingleObject(mutex, CONFIG_MUTEX_TIMEOUT_MS);
-    if (waitResult == WAIT_TIMEOUT) {
-        char warning[128] = {};
-        StringCchPrintfA(warning, ARRAY_COUNT(warning),
-            "[GreenCurve] ERROR: config mutex timed out after %lu ms\n", CONFIG_MUTEX_TIMEOUT_MS);
-        OutputDebugStringA(warning);
-    } else if (waitResult == WAIT_FAILED) {
-        log_config_mutex_failure("wait", GetLastError());
-    } else if (waitResult != WAIT_OBJECT_0 && waitResult != WAIT_ABANDONED) {
-        log_config_mutex_failure("wait", waitResult);
+    const DWORD timeout = config_lock_timeout_ms();
+    if (account && !config_lock_wait_logged(account, timeout, nullptr, "account")) {
+        LeaveCriticalSection(&g_configLock);
+        return false;
     }
-    if (waitResult == WAIT_OBJECT_0 || waitResult == WAIT_ABANDONED) {
-        if (waitResult == WAIT_ABANDONED) {
-            // Ownership IS acquired on WAIT_ABANDONED; the flag just means a
-            // peer process died while holding the mutex (possible torn
-            // config write) — log it for diagnosis.
-            OutputDebugStringA("[GreenCurve] WARNING: config mutex was abandoned by a dying peer process; continuing with ownership\n");
-        }
-        *acquiredMutex = mutex;
-        return true;
+    if (machine && !config_lock_wait_logged(machine, timeout, nullptr, "machine")) {
+        if (account) ReleaseMutex(account);
+        LeaveCriticalSection(&g_configLock);
+        return false;
     }
-
-    LeaveCriticalSection(&g_configLock);
-    return false;
+    ++t_configLockDepth;
+    // A non-null token for leave_config_storage_lock(); the handles it
+    // releases are the process's own, fixed after their first open.
+    *acquiredMutex = account ? account : machine;
+    return true;
 }
 
 void leave_config_storage_lock(HANDLE acquiredMutex) {
-    if (acquiredMutex) ReleaseMutex(acquiredMutex);
+    if (acquiredMutex) {
+        const ConfigLockProcessState* s = &g_configLockState;
+        if (s->takeMachine && s->machineMutex) ReleaseMutex(s->machineMutex);
+        if (s->takeAccount && s->accountMutex) ReleaseMutex(s->accountMutex);
+        --t_configLockDepth;
+    }
     LeaveCriticalSection(&g_configLock);
+}
+
+// The service's way to touch one account's config: that account's lock, taken
+// by impersonating the account (only its token can create the namespace),
+// with a bounded wait the cancel event interrupts.  Refused on a thread that
+// is inside a config transaction or already impersonating, so it never waits
+// while holding g_configLock.  The caller then enters the ordinary lock.
+bool enter_config_storage_lock_for_account(HANDLE accountToken, HANDLE cancelEvent,
+    ConfigAccountLock* lock, char* err, size_t errSize) {
+    if (err && errSize) err[0] = 0;
+    if (!lock) return false;
+    memset(lock, 0, sizeof(*lock));
+    if (!accountToken) {
+        set_message(err, errSize, "no account token");
+        return false;
+    }
+    if (t_configLockDepth > 0) {
+        set_message(err, errSize, "refused inside a config transaction");
+        return false;
+    }
+    if (config_lock_thread_is_impersonating()) {
+        set_message(err, errSize, "refused on an impersonating thread");
+        return false;
+    }
+    BYTE accountSid[SECURITY_MAX_SID_SIZE] = {};
+    BYTE systemSid[SECURITY_MAX_SID_SIZE] = {};
+    DWORD size = sizeof(systemSid);
+    DWORD error = ERROR_SUCCESS;
+    if (!config_lock_token_user(accountToken, accountSid, sizeof(accountSid), &error) ||
+        !CreateWellKnownSid(WinLocalSystemSid, nullptr, systemSid, &size)) {
+        set_message(err, errSize, "account identity unavailable (error %lu)",
+            (unsigned long)(error != ERROR_SUCCESS ? error : GetLastError()));
+        return false;
+    }
+    HANDLE impersonation = nullptr;
+    if (!DuplicateTokenEx(accountToken, TOKEN_IMPERSONATE | TOKEN_QUERY, nullptr,
+            SecurityImpersonation, TokenImpersonation, &impersonation)) {
+        set_message(err, errSize, "account token duplication failed (error %lu)",
+            (unsigned long)GetLastError());
+        return false;
+    }
+    wchar_t alias[64] = {};
+    StringCchPrintfW(alias, ARRAY_COUNT(alias), L"GreenCurveConfigAccount-%lu",
+        (unsigned long)GetCurrentThreadId());
+    ServicePrivateLockNamespace ns = SERVICE_PRIVATE_LOCK_NAMESPACE_INIT_EX(
+        CONFIG_ACCOUNT_LOCK_BOUNDARY, alias, (PSID)accountSid, (PSID)systemSid,
+        CONFIG_ACCOUNT_LOCK_LABEL);
+    HANDLE mutex = nullptr;
+    ServicePrivateLockDiag diag = {};
+    ServicePrivateLockStatus status = SERVICE_PRIVATE_LOCK_NAMESPACE_FAILED;
+    if (!SetThreadToken(nullptr, impersonation)) {
+        diag.step = "impersonate";
+        diag.error = GetLastError();
+    } else {
+        status = service_private_lock_open(&ns, CONFIG_LOCK_LEAF, &mutex, &diag);
+        if (!RevertToSelf()) {
+            // Never continue on a thread whose identity is not the process's.
+            OutputDebugStringA("[GreenCurve] FATAL: config account lock could not restore the thread identity\n");
+            TerminateProcess(GetCurrentProcess(), ERROR_CANNOT_IMPERSONATE);
+            ExitProcess(ERROR_CANNOT_IMPERSONATE);
+        }
+    }
+    CloseHandle(impersonation);
+    if (status != SERVICE_PRIVATE_LOCK_ACQUIRED) {
+        if (ns.handle) ClosePrivateNamespace(ns.handle, 0);
+        if (ns.boundary) DeleteBoundaryDescriptor(ns.boundary);
+        set_message(err, errSize, "account lock %s (step=%s error=%lu)",
+            service_private_lock_status_name(status), diag.step ? diag.step : "?",
+            (unsigned long)diag.error);
+        return false;
+    }
+    const DWORD timeout = config_lock_timeout_ms();
+    status = service_private_lock_wait(mutex, timeout, cancelEvent, &diag);
+    if (!service_private_lock_status_held(status)) {
+        CloseHandle(mutex);
+        ClosePrivateNamespace(ns.handle, 0);
+        DeleteBoundaryDescriptor(ns.boundary);
+        set_message(err, errSize, "account lock %s after %lu ms",
+            service_private_lock_status_name(status), (unsigned long)timeout);
+        return false;
+    }
+    if (status == SERVICE_PRIVATE_LOCK_ACQUIRED_ABANDONED) {
+        OutputDebugStringA("[GreenCurve] WARNING: config account lock was abandoned by an exited process; continuing with ownership\n");
+    }
+    lock->mutex = mutex;
+    lock->ns = ns.handle;
+    lock->boundary = ns.boundary;
+    return true;
+}
+
+// Test hook: the security descriptor the machine lock's namespace and mutex
+// are created with (LocalFree it). The test process need not be able to
+// create that namespace to check what it would carry.
+void* config_storage_lock_machine_descriptor_for_test() {
+    ConfigLockProcessState* s = &g_configLockState;
+    AcquireSRWLockExclusive(&s->lock);
+    bool resolved = config_lock_resolve_locked();
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    DWORD error = ERROR_SUCCESS;
+    if (resolved && !service_private_lock_make_descriptor(s->machineNs.boundarySid,
+            s->machineNs.grantSid, s->machineNs.label, &sd, &error)) sd = nullptr;
+    ReleaseSRWLockExclusive(&s->lock);
+    return sd;
+}
+
+// Test hook: a second handle to this process's account lock, opened through
+// its own namespace view the way another process of the account would.
+HANDLE config_storage_lock_open_account_peer_for_test() {
+    HANDLE account = nullptr;
+    HANDLE machine = nullptr;
+    if (!config_lock_process_handles(&account, &machine) || !account) return nullptr;
+    wchar_t alias[64] = {};
+    StringCchPrintfW(alias, ARRAY_COUNT(alias), L"GreenCurveConfigAccountPeer-%lu",
+        (unsigned long)GetCurrentThreadId());
+    ServicePrivateLockNamespace ns = SERVICE_PRIVATE_LOCK_NAMESPACE_INIT_EX(
+        CONFIG_ACCOUNT_LOCK_BOUNDARY, alias, (PSID)g_configLockState.accountSid,
+        (PSID)g_configLockState.systemSid, CONFIG_ACCOUNT_LOCK_LABEL);
+    HANDLE peer = nullptr;
+    if (service_private_lock_open(&ns, CONFIG_LOCK_LEAF, &peer, nullptr) !=
+            SERVICE_PRIVATE_LOCK_ACQUIRED) peer = nullptr;
+    // The process's own view keeps the namespace, the handle keeps the object.
+    if (ns.handle) ClosePrivateNamespace(ns.handle, 0);
+    if (ns.boundary) DeleteBoundaryDescriptor(ns.boundary);
+    return peer;
+}
+
+void leave_config_storage_lock_for_account(ConfigAccountLock* lock) {
+    if (!lock) return;
+    if (lock->mutex) {
+        ReleaseMutex(lock->mutex);
+        CloseHandle(lock->mutex);
+    }
+    if (lock->ns) ClosePrivateNamespace(lock->ns, 0);
+    if (lock->boundary) DeleteBoundaryDescriptor(lock->boundary);
+    memset(lock, 0, sizeof(*lock));
 }
 
 ConfigSectionPresence config_section_presence(const char* path, const char* section) {
@@ -177,30 +270,6 @@ bool set_config_int(const char* path, const char* section, const char* key, int 
     leave_config_storage_lock(configMutex);
     if (ok) invalidate_tray_profile_cache();
     return ok;
-}
-
-bool enter_config_storage_lock_interruptible(HANDLE cancelEvent,
-    HANDLE* acquiredMutex) {
-    if (!acquiredMutex) return false;
-    *acquiredMutex = nullptr;
-    EnterCriticalSection(&g_configLock);
-    HANDLE mutex = ensure_config_interprocess_mutex();
-    if (!mutex) {
-        LeaveCriticalSection(&g_configLock);
-        return false;
-    }
-    HANDLE waits[2] = { mutex, cancelEvent };
-    DWORD waitCount = cancelEvent ? 2u : 1u;
-    DWORD wait = WaitForMultipleObjects(waitCount, waits, FALSE, INFINITE);
-    if (wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED_0) {
-        if (wait == WAIT_ABANDONED_0) {
-            OutputDebugStringA("[GreenCurve] WARNING: config mutex was abandoned; caller must validate the complete transaction\n");
-        }
-        *acquiredMutex = mutex;
-        return true;
-    }
-    LeaveCriticalSection(&g_configLock);
-    return false;
 }
 
 static bool profiles_section_entry_has_key(const char* entry, const char* key) {
