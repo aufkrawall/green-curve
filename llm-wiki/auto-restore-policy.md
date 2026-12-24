@@ -647,6 +647,25 @@ Failure to enumerate active WTS sessions is transient and fail-closed; the
 service does not substitute the active console session because that could bind
 an automatic write to the wrong authenticated login.
 
+**Open (2026-12-24): the Windows boot identity does not change across
+reboots.** On the field machine every proof stamp over two weeks of daily cold
+boots, and the boot after a bugcheck, carries the same
+`SystemBootEnvironmentInformation` BootIdentifier, and a live query returns it
+too; it behaves like the boot-loader entry's id, not a per-boot value (the
+comment on `service_query_boot_identity()` says otherwise and is wrong). The
+claims above that the proof stamp, the controlled-restart authorization, the
+recovery ledger and the ownership marker are bound to "the current boot" are
+therefore weaker than written: each treats a later boot as the same boot and
+falls back on its other checks (the awake-time arithmetic, the
+authorization's freshness and helper/parent process identity, the ledger's
+5-minute window). Expected effects: an ownership marker that survives an
+unclean shutdown runs a full handback at the next boot instead of being
+discarded; ledger entries from an earlier boot can count as recent again for 5
+minutes once the new boot's awake time passes theirs. No cross-boot replay
+path was found (the replay needs the helper's nonce in a fresh process).
+Not fixed; needs a real per-boot value (for example the kernel's boot counter
+combined with this id) and a format bump that fails closed on old records.
+
 Test coverage of the driver-update restore (2026-10-22). The regression
 harness compiles no service shard, so the fresh process's three driver-recovery
 steps -- arming before RUNNING, queueing behind the proof and spam gates, and

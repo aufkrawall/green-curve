@@ -5,6 +5,50 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2026-12-24: Service behaviour during a driver stall before a bugcheck
+
+- Field log (Windows, RTX 5070, driver 621.47, HAGS on): a GPU stress load
+  set off a GPU firmware reset (nvlddmkm event 153 burst), then a 0x119
+  bugcheck. Green Curve's fan pulse took the runtime lock at once (heartbeat
+  and post-acquire progress stamp in the same millisecond) and then sat in
+  nvml.dll; in the kernel it waited (via DxgkEscape) on an NVIDIA driver
+  lock held by another process destroying a hardware queue. Nothing in the log ties the stall to the tuning.
+- Fixed: a telemetry read that gave up logged "runtime lock busy (recovery
+  reapply in progress)" though no recovery had run. The lock now records its
+  holder (`service_runtime_lock_holder.h`); the busy line, the wedge watchdog
+  lines and the abandoned-mutex line name it. Tests 14940-14952, gate
+  `check_runtime_lock_holder()`. Also seen: that read's 250 ms wait returned
+  after 1125 ms, i.e. the whole system stalled, not just the lock.
+- Checked, no change: the watchdog's controlled recovery touches no hardware
+  in the old process (file/process work only). The replacement process can
+  only start after the old one has fully exited, which a thread stuck in a
+  kernel wait delays; once started it hands the fan back to driver auto and
+  replays the profile as soon as NvAPI/NVML initialize and the GPU is selected
+  (proof mature, ledger below threshold). There is no separate "driver has
+  finished resetting" gate for a reset without device removal. Whether it got
+  that far before the bugcheck cannot be told from the user log; the
+  bugcheck dump (admin-only) would show the process list.
+- Fixed: the commit path of the poisoned-runtime restart exited without
+  draining queued log lines, so its "committed" line could be lost (the log
+  ended just before it here; on 2026-12-01 it survived by timing). Both exits
+  of `service_emergency_restart_from_poisoned_runtime()` now drain to the
+  write-through crash breadcrumb first, as the ordinary-restart exit did.
+- Checked: the profile re-applied at logon after the reboot by policy (logon
+  applies unless the sticky lockout is set; nothing latched it because the
+  controlled restart had been prepared). The recovery ledger is committed
+  write-through before its log line, but it only counts same-boot entries
+  within 5 awake minutes and is never consulted for a logon apply.
+- Open (correctness, not fixed): `SystemBootEnvironmentInformation`'s
+  BootIdentifier is the same value across reboots on the field machine (all
+  proof records over two weeks of daily boots, and the boot after the
+  bugcheck, carry one value; it looks like the boot-loader entry's id). Every
+  Windows "same boot" check (ownership marker, proof stamp, controlled-recovery
+  authorization, recovery ledger) therefore treats a later boot as the same
+  boot. Here the ownership marker left by the crash most likely ran a full
+  handback at the next boot instead of being discarded (unconfirmed: those
+  lines are in the SYSTEM-profile early log). See auto-restore-policy.md, open
+  questions. Awaiting a decision on the fix.
+
 ## 2026-12-11: Stable 0.34.0 released with signed updater manifests
 
 - Released `0.34.0` from `56b4fb9a1e407de0d85e7761c6885ae248df4069` after CI
