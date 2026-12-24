@@ -191,8 +191,6 @@ def _check_runtime_lock_bookkeeping(ctx):
 # use them, each for a reason that does not involve the service's own state.
 _NAMED_OBJECT_LITERAL = re.compile(r'"((?:Global|Local)\\\\[^"]*)"')
 _NAMED_OBJECT_ALLOWED = {
-    # The GUI/service config lock, created with its own explicit DACL.
-    ("config_utils.cpp", "Global\\\\GreenCurveConfigMutex-v2"),
     # The GUI's per-session single-instance objects (never used by the service).
     ("main.cpp", "Local\\\\GreenCurveSingleInstance"),
     ("app_shared.h", "Local\\\\GreenCurveMainWindowReady"),
@@ -213,14 +211,19 @@ def _check_service_private_locks(ctx, require_text, require_order):
         "AddSIDToBoundaryDescriptor(&boundary, sid)",
         "the namespace boundary carries the boundary SID")
     ctx.require_text_in_operation(lock_h, "static inline bool service_private_lock_make_descriptor(",
-        'L"D:P(A;;GA;;;%ls)"', "namespace and lock objects get a protected DACL for the boundary SID alone")
-    acquire = "static inline ServicePrivateLockStatus service_private_lock_acquire("
-    ctx.require_text_in_operation(lock_h, acquire, "timeoutMs == INFINITE",
-        "an unbounded wait is refused")
-    ctx.require_order_in_operation(lock_h, acquire,
+        'L"D:P(A;;GA;;;%ls)"', "namespace and lock objects get a protected DACL for the boundary SID")
+    open_op = "static inline ServicePrivateLockStatus service_private_lock_open("
+    ctx.require_order_in_operation(lock_h, open_op, "CreateMutexExW(&attributes, name, 0,",
         "service_private_lock_handle_is_trusted(mutex, sid, &trustError)",
-        "WaitForSingleObject(mutex, timeoutMs)",
-        "an existing object's owner and DACL are verified before the first wait")
+        "every opened lock is verified before it is handed out")
+    ctx.forbid_text_in_operation(lock_h, open_op, "WaitFor", "opening a lock never waits")
+    wait_op = "static inline ServicePrivateLockStatus service_private_lock_wait("
+    ctx.require_text_in_operation(lock_h, wait_op, "timeoutMs == INFINITE",
+        "an unbounded wait is refused")
+    acquire = "static inline ServicePrivateLockStatus service_private_lock_acquire("
+    ctx.require_order_in_operation(lock_h, acquire, "service_private_lock_open(ns, leaf, &mutex, diag)",
+        "service_private_lock_wait(mutex, timeoutMs, nullptr, diag)",
+        "an acquisition waits only on a verified handle")
     shard = _p(ctx, "main_service_private_lock.cpp")
     require_text(shard, 'L"GreenCurveServiceLocks", nullptr);',
                  "the service's lock namespace uses the LocalSystem boundary")
@@ -235,6 +238,44 @@ def _check_service_private_locks(ctx, require_text, require_order):
         for needle in ("CreateMutex", "WaitForSingleObject", "INFINITE"):
             ctx.forbid_text_in_operation(path, anchor, needle,
                                          f"{name} never opens or waits on its lock directly")
+
+    # The service resolves a logon profile under the account's own config
+    # lock, taken before the ordinary lock (config_storage_lock_win32.h).
+    sessions = _p(ctx, "main_service_sessions.cpp")
+    resolve = "static ServiceLogonProfileResolveResult service_load_logon_profile_from_context("
+    ctx.require_order_in_operation(sessions, resolve,
+        "service_enter_config_account_lock(context, &accountLock)",
+        "enter_config_storage_lock(&configMutex)",
+        "the logon transaction takes the account lock before the ordinary config lock")
+    ctx.require_order_in_operation(sessions, resolve,
+        "leave_config_storage_lock(configMutex);\n    leave_config_storage_lock_for_account(&accountLock);",
+        "return transactionResult;", "the logon transaction leaves both locks in reverse order")
+    ctx.require_text_in_operation(sessions, "static bool service_enter_config_account_lock(",
+        "enter_config_storage_lock_for_account(token, g_serviceStopEvent, lock,",
+        "the service's account-lock wait is interrupted by service stop")
+    require_text(shard, "config_storage_lock_prepare(lockErr, sizeof(lockErr));",
+                 "the service prepares its config locks through the shared helper")
+    require_order(_p(ctx, "main_service_host.cpp"), "service_prepare_config_lock();",
+                  "service_cleanup_legacy_programdata();",
+                  "the service opens its config locks before any thread impersonates a client")
+
+    # The config lock is per account plus a privileged machine lock
+    # (config_storage_lock_win32.h, tests 15030-15039).
+    cfg = _p(ctx, "config_utils.cpp")
+    cfg_h = _p(ctx, "config_storage_lock_win32.h")
+    for needle in ("GreenCurveConfigMutex", "INFINITE"):
+        ctx.forbid_text_in_operation(cfg, "bool enter_config_storage_lock(HANDLE* acquiredMutex)", needle,
+                                     "the config lock has no shared name and no unbounded wait")
+    require_text(cfg_h, 'L"GreenCurveConfigAccount", (PSID)s->accountSid,', "account lock bound to the process account")
+    require_text(cfg_h, 'L"GreenCurveConfigMachine", (PSID)s->adminsSid,\n        (PSID)s->systemSid, CONFIG_MACHINE_LOCK_LABEL);',
+                 "machine lock bound to Administrators and granting LocalSystem explicitly")
+    require_text(cfg_h, "S:(ML;;NW;;;ME)", "account lock stays usable at medium integrity")
+    require_text(cfg_h, "s->takeAccount = !isSystem;", "every process but LocalSystem takes its account lock")
+    acct = "bool enter_config_storage_lock_for_account("
+    ctx.require_order_in_operation(cfg, acct, "if (t_configLockDepth > 0) {",
+        "service_private_lock_wait(mutex, timeout, cancelEvent, &diag);",
+        "the account path is refused inside a transaction before it could wait")
+    ctx.forbid_text_in_operation(cfg, acct, "EnterCriticalSection", "the account path never waits under g_configLock")
 
     # No other named object in a shared directory.
     for directory, _dirs, files in os.walk(ctx.SOURCE_DIR):

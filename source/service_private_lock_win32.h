@@ -18,7 +18,10 @@
 //   * Every wait is bounded. A refusal, a setup failure or an expired bound is
 //     reported to the caller, which fails closed.
 //
-// The service passes LocalSystem. The native regression fixture
+// The service passes LocalSystem. The config transaction lock
+// (config_storage_lock_win32.h) uses the same calls with an account SID or
+// Administrators as the boundary, LocalSystem as a second grant and an
+// integrity label. The native regression fixture
 // (tests/service_private_lock_tests.cpp) passes its own account's SID, the
 // only boundary an ordinary test process can create, and so drives the same
 // calls; it also pins that a LocalSystem boundary is refused to it.
@@ -46,6 +49,7 @@ enum ServicePrivateLockStatus {
     SERVICE_PRIVATE_LOCK_UNTRUSTED_OBJECT = 5,
     SERVICE_PRIVATE_LOCK_WAIT_FAILED = 6,
     SERVICE_PRIVATE_LOCK_INVALID_ARGUMENT = 7,
+    SERVICE_PRIVATE_LOCK_CANCELLED = 8,
 };
 
 // How often a namespace that vanished between "already exists" and the open
@@ -69,6 +73,7 @@ static inline const char* service_private_lock_status_name(ServicePrivateLockSta
         case SERVICE_PRIVATE_LOCK_UNTRUSTED_OBJECT: return "untrusted-object";
         case SERVICE_PRIVATE_LOCK_WAIT_FAILED: return "wait-failed";
         case SERVICE_PRIVATE_LOCK_INVALID_ARGUMENT: return "invalid-argument";
+        case SERVICE_PRIVATE_LOCK_CANCELLED: return "cancelled";
     }
     return "unknown";
 }
@@ -80,6 +85,8 @@ struct ServicePrivateLockNamespace {
     const wchar_t* boundaryName;
     const wchar_t* alias;       // process-local prefix: "<alias>\\<leaf>"
     PSID boundarySid;           // null: LocalSystem
+    PSID grantSid;              // a second trustee granted GENERIC_ALL, or null
+    const wchar_t* label;       // SACL integrity label ("S:(ML;;NW;;;ME)"), or null
     SRWLOCK lock;
     HANDLE boundary;
     HANDLE handle;
@@ -88,8 +95,11 @@ struct ServicePrivateLockNamespace {
     const char* lastStep;
 };
 
+#define SERVICE_PRIVATE_LOCK_NAMESPACE_INIT_EX(boundaryName, alias, boundarySid, grantSid, label) \
+    { (boundaryName), (alias), (boundarySid), (grantSid), (label), SRWLOCK_INIT, nullptr, nullptr, \
+      false, 0, nullptr }
 #define SERVICE_PRIVATE_LOCK_NAMESPACE_INIT(boundaryName, alias, boundarySid) \
-    { (boundaryName), (alias), (boundarySid), SRWLOCK_INIT, nullptr, nullptr, false, 0, nullptr }
+    SERVICE_PRIVATE_LOCK_NAMESPACE_INIT_EX(boundaryName, alias, boundarySid, nullptr, nullptr)
 
 struct ServicePrivateLockDiag {
     const char* step;           // failing step, or "ok"
@@ -169,19 +179,29 @@ static inline bool service_private_lock_handle_is_trusted(HANDLE object, PSID bo
     return trusted;
 }
 
-// A protected DACL granting GENERIC_ALL to `sid` alone (no owner part: the
-// creator's token supplies it).
-static inline bool service_private_lock_make_descriptor(PSID sid, PSECURITY_DESCRIPTOR* out,
+// A protected DACL granting GENERIC_ALL to `sid` and, when given, `grant`
+// alone, plus an optional integrity label (no owner part: the creator's token
+// supplies it).
+static inline bool service_private_lock_make_descriptor(PSID sid, PSID grant, const wchar_t* label,
+                                                        PSECURITY_DESCRIPTOR* out,
                                                         DWORD* errorOut) {
     *out = nullptr;
     LPWSTR sidText = nullptr;
-    if (!ConvertSidToStringSidW(sid, &sidText)) {
+    LPWSTR grantText = nullptr;
+    if (!ConvertSidToStringSidW(sid, &sidText) ||
+        (grant && !ConvertSidToStringSidW(grant, &grantText))) {
         *errorOut = GetLastError();
+        if (sidText) LocalFree(sidText);
         return false;
     }
-    wchar_t sddl[320] = {};
+    wchar_t sddl[640] = {};
     HRESULT hr = StringCchPrintfW(sddl, ARRAYSIZE(sddl), L"D:P(A;;GA;;;%ls)", sidText);
+    if (SUCCEEDED(hr) && grantText)
+        hr = StringCchPrintfW(sddl + wcslen(sddl), ARRAYSIZE(sddl) - wcslen(sddl),
+                              L"(A;;GA;;;%ls)", grantText);
+    if (SUCCEEDED(hr) && label) hr = StringCchCatW(sddl, ARRAYSIZE(sddl), label);
     LocalFree(sidText);
+    if (grantText) LocalFree(grantText);
     if (FAILED(hr)) {
         *errorOut = ERROR_INSUFFICIENT_BUFFER;
         return false;
@@ -222,7 +242,7 @@ static inline bool service_private_lock_namespace_ensure_locked(ServicePrivateLo
     }
     PSECURITY_DESCRIPTOR sd = nullptr;
     DWORD sdError = ERROR_SUCCESS;
-    if (!service_private_lock_make_descriptor(sid, &sd, &sdError))
+    if (!service_private_lock_make_descriptor(sid, ns->grantSid, ns->label, &sd, &sdError))
         return service_private_lock_namespace_fail(ns, "namespace-dacl", sdError);
     SECURITY_ATTRIBUTES attributes = {};
     attributes.nLength = sizeof(attributes);
@@ -266,13 +286,13 @@ static inline ServicePrivateLockStatus service_private_lock_fail(ServicePrivateL
     return status;
 }
 
-// Opens or creates `<alias>\<leaf>` in the namespace, refuses it unless only
-// trusted trustees can hold it, then waits at most `timeoutMs` for it. On a
-// held result `*mutexOut` is the handle to pass to
-// service_private_lock_release(); on every other result it is null.
-static inline ServicePrivateLockStatus service_private_lock_acquire(
-        ServicePrivateLockNamespace* ns, const wchar_t* leaf, DWORD timeoutMs,
-        HANDLE* mutexOut, ServicePrivateLockDiag* diagOut) {
+// Opens or creates `<alias>\<leaf>` in the namespace and refuses it unless
+// only trusted trustees can hold it. Never waits. On success `*mutexOut` is a
+// handle with SYNCHRONIZE | MUTEX_MODIFY_STATE | READ_CONTROL that the caller
+// owns (CloseHandle); on every other result it is null.
+static inline ServicePrivateLockStatus service_private_lock_open(
+        ServicePrivateLockNamespace* ns, const wchar_t* leaf, HANDLE* mutexOut,
+        ServicePrivateLockDiag* diagOut) {
     ServicePrivateLockDiag localDiag = {};
     ServicePrivateLockDiag* diag = diagOut ? diagOut : &localDiag;
     diag->step = "ok";
@@ -282,7 +302,7 @@ static inline ServicePrivateLockStatus service_private_lock_acquire(
     if (mutexOut) *mutexOut = nullptr;
     const size_t leafChars = leaf ? wcslen(leaf) : 0;
     if (!ns || !mutexOut || leafChars == 0 || leafChars > SERVICE_PRIVATE_LOCK_MAX_LEAF ||
-        wcschr(leaf, L'\\') || timeoutMs == INFINITE)
+        wcschr(leaf, L'\\'))
         return service_private_lock_fail(diag, SERVICE_PRIVATE_LOCK_INVALID_ARGUMENT,
                                          "arguments", ERROR_INVALID_PARAMETER);
 
@@ -309,7 +329,7 @@ static inline ServicePrivateLockStatus service_private_lock_acquire(
                                          "boundary-sid", GetLastError());
     PSECURITY_DESCRIPTOR sd = nullptr;
     DWORD sdError = ERROR_SUCCESS;
-    if (!service_private_lock_make_descriptor(sid, &sd, &sdError))
+    if (!service_private_lock_make_descriptor(sid, ns->grantSid, ns->label, &sd, &sdError))
         return service_private_lock_fail(diag, SERVICE_PRIVATE_LOCK_CREATE_FAILED,
                                          "mutex-dacl", sdError);
     SECURITY_ATTRIBUTES attributes = {};
@@ -326,30 +346,67 @@ static inline ServicePrivateLockStatus service_private_lock_acquire(
                                          "mutex-create", createError);
     diag->objectExisted = createError == ERROR_ALREADY_EXISTS;
 
-    // Checked on every acquisition, the created object included: the wait
-    // below is only ever on an object no other account can hold.
+    // Checked for every handle, the created object included: no handle this
+    // returns names an object another account can hold.
     DWORD trustError = ERROR_SUCCESS;
     if (!service_private_lock_handle_is_trusted(mutex, sid, &trustError)) {
         CloseHandle(mutex);
         return service_private_lock_fail(diag, SERVICE_PRIVATE_LOCK_UNTRUSTED_OBJECT,
                                          "mutex-trust", trustError);
     }
+    *mutexOut = mutex;
+    return SERVICE_PRIVATE_LOCK_ACQUIRED;
+}
 
-    DWORD wait = WaitForSingleObject(mutex, timeoutMs);
-    if (wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED) {
-        *mutexOut = mutex;
-        if (wait == WAIT_ABANDONED) {
-            diag->step = "wait-abandoned";
-            diag->error = wait;
-            return SERVICE_PRIVATE_LOCK_ACQUIRED_ABANDONED;
-        }
-        return SERVICE_PRIVATE_LOCK_ACQUIRED;
+// Waits at most `timeoutMs` (never INFINITE) for a handle from
+// service_private_lock_open(), or until `cancelEvent` (optional) is set. The
+// handle stays open either way; on a held result the caller owns the mutex
+// once more and releases it with ReleaseMutex.
+static inline ServicePrivateLockStatus service_private_lock_wait(
+        HANDLE mutex, DWORD timeoutMs, HANDLE cancelEvent, ServicePrivateLockDiag* diagOut) {
+    ServicePrivateLockDiag localDiag = {};
+    ServicePrivateLockDiag* diag = diagOut ? diagOut : &localDiag;
+    if (!mutex || timeoutMs == INFINITE)
+        return service_private_lock_fail(diag, SERVICE_PRIVATE_LOCK_INVALID_ARGUMENT,
+                                         "wait-arguments", ERROR_INVALID_PARAMETER);
+    HANDLE waits[2] = {mutex, cancelEvent};
+    DWORD wait = WaitForMultipleObjects(cancelEvent ? 2u : 1u, waits, FALSE, timeoutMs);
+    if (wait == WAIT_OBJECT_0) return SERVICE_PRIVATE_LOCK_ACQUIRED;
+    if (wait == WAIT_ABANDONED_0) {
+        diag->step = "wait-abandoned";
+        diag->error = wait;
+        return SERVICE_PRIVATE_LOCK_ACQUIRED_ABANDONED;
     }
-    DWORD waitError = wait == WAIT_FAILED ? GetLastError() : wait;
-    CloseHandle(mutex);
+    if (cancelEvent && wait == WAIT_OBJECT_0 + 1)
+        return service_private_lock_fail(diag, SERVICE_PRIVATE_LOCK_CANCELLED, "wait", wait);
     if (wait == WAIT_TIMEOUT)
         return service_private_lock_fail(diag, SERVICE_PRIVATE_LOCK_TIMEOUT, "wait", wait);
-    return service_private_lock_fail(diag, SERVICE_PRIVATE_LOCK_WAIT_FAILED, "wait", waitError);
+    return service_private_lock_fail(diag, SERVICE_PRIVATE_LOCK_WAIT_FAILED, "wait",
+                                     wait == WAIT_FAILED ? GetLastError() : wait);
+}
+
+// service_private_lock_open() then service_private_lock_wait(): on a held
+// result `*mutexOut` is the handle to pass to service_private_lock_release();
+// on every other result it is null and nothing stays open.
+static inline ServicePrivateLockStatus service_private_lock_acquire(
+        ServicePrivateLockNamespace* ns, const wchar_t* leaf, DWORD timeoutMs,
+        HANDLE* mutexOut, ServicePrivateLockDiag* diagOut) {
+    ServicePrivateLockDiag localDiag = {};
+    ServicePrivateLockDiag* diag = diagOut ? diagOut : &localDiag;
+    if (mutexOut) *mutexOut = nullptr;
+    if (timeoutMs == INFINITE || !mutexOut)
+        return service_private_lock_fail(diag, SERVICE_PRIVATE_LOCK_INVALID_ARGUMENT,
+                                         "arguments", ERROR_INVALID_PARAMETER);
+    HANDLE mutex = nullptr;
+    ServicePrivateLockStatus status = service_private_lock_open(ns, leaf, &mutex, diag);
+    if (status != SERVICE_PRIVATE_LOCK_ACQUIRED) return status;
+    status = service_private_lock_wait(mutex, timeoutMs, nullptr, diag);
+    if (!service_private_lock_status_held(status)) {
+        CloseHandle(mutex);
+        return status;
+    }
+    *mutexOut = mutex;
+    return status;
 }
 
 static inline void service_private_lock_release(HANDLE mutex) {

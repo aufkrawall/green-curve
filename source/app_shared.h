@@ -1038,10 +1038,24 @@ void set_message(char* dst, size_t dstSize, const char* fmt, ...)
     __attribute__((format(printf, 3, 4)));
 bool parse_fan_value(const char* text, bool* isAuto, int* pct);
 bool enter_config_storage_lock(HANDLE* acquiredMutex);
-bool enter_config_storage_lock_interruptible(HANDLE cancelEvent,
-    HANDLE* acquiredMutex);
 void leave_config_storage_lock(HANDLE acquiredMutex);
+// One account's config lock, taken by the service for that account's files
+// (config_storage_lock_win32.h).  Enter the ordinary lock after it, never
+// before; leave in reverse order.
+struct ConfigAccountLock {
+    HANDLE mutex;
+    HANDLE ns;
+    HANDLE boundary;
+};
+bool enter_config_storage_lock_for_account(HANDLE accountToken, HANDLE cancelEvent,
+    ConfigAccountLock* lock, char* err, size_t errSize);
+void leave_config_storage_lock_for_account(ConfigAccountLock* lock);
+// Opens the process's config lock handles now (the service, before any thread
+// impersonates a client).
+bool config_storage_lock_prepare(char* err, size_t errSize);
 void config_storage_lock_set_test_timeout_ms(int timeoutMs);
+HANDLE config_storage_lock_open_account_peer_for_test();
+void* config_storage_lock_machine_descriptor_for_test();  // PSECURITY_DESCRIPTOR, LocalFree
 enum ConfigSectionPresence {
     CONFIG_SECTION_PRESENCE_LOCK_FAILED = -1,
     CONFIG_SECTION_PRESENCE_ABSENT = 0,

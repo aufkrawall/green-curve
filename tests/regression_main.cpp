@@ -1035,6 +1035,9 @@ int run_service_boot_session_tests();
 // The service's LocalSystem-only cross-process locks
 // (tests/service_private_lock_tests.cpp, 15010-15029).
 int run_service_private_lock_tests();
+// The Windows config transaction lock: account and machine scopes
+// (tests/config_lock_scope_tests.cpp, 15030-15049).
+int run_config_lock_scope_tests();
 // Linux serve-loop stall rationing (tests/peer_stall_tests.cpp, 7240-7279).
 int run_peer_stall_tests();
 // Durable GPU selection across PCI bus renumbering
@@ -2140,6 +2143,11 @@ static int run_all_tests(int argc, char** argv) {
     }
 
     InitializeCriticalSection(&g_configLock);
+    // Needs g_configLock, initialized just above.
+    if (int configLockFailure = run_config_lock_scope_tests()) {
+        fprintf(stderr, "regression assertion failed: code %d\n", configLockFailure);
+        return configLockFailure;
+    }
 
     if (int responseFailure = run_service_stateless_refusal_tests())
         return responseFailure;
@@ -3144,16 +3152,12 @@ static int run_all_tests(int argc, char** argv) {
     HANDLE configMutex = nullptr;
     if (!enter_config_storage_lock(&configMutex)) return 32;
     leave_config_storage_lock(configMutex);
-    HANDLE configPeer = OpenMutexA(SYNCHRONIZE | MUTEX_MODIFY_STATE,
-        FALSE, "Global\\GreenCurveConfigMutex-v2");
+    // Another process of this account reaches the same lock (522). Who else
+    // may (528 used to pin the old shared name's rights) is covered by
+    // tests/config_lock_scope_tests.cpp, 15030-15049.
+    HANDLE configPeer = config_storage_lock_open_account_peer_for_test();
     if (!configPeer) return 522;
     CloseHandle(configPeer);
-    HANDLE overprivilegedConfigPeer = OpenMutexA(MUTEX_ALL_ACCESS,
-        FALSE, "Global\\GreenCurveConfigMutex-v2");
-    if (overprivilegedConfigPeer) {
-        CloseHandle(overprivilegedConfigPeer);
-        return 528;
-    }
     if (enter_config_storage_lock(nullptr)) return 529;
     if (get_config_int(argv[1], "debug", "enabled", 77) != 77) return 33;
     if (!set_config_int(argv[1], "debug", "enabled", APP_DEBUG_DEFAULT_ENABLED)) {

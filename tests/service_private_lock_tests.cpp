@@ -391,7 +391,7 @@ int run_cases(LockTestAccount* account) {
 
     // 15019: every status has a stable log name.
     if (!failure) {
-        for (int s = SERVICE_PRIVATE_LOCK_ACQUIRED; s <= SERVICE_PRIVATE_LOCK_INVALID_ARGUMENT; ++s) {
+        for (int s = SERVICE_PRIVATE_LOCK_ACQUIRED; s <= SERVICE_PRIVATE_LOCK_CANCELLED; ++s) {
             if (strcmp(service_private_lock_status_name((ServicePrivateLockStatus)s), "unknown") == 0)
                 failure = 15019;
         }
@@ -399,6 +399,37 @@ int run_cases(LockTestAccount* account) {
             service_private_lock_status_held(SERVICE_PRIVATE_LOCK_UNTRUSTED_OBJECT) ||
             service_private_lock_status_held(SERVICE_PRIVATE_LOCK_TIMEOUT))
             failure = 15019;
+    }
+
+    // 15020: a wait on a held lock ends at once when its cancel event is set
+    // (a long bound: a regression that ignored the event would time out), and
+    // the open handle stays valid for a later wait. INFINITE is refused.
+    if (!failure) {
+        HolderContext holder = {&nsA, g_leaf, held, release, true, SERVICE_PRIVATE_LOCK_TIMEOUT};
+        ResetEvent(held);
+        ResetEvent(release);
+        HANDLE cancel = CreateEventW(nullptr, TRUE, TRUE, nullptr);
+        HANDLE thread = cancel ? start_thread(holder_thread, &holder) : nullptr;
+        if (!thread) {
+            failure = 15020;
+        } else {
+            WaitForSingleObject(held, 10000);
+            HANDLE mutex = nullptr;
+            ServicePrivateLockDiag diag = {};
+            if (holder.status != SERVICE_PRIVATE_LOCK_ACQUIRED ||
+                service_private_lock_open(&nsB, g_leaf, &mutex, &diag) != SERVICE_PRIVATE_LOCK_ACQUIRED ||
+                service_private_lock_wait(mutex, 5000, cancel, &diag) != SERVICE_PRIVATE_LOCK_CANCELLED ||
+                service_private_lock_wait(mutex, INFINITE, nullptr, &diag) !=
+                    SERVICE_PRIVATE_LOCK_INVALID_ARGUMENT)
+                failure = 15020;
+            SetEvent(release);
+            WaitForSingleObject(thread, 10000);
+            CloseHandle(thread);
+            if (!failure && service_private_lock_wait(mutex, 0, nullptr, &diag) != SERVICE_PRIVATE_LOCK_ACQUIRED)
+                failure = 15020;
+            if (mutex) service_private_lock_release(mutex);
+        }
+        if (cancel) CloseHandle(cancel);
     }
 
     close_namespace(&nsB);

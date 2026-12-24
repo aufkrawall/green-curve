@@ -3219,17 +3219,7 @@ def run_source_regression_checks():
     require_text(ui_main_window_cpp, "LOGON_COMBO_SHARED_FLAG", "Logon dropdown offers admin shared profiles via item-data tags")
     require_text(ui_main_window_cpp, "CB_GETITEMDATA", "Logon dropdown handler decodes the selected item's meaning from item data")
     require_text(config_utils_cpp, "update_logon_profile_selection_transaction", "logon slot keys use one locked transaction")
-    require_text(config_utils_cpp, '"Global\\\\GreenCurveConfigMutex-v2"',
-                 "config lock spans GUI and service WTS sessions")
-    forbid_text(config_utils_cpp, '"Local\\\\GreenCurveConfigMutex"',
-                "session-local mutex cannot protect GUI/service INI access")
-    require_text(config_utils_cpp, "CreateMutexExA", "config mutex requests only explicit synchronization rights")
-    require_text(config_utils_cpp, "SYNCHRONIZE | MUTEX_MODIFY_STATE",
-                 "config mutex grants only wait/release rights")
-    require_text(config_utils_cpp, "S:(ML;;NW;;;ME)",
-                 "SYSTEM-created config mutex remains accessible to the medium-integrity GUI")
-    require_text(config_utils_cpp, "if (!mutex) {\n        LeaveCriticalSection(&g_configLock);",
-                 "config lock creation/open failure fails closed")
+    # Config lock scopes: tools/crash_artifacts.py, _check_service_private_locks().
     require_text_in_operation(config_utils_cpp,
                               "bool update_logon_profile_selection_transaction",
                               "gc_WritePrivateProfileStringUtf8(nullptr, nullptr, nullptr, path)",
@@ -3390,7 +3380,7 @@ def run_source_regression_checks():
         "sparse fan/memory/power apply must not unconditionally reset a hard clock lock")
 
     # Diagnostics for rare failure modes (no behavior change).
-    require_text(config_utils_cpp, "config mutex was abandoned", "abandoned config mutex acquisitions are logged")
+    require_text(config_utils_cpp, "config account lock was abandoned", "abandoned config lock acquisitions are logged")
     require_text(service_server_cpp, "lifecycle worker startup failed", "lifecycle worker creation failure fails service startup closed and is logged")
 
     # GUI repaint robustness during service start/restart (visual corruption).
@@ -4244,7 +4234,7 @@ def run_source_regression_checks():
     require_text(build_script, "llvm_bin = os.path.dirname(LLVM_MINGW_CLANG)", "ASan test runner can find llvm-mingw sanitizer runtime")
 
     # F-10-001: Config mutex timeout diagnostic
-    require_text(os.path.join(SOURCE_DIR, "config_utils.cpp"), "config mutex timed out", "config mutex timeout warning exists")
+    require_text(os.path.join(SOURCE_DIR, "config_storage_lock_win32.h"), "ERROR: config %s lock %s after %lu ms", "config lock timeout warning exists")
 
     # FP-01-001: Power event registration for resume detection
     require_text(service_server_cpp, "RegisterServiceCtrlHandlerExW", "service uses Ex control handler for power events")

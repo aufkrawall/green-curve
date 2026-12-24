@@ -53,3 +53,14 @@ static HANDLE service_acquire_private_lock(const wchar_t* leaf, const char* purp
     }
     return nullptr;
 }
+
+// The config lock's namespaces are checked against the creating thread's
+// token, so the service opens its handles at startup, before any thread
+// impersonates a client; a failure leaves every config transaction failing
+// closed, which this line names.
+static void service_prepare_config_lock() {
+    char lockErr[96] = {};
+    bool lockReady = config_storage_lock_prepare(lockErr, sizeof(lockErr));
+    debug_log("service state: config lock %s%s%s\n", lockReady ? "ready" : "UNAVAILABLE",
+        lockReady ? "" : ": ", lockReady ? "" : lockErr);
+}

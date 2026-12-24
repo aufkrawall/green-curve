@@ -183,10 +183,33 @@ static ServiceSessionIdentityCheckResult service_verify_active_session_identity(
     return SERVICE_SESSION_IDENTITY_MATCH;
 }
 
-static bool service_enter_config_storage_lock_interruptible(
-    HANDLE* acquiredMutex) {
-    return enter_config_storage_lock_interruptible(
-        g_serviceStopEvent, acquiredMutex);
+// The signed-in account's own config lock (config_storage_lock_win32.h): a
+// bounded wait the service stop interrupts, taken before the ordinary config
+// lock so that while the account's processes hold it, no other config work in
+// the service waits with this thread. The session must still belong to the
+// identity being resolved.
+static bool service_enter_config_account_lock(
+    const ServiceSessionConfigContext* context, ConfigAccountLock* lock) {
+    HANDLE token = nullptr;
+    if (!WTSQueryUserToken(context->identity.sessionId, &token)) {
+        debug_log("logon profile context: session %lu token unavailable for its config lock (error %lu)\n",
+            (unsigned long)context->identity.sessionId, GetLastError());
+        return false;
+    }
+    char sid[ARRAY_COUNT(context->identity.sid)] = {};
+    char err[192] = {};
+    bool ok = service_sid_string_from_token(token, sid, ARRAY_COUNT(sid), err, sizeof(err)) &&
+        strcmp(sid, context->identity.sid) == 0;
+    if (!ok) {
+        debug_log("logon profile context: session %lu no longer belongs to the resolved identity; "
+            "config lock not taken\n", (unsigned long)context->identity.sessionId);
+    } else {
+        ok = enter_config_storage_lock_for_account(token, g_serviceStopEvent, lock,
+            err, sizeof(err));
+        if (!ok) debug_log("logon profile context: account config lock unavailable: %s\n", err);
+    }
+    CloseHandle(token);
+    return ok;
 }
 
 static ServiceLogonProfileResolveResult service_load_logon_profile_from_context(
@@ -208,9 +231,16 @@ static ServiceLogonProfileResolveResult service_load_logon_profile_from_context(
     // attempt from combining the old shared selector with the new per-user
     // selector (or vice versa) and incorrectly concluding that no profile was
     // configured.  The nested config helpers are intentionally recursive on
-    // both the process critical section and the Win32 mutex.
+    // the process critical section and the machine lock.  The account's own
+    // lock comes first and is held across the whole transaction.
+    ConfigAccountLock accountLock = {};
+    if (!service_enter_config_account_lock(context, &accountLock)) {
+        debug_log("logon profile context: account config lock unavailable; keeping intent pending\n");
+        return SERVICE_LOGON_PROFILE_TRANSIENT;
+    }
     HANDLE configMutex = nullptr;
-    if (!service_enter_config_storage_lock_interruptible(&configMutex)) {
+    if (!enter_config_storage_lock(&configMutex)) {
+        leave_config_storage_lock_for_account(&accountLock);
         debug_log("logon profile context: config transaction lock unavailable; keeping intent pending\n");
         return SERVICE_LOGON_PROFILE_TRANSIENT;
     }
@@ -372,6 +402,7 @@ static ServiceLogonProfileResolveResult service_load_logon_profile_from_context(
     return SERVICE_LOGON_PROFILE_TRANSIENT;
     }();
     leave_config_storage_lock(configMutex);
+    leave_config_storage_lock_for_account(&accountLock);
     return transactionResult;
 }
 
