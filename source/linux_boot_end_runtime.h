@@ -3,24 +3,26 @@
 //
 // linux_boot_end_runtime.h -- the daemon half of linux_boot_end_policy.h.
 //
-// Four hooks keep the boot-end record true:
+// Three hooks keep the boot-end record true:
 //
 //   daemon_boot_end_check_at_start()  once per start, after the guard load and
 //       before the startup policy can write: a record saying another boot
 //       ended with settings applied latches the sticky lockout, durably, and
-//       only then is consumed.
+//       only then is consumed.  A start that finds settings possibly applied
+//       in this boot without a record saying so arms one.
 //   daemon_boot_end_note_write()  at the pre-write boundary of an explicit
 //       Apply and of every automatic restore, beside the fan ownership marker
 //       and the PREPARED journal.  Fails closed: a write whose "applied in
 //       this boot" cannot be recorded is refused, as one whose fan ownership
 //       cannot be recorded is.
-//   daemon_boot_end_note_clean_stop()  first thing on the orderly teardown,
-//       before the fan worker join and the backend shutdown, so a teardown
-//       that outlives systemd's stop timeout still counts as a clean end.
 //   daemon_boot_end_note_release()  after a committed Reset.
 //
+// The daemon's own stop records nothing: the clocks stay applied after it.
+// The orderly end of the boot is recorded by greencurve-boot-end.service
+// (linux_boot_end_mark_shutdown, in its own process).
+//
 // The fan worker never touches ctl.bootEnd; request handlers reach it under
-// the daemon lock, start and stop run single-threaded with respect to it.
+// the daemon lock, and the start runs single-threaded with respect to it.
 // Included by linux_daemon.cpp after linux_fan_ownership.h and before the
 // unattended-write path and the request handlers, which call into it.
 
@@ -44,7 +46,8 @@ static bool daemon_boot_end_store(LinuxGpuController& ctl, const LinuxBootEndRec
     return ok;
 }
 
-// Once per start.  The guard must already be loaded: the pause latches it.
+// Once per start.  The guard must already be loaded: the pause latches it, and
+// its load captured ctl.bootEndGuardShowsUncleanBoot before adopting this boot.
 static void daemon_boot_end_check_at_start(LinuxGpuController& ctl) {
     char bootId[LINUX_BOOT_ID_MAX] = {};
     if (!linux_read_boot_id(bootId, sizeof(bootId))) bootId[0] = 0;
@@ -55,16 +58,33 @@ static void daemon_boot_end_check_at_start(LinuxGpuController& ctl) {
                                                   err, sizeof(err));
     const LinuxBootEndLoad load = loaded > 0 ? LINUX_BOOT_END_LOAD_VALID
         : loaded == 0 ? LINUX_BOOT_END_LOAD_ABSENT : LINUX_BOOT_END_LOAD_UNREADABLE;
+    LinuxBootEndHistory history = {};
+    history.guardShowsUncleanBoot = ctl.bootEndGuardShowsUncleanBoot;
+    // Only asked when the record cannot answer: it is absent.
+    history.activeSettingsRecorded = load == LINUX_BOOT_END_LOAD_ABSENT &&
+        linux_boot_end_active_settings_recorded(GC_DAEMON_STATE_FILE);
     const LinuxBootEndStartPlan plan = linux_boot_end_start_plan(load, &record,
-                                                                 ctl.bootEnd.currentBootId);
+        ctl.bootEnd.currentBootId, &history);
     ctl.bootEnd.state = plan.adoptedState;
-    dlog("daemon boot end: verdict=%s recorded=%s/%s current=%s pause=%d%s%s\n",
+    dlog("daemon boot end: verdict=%s recorded=%s/%s current=%s pause=%d arm=%d "
+         "guardUncleanBoot=%d activeSettings=%d%s%s\n",
          linux_boot_end_verdict_name(plan.verdict),
          load == LINUX_BOOT_END_LOAD_VALID ? linux_boot_end_state_name(record.state)
              : load == LINUX_BOOT_END_LOAD_ABSENT ? "absent" : "unreadable",
          load == LINUX_BOOT_END_LOAD_VALID && record.bootId[0] ? record.bootId : "-",
          ctl.bootEnd.currentBootId[0] ? ctl.bootEnd.currentBootId : "<unknown>",
-         plan.pauseAutoRestore ? 1 : 0, err[0] ? " detail=" : "", err);
+         plan.pauseAutoRestore ? 1 : 0, plan.armNow ? 1 : 0,
+         history.guardShowsUncleanBoot ? 1 : 0, history.activeSettingsRecorded ? 1 : 0,
+         err[0] ? " detail=" : "", err);
+    LinuxBootEndRecord armed = {};
+    if (linux_boot_end_plan_arm(&ctl.bootEnd, &plan, &armed)) {
+        // A failed store is logged only: the tracker stays unarmed, so the
+        // next write tries again and is refused if it cannot record either.
+        daemon_boot_end_store(ctl, armed, plan.verdict == LINUX_BOOT_END_VERDICT_SAME_BOOT
+            ? "the shutdown unit stopped while this boot went on; settings may still be applied"
+            : "no record yet; settings an older build applied may still be applied",
+            nullptr, 0);
+    }
     if (!plan.pauseAutoRestore) return;
     // Latched through the policy, so the first cause of an earlier lockout
     // still wins, and persisted BEFORE the record is consumed: a crash
@@ -78,8 +98,11 @@ static void daemon_boot_end_check_at_start(LinuxGpuController& ctl) {
          "Reset (lockout reason=%u persisted=%d%s%s)\n",
          plan.verdict == LINUX_BOOT_END_VERDICT_RECORD_UNREADABLE
              ? "the record of how the previous boot ended cannot be read"
+             : plan.verdict == LINUX_BOOT_END_VERDICT_GUARD_SHOWS_UNCLEAN_BOOT
+             ? "an older build's guard shows a boot whose start-time restore never "
+               "reached an orderly daemon stop"
              : "the previous boot ended while Green Curve's settings were applied "
-               "(no orderly daemon stop was recorded)",
+               "(no orderly shutdown was recorded)",
          (unsigned int)ctl.autoRestoreGuard.lockoutReason, latched ? 1 : 0,
          guardErr[0] ? ": " : "", guardErr);
     if (!latched) {
@@ -108,19 +131,6 @@ static bool daemon_boot_end_note_write(LinuxGpuController& ctl, const char* orig
     dlog("daemon boot end: %s refused before any write\n",
          origin && origin[0] ? origin : "write");
     return false;
-}
-
-// The orderly stop: SIGTERM or SIGINT reached the serve loop (`systemctl
-// stop`, a restart, and every shutdown, reboot, halt or kexec, which stop this
-// unit through its default Conflicts=/Before=shutdown.target dependencies).
-static void daemon_boot_end_note_clean_stop(LinuxGpuController& ctl) {
-    LinuxBootEndRecord record = {};
-    if (!linux_boot_end_plan_clean_stop(&ctl.bootEnd, &record)) {
-        dlog("daemon boot end: clean stop; nothing to record (state=%s)\n",
-             linux_boot_end_state_name(ctl.bootEnd.state));
-        return;
-    }
-    daemon_boot_end_store(ctl, record, "clean stop", nullptr, 0);
 }
 
 // A committed Reset: nothing of Green Curve's is applied in this boot.  A

@@ -10,6 +10,7 @@ This directory contains the packaging specifications for Arch Linux and the Arch
 | `PKGBUILD.bin` | Packages official precompiled release tarballs (`greencurve-bin`) |
 | `greencurve.service` | Hardened systemd daemon service unit (`/usr/bin/greencurve --daemon`) |
 | `greencurve-resume.service` | Systemd standby-resume restore unit (`/usr/bin/greencurve --resume-restore`) |
+| `greencurve-boot-end.service` | Static unit the daemon requires; its stop at shutdown records the boot's orderly end (`/usr/bin/greencurve --boot-end-shutdown`) |
 | `greencurve.sysusers` | Declarative `g greencurve -` group creation for `systemd-sysusers` |
 | `greencurve.desktop` | Desktop application launcher (`greencurve --tui --from-desktop`) |
 | `greencurve.install` | Post-install/upgrade scriptlet for user guidance |

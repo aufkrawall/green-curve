@@ -203,6 +203,10 @@ static void load_auto_restore_guard_at_boot(LinuxGpuController& ctl) {
              (int)ctl.autoRestoreGuard.lockedOut);
         return;
     }
+    // Before the adopt resets it: an older build's count for another boot is
+    // the boot-end start check's only evidence when no boot-end record exists.
+    ctl.bootEndGuardShowsUncleanBoot =
+        linux_boot_end_guard_shows_unclean_boot(&ctl.autoRestoreGuard, bootId);
     bool sameBoot = linux_auto_restore_guard_adopt_boot(&ctl.autoRestoreGuard,
                                                         bootId);
     dlog("daemon auto-restore: guard loaded boot=%s (%s) startAttempts=%u "

@@ -45,7 +45,7 @@ Safer automatic restore after Windows or Linux stops unexpectedly, and clearer W
 ### Changed
 
 - **Automatic restore after an unexpected shutdown:** if Windows crashed, lost power or was reset while your settings were applied, they are no longer applied again at the next logon until you press Apply.
-- **Linux automatic restore after an unexpected shutdown:** if the machine crashed, hung or lost power while your settings were applied, the daemon no longer re-applies them at the next boot until you Apply or Reset; normal reboots are unaffected.
+- **Linux automatic restore after an unexpected shutdown:** if the machine crashed, hung or lost power while your settings were applied (also after stopping the daemon by hand), the daemon no longer re-applies them at the next boot until you Apply or Reset; normal reboots are unaffected.
 
 ## 0.34.0
 

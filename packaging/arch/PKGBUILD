@@ -17,6 +17,7 @@ source=(
     "$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/$pkgver.tar.gz"
     "greencurve.service"
     "greencurve-resume.service"
+    "greencurve-boot-end.service"
     "greencurve.sysusers"
     "greencurve.desktop"
     "greencurve.png"
@@ -26,8 +27,9 @@ source=(
 # line to pkgver. Until then makepkg rejects the pkgver downloads.
 sha256sums=(
     '4a5d75cd7afe687c367de3b43cfb064c2f925a74f4eb5c83e9661f0129914039'
-    'ab54902d53821b375a471990d515eb38a006971cc2b66352dba9a2d69793726e'
+    '8ec69d19a88a56c29df0ec3487f5412a5ca65671e0ddbb220e687bef044b4a87'
     '2aa2e91a0ae63c2dac16689ed8b824a2f774fb550cb5d56d3385516fd6e71528'
+    '71d69b50bf199629eb7f855a765eb713a2eb67f6231dbd5590a40ba4dbeac542'
     'ea609d86699918483679359aff45bcd5d1344a76fee3b4dac6cf6805b6b272c7'
     '70df9616dbba8cd76600dca962432813f2a4562175a8f322cc0c103a760b82e0'
     'b834cc7fc3a5614a65b55f2d1c49c73927bf7d512b7ebb4fb9a02c1408ef19d1'
@@ -80,6 +82,7 @@ package() {
     # Systemd service units
     install -Dm644 "$srcdir/greencurve.service" "$pkgdir/usr/lib/systemd/system/greencurve.service"
     install -Dm644 "$srcdir/greencurve-resume.service" "$pkgdir/usr/lib/systemd/system/greencurve-resume.service"
+    install -Dm644 "$srcdir/greencurve-boot-end.service" "$pkgdir/usr/lib/systemd/system/greencurve-boot-end.service"
 
     # Declarative group creation via sysusers
     install -Dm644 "$srcdir/greencurve.sysusers" "$pkgdir/usr/lib/sysusers.d/greencurve.conf"

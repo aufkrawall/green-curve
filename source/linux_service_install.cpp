@@ -13,6 +13,8 @@
 #define GC_UNIT_PATH "/etc/systemd/system/greencurve.service"
 #define GC_RESUME_UNIT_NAME "greencurve-resume.service"
 #define GC_RESUME_UNIT_PATH "/etc/systemd/system/" GC_RESUME_UNIT_NAME
+#define GC_BOOT_END_UNIT_NAME "greencurve-boot-end.service"
+#define GC_BOOT_END_UNIT_PATH "/etc/systemd/system/" GC_BOOT_END_UNIT_NAME
 #define GC_INSTALL_DIR "/usr/local/libexec/greencurve"
 #define GC_INSTALL_BIN GC_INSTALL_DIR "/greencurve"
 #define GC_SYMLINK_BIN "/usr/local/bin/greencurve"
@@ -347,6 +349,64 @@ static bool stage_resume_unit(LinuxInstallFile& file, char* err, size_t errSize)
     return true;
 }
 
+// The orderly end of the boot (linux_boot_end_policy.h).  A graceful daemon
+// stop keeps the clocks, so the daemon's stop cannot say the boot ended well;
+// this unit's stop can, because systemd stops it only on the way down.
+//
+//   - Static: no [Install].  The daemon unit's Requires=/After= pull it in, so
+//     it is active whenever the daemon has run in this boot, and stopping the
+//     daemon by hand leaves it (and the APPLIED record) in place.
+//   - DefaultDependencies=no, After=local-fs.target, Before=sysinit.target:
+//     the early-boot ordering of systemd's own shutdown-time recorders.  At
+//     shutdown every regular service stops first -- the daemon, the display
+//     manager, nvidia-persistenced -- and this one still runs before the
+//     local filesystems unmount.
+//   - Conflicts=/Before=shutdown.target: stopped by every reboot, poweroff,
+//     halt and kexec.  IgnoreOnIsolate=yes: a rescue or emergency isolate
+//     keeps the boot going, so it must not record an end.
+//   - No ExecStart (oneshot + RemainAfterExit): starting cannot fail.
+//   - ExecStop takes the daemon's instance lock without waiting and records
+//     nothing while a daemon still holds it (linux_boot_end_mark_shutdown).
+static bool stage_boot_end_unit(LinuxInstallFile& file, char* err, size_t errSize) {
+    int fd = file.stage(0644);
+    if (fd < 0) {
+        gc_snprintf(err, errSize, "cannot stage %s: %s", file.path(), strerror(errno));
+        return false;
+    }
+    FILE* stream = fdopen(fd, "w");
+    if (!stream) {
+        close(fd);
+        gc_strlcpy(err, errSize, "cannot open boot-end unit stream");
+        return false;
+    }
+    int written = fprintf(stream,
+        "[Unit]\n"
+        "Description=Green Curve boot-end record\n"
+        "Documentation=https://github.com/aufkrawall/greencurve\n"
+        "DefaultDependencies=no\n"
+        "RequiresMountsFor=%s\n"
+        "After=local-fs.target\n"
+        "Before=sysinit.target shutdown.target\n"
+        "Conflicts=shutdown.target\n"
+        "IgnoreOnIsolate=yes\n\n"
+        "[Service]\n"
+        "Type=oneshot\n"
+        "RemainAfterExit=yes\n"
+        "ExecStop=%s --boot-end-shutdown\n"
+        "StandardOutput=journal\n"
+        "StandardError=journal\n"
+        GC_LINUX_SERVICE_SANDBOX,
+        GC_DAEMON_STATE_DIR, GC_INSTALL_BIN);
+    bool ok = written > 0 && fflush(stream) == 0 && fsync(fd) == 0;
+    if (fclose(stream) != 0) ok = false;
+    if (!ok) {
+        gc_strlcpy(err, errSize, "failed to commit the boot-end systemd unit");
+        return false;
+    }
+    dlog("service-install: staged %s (orderly end of the boot)\n", GC_BOOT_END_UNIT_PATH);
+    return true;
+}
+
 static bool stage_daemon_unit(LinuxInstallFile& file, char* err, size_t errSize) {
     int unitFd = file.stage(0644);
     if (unitFd < 0) {
@@ -370,6 +430,12 @@ static bool stage_daemon_unit(LinuxInstallFile& file, char* err, size_t errSize)
         // so a machine without nvidia-persistenced is unaffected rather than
         // having a service started for it.
         "After=nvidia-persistenced.service\n"
+        // The boot-end record's shutdown half (stage_boot_end_unit).  Requires,
+        // not Wants: a daemon that writes settings without the unit that
+        // records the boot's orderly end would pause every next boot.  After=
+        // makes the daemon stop first, so its instance lock is free by then.
+        "Requires=" GC_BOOT_END_UNIT_NAME "\n"
+        "After=" GC_BOOT_END_UNIT_NAME "\n"
         // Windows' SCM resets its failure count after ten minutes and re-arms
         // the restart actions. systemd's start limit is a rolling window with a
         // 5-in-10s default, which a service that crashes on a two-second
@@ -425,6 +491,7 @@ static bool service_install_verify_published(char* err, size_t errSize) {
     return root_owned_nonwritable_path(GC_INSTALL_BIN, false, err, errSize) &&
            root_owned_nonwritable_path(GC_UNIT_PATH, false, err, errSize) &&
            root_owned_nonwritable_path(GC_RESUME_UNIT_PATH, false, err, errSize) &&
+           root_owned_nonwritable_path(GC_BOOT_END_UNIT_PATH, false, err, errSize) &&
            validate_install_parent_chain(err, errSize) &&
            validate_unit_parent_chain(err, errSize);
 }
@@ -501,10 +568,12 @@ int linux_service_install(char* err, size_t errSize,
     LinuxInstallFile binary(GC_INSTALL_BIN);
     LinuxInstallFile unit(GC_UNIT_PATH);
     LinuxInstallFile resume(GC_RESUME_UNIT_PATH);
-    LinuxInstallFile* const files[] = {&binary, &unit, &resume};
+    LinuxInstallFile bootEnd(GC_BOOT_END_UNIT_PATH);
+    LinuxInstallFile* const files[] = {&binary, &unit, &resume, &bootEnd};
     if (!stage_service_binary(binary, exe, err, errSize) ||
         !stage_daemon_unit(unit, err, errSize) ||
-        !stage_resume_unit(resume, err, errSize)) return 1;
+        !stage_resume_unit(resume, err, errSize) ||
+        !stage_boot_end_unit(bootEnd, err, errSize)) return 1;
 
     bool wasActive = false, wasEnabled = false, resumeWasEnabled = false;
     if (!service_install_unit_state("is-active", "greencurve.service", &wasActive, err, errSize) ||
@@ -663,6 +732,14 @@ int linux_service_remove(char* err, size_t errSize) {
     if (run_systemctl(disableArgs) != 0)
         dlog("service-remove: disable failed (non-fatal)\n");
     unlink(GC_UNIT_PATH);
+    // After the daemon, so its instance lock is free: the stop records this
+    // boot's end the way a shutdown would, and nothing is left loaded to run a
+    // removed binary at the next one.
+    char* stopBootEndArgs[] = {(char*)"systemctl", (char*)"stop",
+                               (char*)GC_BOOT_END_UNIT_NAME, nullptr};
+    if (run_systemctl(stopBootEndArgs) != 0)
+        dlog("service-remove: boot-end unit stop failed (non-fatal)\n");
+    unlink(GC_BOOT_END_UNIT_PATH);
     unlink(GC_SYMLINK_BIN);
     char* reloadArgs[] = {(char*)"systemctl", (char*)"daemon-reload", nullptr};
     if (run_systemctl(reloadArgs) != 0)
@@ -673,7 +750,7 @@ int linux_service_remove(char* err, size_t errSize) {
     // no-op, and neither outcome should fail the uninstall.
     char* resetArgs[] = {(char*)"systemctl", (char*)"reset-failed",
                          (char*)"greencurve.service",
-                         (char*)GC_RESUME_UNIT_NAME, nullptr};
+                         (char*)GC_RESUME_UNIT_NAME, (char*)GC_BOOT_END_UNIT_NAME, nullptr};
     if (run_systemctl(resetArgs) != 0)
         dlog("service-remove: reset-failed failed (non-fatal)\n");
     return 0;

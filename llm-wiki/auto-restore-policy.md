@@ -657,12 +657,16 @@ boot (an unstable undervolt at idle would loop until Safe Mode).
 - Pure rule `ownership_handback_other_boot_pauses_auto_restore()`
   (`ownership_handback_policy.h`, tests 14973-14979); wiring gated.
 - Linux (2026-12-24): its daemon keeps the clocks across a graceful stop by
-  design, so it records the clean end explicitly: `boot-end.bin` says APPLIED
-  before any write and STOPPED on the orderly stop (SIGTERM, which every
-  systemd shutdown and reboot sends). An APPLIED record from another boot
-  latches the same `AUTOMATIC_APPLY_FAILED` lockout before the boot replay.
-  See [linux-scaffold.md](linux-scaffold.md), "A boot that ended with settings
-  applied" (tests 15040-15079, gate `check_boot_end_record()`).
+  design, so its own stop proves nothing and the record tracks the boot:
+  `boot-end.bin` says APPLIED before any write, and SHUTDOWN only when the
+  static `greencurve-boot-end.service` stops on the way down (after every
+  regular service, with no daemon holding the instance lock). A manual
+  `systemctl stop` therefore leaves APPLIED. An APPLIED record from another
+  boot latches the same `AUTOMATIC_APPLY_FAILED` lockout before the boot
+  replay; an upgrade's first start without a record arms it or pauses on the
+  older guard's evidence. See [linux-scaffold.md](linux-scaffold.md), "A boot
+  that ended with settings applied" (tests 15040-15079 and 15084-15097, gate
+  `check_boot_end_record()`).
 
 ## Invariants
 

@@ -12,14 +12,18 @@
 //
 // Windows answers this with its ownership marker, which every graceful stop
 // retires because a Windows stop always returns the GPU to stock.  A graceful
-// Linux stop deliberately KEEPS the clocks (restore-last), so the absence of a
-// clean-stop signal has to be recorded explicitly.  This record does that:
+// Linux stop deliberately KEEPS the clocks (restore-last), so the daemon's own
+// stop proves nothing about the end of the boot: after `systemctl stop` the
+// settings stay applied and the boot can still end in a hang.  The record
+// therefore tracks the BOOT, and its clean end is written by the boot's own
+// orderly shutdown, not by the daemon:
 //
 //   - before a hardware write that may leave settings applied (an explicit
 //     Apply or any automatic restore): "settings applied in boot X";
-//   - on the daemon's orderly stop (SIGTERM/SIGINT reaching the serve loop,
-//     which is how `systemctl stop`, a restart and every systemd shutdown or
-//     reboot end the unit): "boot X stopped cleanly";
+//   - when greencurve-boot-end.service stops, which systemd does only on the
+//     way down (Conflicts=/Before=shutdown.target, after every regular
+//     service, the daemon and the desktop included): "boot X shut down in
+//     order";
 //   - on a committed Reset: "nothing applied in boot X".
 //
 // At start, an APPLIED record that names another boot means that boot ended
@@ -27,14 +31,21 @@
 // applied.  The start then latches the sticky automatic-restore lockout (only
 // an explicit Apply or Reset clears it), so the settings are not written again
 // without the user asking, and consumes the record once the lockout is
-// durable.  A normal reboot always passes through the orderly stop, so it
+// durable.  A normal reboot always passes through the orderly shutdown, so it
 // never pauses.
+//
+// What cannot be told apart: a panic in the last moments of a shutdown, after
+// greencurve-boot-end.service recorded the orderly end (filesystems
+// unmounting, the final kill, the reboot call itself).  No process can record
+// anything later while /var is still writable.  The next boot starts from a
+// GPU the reboot reset, and if the replayed settings end that boot too, its
+// record still says APPLIED.
 //
 // Pure and host-neutral, so both hosts' regression harness drives it.  The
 // on-disk record lives here too, field by field: it is small, and keeping its
 // validator next to the decision that trusts it keeps the two in step.  The
-// daemon half is linux_boot_end_runtime.h; the root-owned atomic store is
-// linux_daemon_boot_end_store.cpp.
+// daemon half is linux_boot_end_runtime.h; the root-owned atomic store and the
+// shutdown verb are linux_daemon_boot_end_store.cpp.
 
 #ifndef GREEN_CURVE_LINUX_BOOT_END_POLICY_H
 #define GREEN_CURVE_LINUX_BOOT_END_POLICY_H
@@ -52,12 +63,15 @@ enum {
 // current boot); a stored record always names one of the other three.
 enum LinuxBootEndState : gc_u32 {
     LINUX_BOOT_END_NONE = 0,
-    // Settings were written in this boot and no orderly daemon stop has been
-    // recorded since.  Found in another boot, this is the pause signal.
+    // Settings were written in this boot and its orderly shutdown has not been
+    // recorded.  Found in another boot, this is the pause signal.  A graceful
+    // daemon stop leaves it: the clocks stay applied after one.
     LINUX_BOOT_END_APPLIED = 1,
-    // The daemon stopped in order.  The clocks may still be applied (that is
-    // what restore-last means), but the boot was free to end normally.
-    LINUX_BOOT_END_STOPPED = 2,
+    // The boot reached its orderly shutdown with settings applied
+    // (greencurve-boot-end.service stopping).  Found in this boot, the
+    // shutdown unit was stopped while the boot went on, so the settings may
+    // still be applied: the next daemon start arms the record again.
+    LINUX_BOOT_END_SHUTDOWN = 2,
     // Nothing of Green Curve's is applied in this boot: a Reset committed, or
     // this start consumed the previous boot's record after pausing.
     LINUX_BOOT_END_RELEASED = 3,
@@ -93,12 +107,13 @@ enum LinuxBootEndLoad : gc_u32 {
 
 enum LinuxBootEndVerdict : gc_u32 {
     // No record: a first start, or the first start after upgrading to a build
-    // that writes one.  Nothing is known about the previous boot.
+    // that writes one.  Settings an older build may have left applied in
+    // this boot are armed (LinuxBootEndStartPlan::armNow).
     LINUX_BOOT_END_VERDICT_NO_RECORD = 0,
     // A daemon restart inside this boot (a crash, `systemctl restart`, an
     // upgrade).  The per-boot guard owns that case.
     LINUX_BOOT_END_VERDICT_SAME_BOOT = 1,
-    // Another boot whose daemon stopped in order or held nothing.
+    // Another boot that shut down in order or held nothing.
     LINUX_BOOT_END_VERDICT_PREVIOUS_BOOT_CLEAN = 2,
     // Another boot ended while settings were applied.
     LINUX_BOOT_END_VERDICT_PREVIOUS_BOOT_APPLIED = 3,
@@ -107,6 +122,22 @@ enum LinuxBootEndVerdict : gc_u32 {
     LINUX_BOOT_END_VERDICT_BOOT_UNKNOWN_APPLIED = 4,
     // The record exists but cannot be trusted.
     LINUX_BOOT_END_VERDICT_RECORD_UNREADABLE = 5,
+    // No record, but the automatic-restore guard an older build left says a
+    // start-time restore ran in another boot and its daemon never stopped in
+    // order (linux_boot_end_guard_shows_unclean_boot).  The upgrade's first
+    // start after such a boot.
+    LINUX_BOOT_END_VERDICT_GUARD_SHOWS_UNCLEAN_BOOT = 6,
+};
+
+// What the start knows besides the record, for the case the record cannot
+// answer: it is absent (the first start of a build that writes it).
+struct LinuxBootEndHistory {
+    // The daemon's active-settings record exists, or its presence cannot be
+    // established: settings were committed and not Reset since.
+    bool activeSettingsRecorded;
+    // linux_boot_end_guard_shows_unclean_boot() of the guard as loaded, before
+    // the start adopted it for this boot.
+    bool guardShowsUncleanBoot;
 };
 
 struct LinuxBootEndStartPlan {
@@ -115,6 +146,31 @@ struct LinuxBootEndStartPlan {
     bool pauseAutoRestore;
     // LinuxBootEndTracker::state for this process before its first write.
     gc_u32 adoptedState;
+    // Store APPLIED for this boot now, before anything else can write: the
+    // settings a graceful stop kept (or an older build applied) may still be
+    // on the hardware, and nothing else would record them.
+    bool armNow;
+};
+
+// What greencurve-boot-end.service's stop found (linux_boot_end_plan_shutdown
+// and the shutdown verb).  Only RECORDED writes.
+enum LinuxBootEndShutdownOutcome : gc_u32 {
+    // This boot's APPLIED record became SHUTDOWN.
+    LINUX_BOOT_END_SHUTDOWN_RECORDED = 0,
+    // Nothing of Green Curve's is applied in this boot (no record, a Reset,
+    // or the end is already recorded).
+    LINUX_BOOT_END_SHUTDOWN_NOTHING_APPLIED = 1,
+    // The record names another boot, or a boot either side cannot identify:
+    // it is evidence for the next start and stays as it is.
+    LINUX_BOOT_END_SHUTDOWN_OTHER_BOOT = 2,
+    // The record cannot be trusted; the next start pauses on it.
+    LINUX_BOOT_END_SHUTDOWN_UNREADABLE = 3,
+    // A daemon still holds its instance lock, so this is not the end of the
+    // boot (the unit was stopped by hand while the daemon ran, or a daemon
+    // survived its own stop).  The record keeps saying APPLIED.
+    LINUX_BOOT_END_SHUTDOWN_DAEMON_RUNNING = 4,
+    // The lock, the boot id or the store failed; the record is unchanged.
+    LINUX_BOOT_END_SHUTDOWN_FAILED = 5,
 };
 
 // The lockout a pause latches.  The same reason the Windows service latches
@@ -131,7 +187,7 @@ static inline const char* linux_boot_end_state_name(gc_u32 state) {
     switch (state) {
         case LINUX_BOOT_END_NONE:     return "none";
         case LINUX_BOOT_END_APPLIED:  return "applied";
-        case LINUX_BOOT_END_STOPPED:  return "stopped-cleanly";
+        case LINUX_BOOT_END_SHUTDOWN: return "orderly-shutdown";
         case LINUX_BOOT_END_RELEASED: return "released";
         default:                      return "invalid";
     }
@@ -147,7 +203,21 @@ static inline const char* linux_boot_end_verdict_name(LinuxBootEndVerdict verdic
         case LINUX_BOOT_END_VERDICT_BOOT_UNKNOWN_APPLIED:
             return "settings-applied-in-an-unidentified-boot";
         case LINUX_BOOT_END_VERDICT_RECORD_UNREADABLE:    return "record-unreadable";
+        case LINUX_BOOT_END_VERDICT_GUARD_SHOWS_UNCLEAN_BOOT:
+            return "no-record-but-guard-shows-an-unclean-boot";
         default:                                          return "unknown";
+    }
+}
+
+static inline const char* linux_boot_end_shutdown_outcome_name(LinuxBootEndShutdownOutcome outcome) {
+    switch (outcome) {
+        case LINUX_BOOT_END_SHUTDOWN_RECORDED:        return "recorded";
+        case LINUX_BOOT_END_SHUTDOWN_NOTHING_APPLIED: return "nothing-applied";
+        case LINUX_BOOT_END_SHUTDOWN_OTHER_BOOT:      return "record-of-another-boot-kept";
+        case LINUX_BOOT_END_SHUTDOWN_UNREADABLE:      return "record-unreadable";
+        case LINUX_BOOT_END_SHUTDOWN_DAEMON_RUNNING:  return "daemon-still-running";
+        case LINUX_BOOT_END_SHUTDOWN_FAILED:          return "failed";
+        default:                                      return "unknown";
     }
 }
 
@@ -214,18 +284,43 @@ static inline void linux_boot_end_tracker_begin(LinuxBootEndTracker* tracker,
     }
 }
 
+// The evidence an older build leaves for the first start of this one.  Its
+// guard counts the start-time restores of one boot and clears the count on the
+// daemon's orderly stop (linux_auto_restore_note_clean_stop), so a count for
+// ANOTHER boot means a replay ran there and its daemon never stopped in order.
+// Read before linux_auto_restore_guard_adopt_boot() resets it for this boot.
+static inline bool linux_boot_end_guard_shows_unclean_boot(const LinuxAutoRestoreGuard* loaded,
+                                                           const char* currentBootId) {
+    if (!loaded || loaded->startAttempts == 0) return false;
+    if (!currentBootId || !currentBootId[0] || !loaded->bootId[0]) return false;
+    return strncmp(loaded->bootId, currentBootId, sizeof(loaded->bootId) - 1) != 0;
+}
+
 // The once-per-start decision.  Fails closed: an unreadable record, or an
 // APPLIED record whose boot cannot be told apart from this one, pauses.
 // Over-pausing costs one Apply; under-pausing replays a setting that may have
-// just ended a boot.
+// just ended a boot.  `history` may be null (nothing known besides the record).
 static inline LinuxBootEndStartPlan linux_boot_end_start_plan(
     LinuxBootEndLoad load, const LinuxBootEndRecord* record,
-    const char* currentBootId) {
+    const char* currentBootId, const LinuxBootEndHistory* history) {
     LinuxBootEndStartPlan plan = {};
     plan.verdict = LINUX_BOOT_END_VERDICT_NO_RECORD;
     plan.pauseAutoRestore = false;
     plan.adoptedState = LINUX_BOOT_END_NONE;
-    if (load == LINUX_BOOT_END_LOAD_ABSENT) return plan;
+    plan.armNow = false;
+    if (load == LINUX_BOOT_END_LOAD_ABSENT) {
+        if (history && history->guardShowsUncleanBoot) {
+            plan.verdict = LINUX_BOOT_END_VERDICT_GUARD_SHOWS_UNCLEAN_BOOT;
+            plan.pauseAutoRestore = true;
+            return plan;
+        }
+        // Nothing records how this boot's settings got there: an older build
+        // may have applied them before this start, and a graceful stop kept
+        // them.  Arming costs one fsync; not arming lets this boot end in a
+        // hang that nothing pauses on.
+        plan.armNow = history && history->activeSettingsRecorded;
+        return plan;
+    }
     if (load != LINUX_BOOT_END_LOAD_VALID || !linux_boot_end_record_valid(record)) {
         plan.verdict = LINUX_BOOT_END_VERDICT_RECORD_UNREADABLE;
         plan.pauseAutoRestore = true;
@@ -234,6 +329,11 @@ static inline LinuxBootEndStartPlan linux_boot_end_start_plan(
     if (linux_boot_end_same_boot(record->bootId, currentBootId)) {
         plan.verdict = LINUX_BOOT_END_VERDICT_SAME_BOOT;
         plan.adoptedState = record->state;
+        // The shutdown unit stopped while this boot went on (by hand, or a
+        // package removal that was not completed): SHUTDOWN is only ever
+        // written over APPLIED, and no Reset followed, so what was applied
+        // may still be on the hardware.
+        plan.armNow = record->state == LINUX_BOOT_END_SHUTDOWN;
         return plan;
     }
     if (record->state != LINUX_BOOT_END_APPLIED) {
@@ -261,15 +361,32 @@ static inline bool linux_boot_end_plan_write(const LinuxBootEndTracker* tracker,
     return true;
 }
 
-// The orderly stop.  Only a record THIS boot wrote is marked: an APPLIED
-// record of another boot that a failed pause left on disk must survive, so
-// the next start pauses again instead of reading a clean end into it.
-static inline bool linux_boot_end_plan_clean_stop(const LinuxBootEndTracker* tracker,
-                                                  LinuxBootEndRecord* out) {
-    if (!tracker || !out) return false;
-    if (tracker->state != LINUX_BOOT_END_APPLIED) return false;
-    linux_boot_end_record_initialize(out, tracker->currentBootId, LINUX_BOOT_END_STOPPED);
-    return true;
+// The arm a start plan asks for (LinuxBootEndStartPlan::armNow).
+static inline bool linux_boot_end_plan_arm(const LinuxBootEndTracker* tracker,
+                                           const LinuxBootEndStartPlan* plan,
+                                           LinuxBootEndRecord* out) {
+    if (!plan || !plan->armNow) return false;
+    return linux_boot_end_plan_write(tracker, out);
+}
+
+// greencurve-boot-end.service stopping: the boot's orderly end.  Separate
+// process, no tracker: it judges the record on disk.  Only an APPLIED record
+// of THIS boot becomes SHUTDOWN.  An APPLIED record of another boot (a pause
+// whose lockout could not be stored left it) is that boot's evidence, and both
+// ids must be known: an unknown id never proves "this boot".
+static inline LinuxBootEndShutdownOutcome linux_boot_end_plan_shutdown(
+    LinuxBootEndLoad load, const LinuxBootEndRecord* record,
+    const char* currentBootId, LinuxBootEndRecord* out) {
+    if (load == LINUX_BOOT_END_LOAD_ABSENT) return LINUX_BOOT_END_SHUTDOWN_NOTHING_APPLIED;
+    if (load != LINUX_BOOT_END_LOAD_VALID || !linux_boot_end_record_valid(record))
+        return LINUX_BOOT_END_SHUTDOWN_UNREADABLE;
+    if (!linux_boot_end_same_boot(record->bootId, currentBootId))
+        return record->state == LINUX_BOOT_END_APPLIED ? LINUX_BOOT_END_SHUTDOWN_OTHER_BOOT
+                                                       : LINUX_BOOT_END_SHUTDOWN_NOTHING_APPLIED;
+    if (record->state != LINUX_BOOT_END_APPLIED) return LINUX_BOOT_END_SHUTDOWN_NOTHING_APPLIED;
+    if (!out) return LINUX_BOOT_END_SHUTDOWN_FAILED;
+    linux_boot_end_record_initialize(out, currentBootId, LINUX_BOOT_END_SHUTDOWN);
+    return LINUX_BOOT_END_SHUTDOWN_RECORDED;
 }
 
 // A committed Reset, or a pause whose lockout is durable.  Also replaces an

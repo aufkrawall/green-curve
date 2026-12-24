@@ -470,13 +470,13 @@ static int linux_main_impl(int argc, char** argv) {
         linux_daemon_log_client_environment();
     linux_debug_logf("cli: argc=%d role=%s recognized=%d applyConfig=%d "
                      "saveConfig=%d probe=%d selfTest=%d serviceInstall=%d "
-                     "serviceRemove=%d startupPolicy=%d resumeRestore=%d",
+                     "serviceRemove=%d startupPolicy=%d resumeRestore=%d bootEnd=%d",
                      argc, debugRole, opts.recognized ? 1 : 0,
                      opts.applyConfig ? 1 : 0, opts.saveConfig ? 1 : 0,
                      opts.probe ? 1 : 0, opts.selfTest ? 1 : 0,
                      opts.serviceInstall ? 1 : 0, opts.serviceRemove ? 1 : 0,
                      (int)opts.startupPolicyAction,
-                     opts.resumeRestore ? 1 : 0);
+                     opts.resumeRestore ? 1 : 0, opts.bootEndShutdown ? 1 : 0);
 
     // config.ini's selection is resolved against the daemon's live adapters
     // right before the first request that names it (PCI buses can renumber);
@@ -505,10 +505,10 @@ static int linux_main_impl(int argc, char** argv) {
     }
 
     // Privileged daemon role (run by systemd as root): owns the GPU and serves
-    // the Unix-socket protocol.  Must run before profile loading.
-    if (opts.daemon) {
-        return linux_daemon_run(configPath);
-    }
+    // the Unix-socket protocol.  Must run before profile loading.  The boot-end
+    // verb is greencurve-boot-end.service's ExecStop (root, no GPU, no socket).
+    if (opts.daemon) return linux_daemon_run(configPath);
+    if (opts.bootEndShutdown) return linux_boot_end_shutdown_main();
 
     // The resume edge.  Nothing about the caller's config takes part: the
     // settings being restored are the ones the daemon is already holding.

@@ -71,6 +71,7 @@ files_present() {
     test -x $R/usr/bin/greencurve &&
     test -f $R/usr/lib/systemd/system/greencurve.service &&
     test -f $R/usr/lib/systemd/system/greencurve-resume.service &&
+    test -f $R/usr/lib/systemd/system/greencurve-boot-end.service &&
     test -f $R/usr/lib/sysusers.d/greencurve.conf &&
     test -f $R/usr/share/applications/greencurve.desktop &&
     test -f $R/usr/share/icons/hicolor/256x256/apps/greencurve.png

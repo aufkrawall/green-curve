@@ -77,8 +77,11 @@ post_upgrade() {
 }
 
 pre_remove() {
-    # Stop and disable daemon before pacman removes the binary and units
+    # Stop and disable daemon before pacman removes the binary and units.  The
+    # boot-end unit is static (pulled in by the daemon) and stops after it, so
+    # nothing loaded is left to run the removed binary at the next shutdown.
     systemctl stop greencurve.service 2>/dev/null || true
+    systemctl stop greencurve-boot-end.service 2>/dev/null || true
     systemctl disable greencurve.service 2>/dev/null || true
     systemctl disable greencurve-resume.service 2>/dev/null || true
 }

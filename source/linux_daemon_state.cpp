@@ -93,6 +93,7 @@ int linux_daemon_lock_instance(const char* statePath, char* err, size_t errSize)
     close(dirfd);
     gc_snprintf(err, errSize, "cannot acquire daemon instance lock: %s",
                 strerror(lockError));
+    errno = lockError;  // EWOULDBLOCK tells the shutdown verb a daemon is running
     return -1;
 }
 

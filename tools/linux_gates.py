@@ -798,7 +798,7 @@ def check_release_packaging(ctx, require_text, forbid_text):
     sandbox = _p(ctx, "linux_service_sandbox.h")
     with open(sandbox, encoding="utf-8") as handle:
         directives = re.findall(r'"([A-Za-z][^"\\]+)\\n"', handle.read())
-    for unit in ("greencurve.service", "greencurve-resume.service"):
+    for unit in ("greencurve.service", "greencurve-resume.service", "greencurve-boot-end.service"):
         for directive in directives:
             require_text(os.path.join(arch_dir, unit), directive,
                          f"{unit} matches the shared runtime sandbox: {directive}")
@@ -891,7 +891,7 @@ def check_setup_script_line_endings(setup_script):
 def check_packaging_line_endings(arch_dir):
     """Verify all Arch packaging files use LF line endings in the working tree."""
     for name in ("PKGBUILD", "PKGBUILD.bin", "greencurve.service", "greencurve-resume.service",
-                 "greencurve.sysusers", "greencurve.desktop", "greencurve.install"):
+                 "greencurve-boot-end.service", "greencurve.sysusers", "greencurve.desktop", "greencurve.install"):
         path = os.path.join(arch_dir, name)
         if not os.path.isfile(path):
             print(f"Regression source check FAILED: missing Arch packaging file: {name}")
@@ -1640,10 +1640,11 @@ def check_boot_end_record(ctx, require_text, forbid_text, require_order):
     The per-boot crash-loop guard reset its attempt counter at every new
     boot_id, so a setting that panicked or hung the machine soon after the
     start-time replay was written again at every boot.  A graceful Linux stop
-    keeps the clocks, so the evidence is an explicit record: APPLIED before any
-    write that may leave settings applied, STOPPED on the orderly stop,
-    RELEASED after a Reset.  These checks pin each hook to its place, and that
-    a normal reboot always reaches the orderly stop."""
+    keeps the clocks, so the evidence is an explicit record of the BOOT: APPLIED
+    before any write that may leave settings applied, SHUTDOWN when
+    greencurve-boot-end.service stops on the way down, RELEASED after a Reset.
+    These checks pin each hook to its place, that the daemon's own stop records
+    nothing, and that every install path ships and orders the shutdown unit."""
     policy_h = _p(ctx, "linux_boot_end_policy.h")
     runtime_h = _p(ctx, "linux_boot_end_runtime.h")
     store_cpp = _p(ctx, "linux_daemon_boot_end_store.cpp")
@@ -1660,9 +1661,30 @@ def check_boot_end_record(ctx, require_text, forbid_text, require_order):
     ctx.require_order_in_operation(policy_h, "static inline LinuxBootEndStartPlan linux_boot_end_start_plan(",
         "if (record->state != LINUX_BOOT_END_APPLIED) {", "LINUX_BOOT_END_VERDICT_PREVIOUS_BOOT_CLEAN",
         "only an APPLIED record of another boot pauses; an orderly stop never does")
-    ctx.require_text_in_operation(policy_h, "static inline bool linux_boot_end_plan_clean_stop(",
-        "if (tracker->state != LINUX_BOOT_END_APPLIED) return false;",
-        "the orderly stop marks only a record this boot wrote, never another boot's evidence")
+    shutdown_plan = "static inline LinuxBootEndShutdownOutcome linux_boot_end_plan_shutdown("
+    ctx.require_order_in_operation(policy_h, shutdown_plan,
+        "if (!linux_boot_end_same_boot(record->bootId, currentBootId))",
+        "linux_boot_end_record_initialize(out, currentBootId, LINUX_BOOT_END_SHUTDOWN);",
+        "the shutdown marks only this boot's record, never another boot's evidence")
+    ctx.require_order_in_operation(policy_h, shutdown_plan,
+        "if (record->state != LINUX_BOOT_END_APPLIED) return LINUX_BOOT_END_SHUTDOWN_NOTHING_APPLIED;",
+        "return LINUX_BOOT_END_SHUTDOWN_RECORDED;",
+        "only an APPLIED record becomes SHUTDOWN")
+    start_plan = "static inline LinuxBootEndStartPlan linux_boot_end_start_plan("
+    ctx.require_order_in_operation(policy_h, start_plan,
+        "if (history && history->guardShowsUncleanBoot) {", "plan.pauseAutoRestore = true;",
+        "an absent record still pauses on an older build's unclean-boot evidence")
+    ctx.require_text_in_operation(policy_h, start_plan,
+        "plan.armNow = history && history->activeSettingsRecorded;",
+        "an absent record arms when settings may already be applied")
+    ctx.require_text_in_operation(policy_h, start_plan,
+        "plan.armNow = record->state == LINUX_BOOT_END_SHUTDOWN;",
+        "a same-boot SHUTDOWN (the unit stopped mid-boot) re-arms the record")
+    ctx.require_order_in_operation(_p(ctx, "linux_auto_restore_runtime.h"),
+        "static void load_auto_restore_guard_at_boot(",
+        "linux_boot_end_guard_shows_unclean_boot(&ctl.autoRestoreGuard, bootId);",
+        "linux_auto_restore_guard_adopt_boot(&ctl.autoRestoreGuard,",
+        "the older build's guard evidence is read before the adopt resets it")
     ctx.require_text_in_operation(policy_h, "static inline gc_u32 linux_boot_end_pause_lockout_reason(",
         "return SERVICE_AUTO_RESTORE_LOCKOUT_AUTOMATIC_APPLY_FAILED;",
         "the pause latches the lockout Windows latches for the same event")
@@ -1700,6 +1722,9 @@ def check_boot_end_record(ctx, require_text, forbid_text, require_order):
     ctx.require_order_in_operation(runtime_h, "static void daemon_boot_end_check_at_start(",
         "if (!latched) {", "linux_boot_end_plan_release(&ctl.bootEnd, &released)",
         "the previous boot's record is consumed only after the lockout is durable")
+    ctx.require_order_in_operation(runtime_h, "static void daemon_boot_end_check_at_start(",
+        "linux_boot_end_plan_arm(&ctl.bootEnd, &plan, &armed)", "if (!plan.pauseAutoRestore) return;",
+        "the start arms the record before anything after it can write")
 
     # --- the pre-write hook --------------------------------------------------
     ctx.require_order_in_operation(daemon_cpp, "case SERVICE_CMD_APPLY:",
@@ -1730,32 +1755,94 @@ def check_boot_end_record(ctx, require_text, forbid_text, require_order):
     require_order(daemon_cpp, '#include "linux_boot_end_runtime.h"', '#include "linux_auto_restore_runtime.h"',
                   "the boot-end hooks are declared before the unattended-write path")
 
-    # --- release and orderly stop -------------------------------------------
+    # --- release, and the end of the boot -----------------------------------
     ctx.require_order_in_operation(daemon_cpp, "case SERVICE_CMD_RESET:",
         "if (committed) {", 'daemon_boot_end_note_release(ctl, "reset committed");',
         "only a committed Reset releases the boot-end record")
-    ctx.require_order_in_operation(daemon_cpp, run_owned,
-        "if (exitStatus == 0) {", "daemon_boot_end_note_clean_stop(ctl);",
-        "only the orderly stop marks the boot stopped cleanly")
-    ctx.require_order_in_operation(daemon_cpp, run_owned,
-        "daemon_boot_end_note_clean_stop(ctl);", "pl_thread_join(fanThread);",
-        "the clean stop is recorded before the slow teardown can outlive the stop timeout")
-    with open(daemon_cpp, "r", encoding="utf-8", errors="replace") as handle:
-        stops = _strip_cpp_comments(handle.read()).count("daemon_boot_end_note_clean_stop(")
-    if stops != 1:
-        print(f"Regression source check FAILED: one clean-stop mark expected (found {stops})")
+    # The daemon's graceful stop keeps the clocks, so it must not say the boot
+    # ended well: only the shutdown unit's stop does, through the one verb call
+    # in linux_boot_end_shutdown_main().
+    marks = 0
+    for name in _linux_amalgamation(ctx, "linux_daemon.cpp"):
+        if name in ("linux_boot_end_policy.h", "linux_daemon_state.h"):
+            continue  # the rule itself and the verb's declaration
+        with open(_p(ctx, name), "r", encoding="utf-8", errors="replace") as handle:
+            code = _strip_cpp_comments(handle.read())
+        marks += sum(code.count(needle) for needle in (
+            "linux_boot_end_mark_shutdown(", "linux_boot_end_plan_shutdown(",
+            "LINUX_BOOT_END_SHUTDOWN)", "daemon_boot_end_note_clean_stop"))
+    if marks != 1:
+        print("Regression source check FAILED: the daemon records the end of the boot only "
+              f"through linux_boot_end_shutdown_main() (found {marks} marks)")
         sys.exit(1)
-    # A normal reboot must reach that stop: systemd stops the unit with SIGTERM
-    # through its default Conflicts=/Before=shutdown.target dependencies, and
-    # the daemon turns SIGTERM into the orderly path.
-    for needle in ("DefaultDependencies=", "KillSignal=", "KillMode="):
-        ctx.forbid_text_in_operation(install_cpp, "static bool stage_daemon_unit(", needle,
-            f"the daemon unit keeps systemd's default shutdown stop ({needle})")
-    for needle in ("DefaultDependencies=", "KillSignal=", "KillMode="):
-        forbid_text(_p(ctx, "linux_service_sandbox.h"), needle,
-                    f"the shared unit sandbox keeps systemd's default shutdown stop ({needle})")
-    require_text(lifecycle_h, "sigaction(SIGTERM, &stopAction, nullptr) == 0",
-                 "SIGTERM takes the daemon's orderly stop path")
+    ctx.require_text_in_operation(daemon_cpp, "int linux_boot_end_shutdown_main()",
+        "linux_boot_end_mark_shutdown(", "the one end-of-boot mark is the shutdown verb's")
+    store = "LinuxBootEndShutdownOutcome linux_boot_end_mark_shutdown("
+    ctx.require_order_in_operation(store_cpp, store,
+        "linux_daemon_lock_instance(statePath,", "linux_boot_end_record_load(recordPath,",
+        "the shutdown verb judges the record only under the daemon instance lock")
+    ctx.require_text_in_operation(store_cpp, store, "const bool busy = errno == EWOULDBLOCK;",
+        "a running daemon is told apart from a failed lock")
+    ctx.require_text_in_operation(state_cpp, "int linux_daemon_lock_instance(",
+        "errno = lockError;", "the instance lock reports why it was refused")
+    ctx.require_text_in_operation(daemon_cpp, "int linux_boot_end_shutdown_main()",
+        "geteuid() != 0", "the shutdown verb is root-only")
+    require_text(_p(ctx, "linux_cli_options.cpp"), '"--boot-end-shutdown"',
+                 "the shutdown verb is reachable from the CLI")
+    require_text(_p(ctx, "linux_main.cpp"), "if (opts.bootEndShutdown) return linux_boot_end_shutdown_main();",
+                 "the CLI dispatches the shutdown verb")
+
+    # --- the shutdown unit, on every install path ----------------------------
+    arch_dir = os.path.join(ctx.SCRIPT_DIR, "packaging", "arch")
+    arch_unit = os.path.join(arch_dir, "greencurve-boot-end.service")
+    stage = "static bool stage_boot_end_unit("
+    for needle, label in (
+            ("DefaultDependencies=no", "stops after the regular services"),
+            ("RequiresMountsFor=", "the state directory is still mounted when it stops"),
+            ("After=local-fs.target", "stops before the local filesystems unmount"),
+            ("Before=sysinit.target shutdown.target", "orders before sysinit and shutdown"),
+            ("Conflicts=shutdown.target", "every reboot, poweroff, halt and kexec stops it"),
+            ("IgnoreOnIsolate=yes", "a rescue or emergency isolate is not the end of the boot"),
+            ("Type=oneshot", "has no process to fail"),
+            ("RemainAfterExit=yes", "stays active until the boot ends"),
+            ("--boot-end-shutdown", "its stop runs the shutdown verb")):
+        ctx.require_text_in_operation(install_cpp, stage, needle, f"generated boot-end unit {label}")
+        require_text(arch_unit, needle, f"packaged boot-end unit {label}")
+    for needle in ("ExecStart=", "[Install]", "WantedBy=", "Restart="):
+        ctx.forbid_text_in_operation(install_cpp, stage, needle,
+            f"the generated boot-end unit is static and cannot fail to start ({needle})")
+        forbid_text(arch_unit, needle,
+                    f"the packaged boot-end unit is static and cannot fail to start ({needle})")
+    ctx.require_text_in_operation(install_cpp, stage, "GC_LINUX_SERVICE_SANDBOX",
+        "the generated boot-end unit uses the shared sandbox")
+    daemon_unit = os.path.join(arch_dir, "greencurve.service")
+    for needle in ("Requires=greencurve-boot-end.service", "After=greencurve-boot-end.service"):
+        require_text(daemon_unit, needle, f"the packaged daemon unit pulls in and stops before the boot-end unit ({needle})")
+    for needle in ('"Requires=" GC_BOOT_END_UNIT_NAME', '"After=" GC_BOOT_END_UNIT_NAME'):
+        ctx.require_text_in_operation(install_cpp, "static bool stage_daemon_unit(", needle,
+            f"the generated daemon unit pulls in and stops before the boot-end unit ({needle})")
+    require_text(install_cpp, "!stage_boot_end_unit(bootEnd, err, errSize)",
+                 "--service-install writes the boot-end unit")
+    require_text(install_cpp, "root_owned_nonwritable_path(GC_BOOT_END_UNIT_PATH, false, err, errSize)",
+                 "--service-install verifies the published boot-end unit")
+    ctx.require_order_in_operation(install_cpp, "int linux_service_remove(",
+        '(char*)"greencurve.service", nullptr};', "(char*)GC_BOOT_END_UNIT_NAME, nullptr};",
+        "--service-remove stops the boot-end unit after the daemon")
+    require_text(install_cpp, "unlink(GC_BOOT_END_UNIT_PATH);",
+                 "--service-remove removes the boot-end unit")
+    require_order(os.path.join(arch_dir, "greencurve.install"),
+                  "systemctl stop greencurve.service", "systemctl stop greencurve-boot-end.service",
+                  "package removal stops the boot-end unit after the daemon")
+    for name in ("PKGBUILD", "PKGBUILD.bin"):
+        require_text(os.path.join(arch_dir, name),
+                     '"$pkgdir/usr/lib/systemd/system/greencurve-boot-end.service"',
+                     f"{name} installs the boot-end unit")
+    require_text(os.path.join(ctx.SCRIPT_DIR, "tools", "linux_payload.py"),
+                 '"usr/lib/systemd/system/greencurve-boot-end.service"',
+                 "the deb and rpm payloads ship the boot-end unit")
+    for script in ("linux_package_container_inner.sh", "linux_package_install_check.sh"):
+        require_text(os.path.join(ctx.SCRIPT_DIR, "tools", script), "greencurve-boot-end.service",
+                     f"{script} checks the boot-end unit is installed")
 
 
 def check_all(ctx, require_text, forbid_text, require_order):

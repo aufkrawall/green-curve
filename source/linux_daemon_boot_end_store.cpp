@@ -10,6 +10,9 @@
 // owners, group/world access and any size but the record's own.  It decides
 // whether a start-time write is paused, so it must not be forgeable by an
 // unprivileged user or read back half-written.
+//
+// Also the shutdown verb (greencurve-boot-end.service's ExecStop) and the one
+// question the start asks about the active-settings record.
 
 bool linux_boot_end_record_store(const char* path, const LinuxBootEndRecord* record,
                                  char* err, size_t errSize) {
@@ -54,4 +57,67 @@ int linux_boot_end_record_load(const char* path, LinuxBootEndRecord* record,
     }
     if (record) *record = loaded;
     return 1;
+}
+
+bool linux_boot_end_active_settings_recorded(const char* activePath) {
+    // Presence only: the start must not run the active record's loader twice,
+    // and that loader removes records it cannot use.  Anything but "no such
+    // file" counts as recorded, so a doubt arms instead of staying silent.
+    struct stat status = {};
+    if (!activePath || !activePath[0]) return true;
+    if (lstat(activePath, &status) == 0) return true;
+    return errno != ENOENT;
+}
+
+LinuxBootEndShutdownOutcome linux_boot_end_mark_shutdown(const char* statePath,
+                                                         const char* recordPath,
+                                                         const char* currentBootId,
+                                                         char* message, size_t messageSize) {
+    char local[256] = {};
+    char* detail = message && messageSize ? message : local;
+    const size_t detailSize = message && messageSize ? messageSize : sizeof(local);
+    detail[0] = 0;
+    // The daemon holds this lock for its whole life.  Free means no daemon is
+    // running and none can start while the record is judged; busy means this
+    // is not the end of the boot.
+    char lockError[192] = {};
+    const int lockFd = linux_daemon_lock_instance(statePath, lockError, sizeof(lockError));
+    if (lockFd < 0) {
+        const bool busy = errno == EWOULDBLOCK;
+        gc_snprintf(detail, detailSize, busy
+            ? "a daemon still holds its instance lock, so the boot is not ending; "
+              "the record keeps saying settings are applied"
+            : "cannot take the daemon instance lock: %s", lockError);
+        return busy ? LINUX_BOOT_END_SHUTDOWN_DAEMON_RUNNING : LINUX_BOOT_END_SHUTDOWN_FAILED;
+    }
+    LinuxBootEndRecord record = {}, shutdown = {};
+    char loadError[192] = {};
+    const int loaded = linux_boot_end_record_load(recordPath, &record, loadError, sizeof(loadError));
+    const LinuxBootEndLoad load = loaded > 0 ? LINUX_BOOT_END_LOAD_VALID
+        : loaded == 0 ? LINUX_BOOT_END_LOAD_ABSENT : LINUX_BOOT_END_LOAD_UNREADABLE;
+    LinuxBootEndShutdownOutcome outcome = linux_boot_end_plan_shutdown(
+        load, &record, currentBootId, &shutdown);
+    if (outcome == LINUX_BOOT_END_SHUTDOWN_RECORDED) {
+        char storeError[192] = {};
+        if (linux_boot_end_record_store(recordPath, &shutdown, storeError, sizeof(storeError))) {
+            gc_strlcpy(detail, detailSize, "orderly shutdown recorded; the next boot replays "
+                       "the settings as usual");
+        } else {
+            outcome = LINUX_BOOT_END_SHUTDOWN_FAILED;
+            gc_snprintf(detail, detailSize, "the orderly shutdown could not be recorded (%s); "
+                        "the next boot pauses automatic restore", storeError);
+        }
+    } else if (outcome == LINUX_BOOT_END_SHUTDOWN_NOTHING_APPLIED) {
+        gc_snprintf(detail, detailSize, "nothing of Green Curve's is applied in this boot "
+                    "(record %s)", load == LINUX_BOOT_END_LOAD_ABSENT ? "absent"
+                    : linux_boot_end_state_name(record.state));
+    } else if (outcome == LINUX_BOOT_END_SHUTDOWN_OTHER_BOOT) {
+        gc_snprintf(detail, detailSize, "the record names another boot (%s); it stays for "
+                    "the next start", record.bootId[0] ? record.bootId : "<unknown>");
+    } else {
+        gc_snprintf(detail, detailSize, "the record cannot be read (%s); the next start pauses "
+                    "on it", loadError[0] ? loadError : "invalid");
+    }
+    close(lockFd);
+    return outcome;
 }

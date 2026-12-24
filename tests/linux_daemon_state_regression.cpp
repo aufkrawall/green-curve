@@ -160,7 +160,10 @@ static bool daemon_instance_lock_fixture(const char* statePath) {
     const int first = linux_daemon_lock_instance(statePath, why, sizeof(why));
     if (first < 0) return false;
     const int duplicate = linux_daemon_lock_instance(statePath, why, sizeof(why));
-    const bool duplicateRefused = duplicate < 0 && strstr(why, "instance lock");
+    // errno names the refusal: the shutdown verb reads EWOULDBLOCK as "a
+    // daemon is running" (linux_boot_end_mark_shutdown).
+    const bool duplicateRefused = duplicate < 0 && errno == EWOULDBLOCK &&
+        strstr(why, "instance lock");
     if (duplicate >= 0) close(duplicate);
     close(first);
     const int replacement = linux_daemon_lock_instance(statePath, why, sizeof(why));
@@ -197,6 +200,78 @@ static int run_boot_end_record_fixture() {
             linux_boot_end_record_load(path, &loaded, why, sizeof(why)) != -1) failure = 31;
     }
     unlink(path);
+    return failure;
+}
+
+// greencurve-boot-end.service's verb over the real lock and store
+// (linux_boot_end_mark_shutdown): nothing to do without a record; nothing
+// recorded while a daemon holds the instance lock; this boot's APPLIED becomes
+// SHUTDOWN at 0600 once the lock is free; another boot's evidence and an
+// unreadable record stay; and the active-settings presence check.
+static int run_boot_end_shutdown_fixture(const char* statePath) {
+    char record[4200]{}, message[384]{}, why[256]{};
+    snprintf(record, sizeof(record), "%s/boot-end.bin", fixtureRoot);
+    unlink(record);
+    if (linux_boot_end_mark_shutdown(statePath, record, "boot-x", message, sizeof(message)) !=
+            LINUX_BOOT_END_SHUTDOWN_NOTHING_APPLIED || access(record, F_OK) == 0) return 32;
+    LinuxBootEndRecord applied{}, loaded{};
+    linux_boot_end_record_initialize(&applied, "boot-x", LINUX_BOOT_END_APPLIED);
+    if (!linux_boot_end_record_store(record, &applied, why, sizeof(why))) return 33;
+    int failure = 0;
+    const int daemon = linux_daemon_lock_instance(statePath, why, sizeof(why));
+    if (daemon < 0) failure = 33;
+    else {
+        if (linux_boot_end_mark_shutdown(statePath, record, "boot-x", message, sizeof(message)) !=
+                LINUX_BOOT_END_SHUTDOWN_DAEMON_RUNNING || !strstr(message, "instance lock") ||
+            linux_boot_end_record_load(record, &loaded, why, sizeof(why)) != 1 ||
+            loaded.state != LINUX_BOOT_END_APPLIED) failure = 33;
+        close(daemon);
+    }
+    struct stat st{};
+    if (!failure &&
+        (linux_boot_end_mark_shutdown(statePath, record, "boot-x", message, sizeof(message)) !=
+             LINUX_BOOT_END_SHUTDOWN_RECORDED ||
+         linux_boot_end_record_load(record, &loaded, why, sizeof(why)) != 1 ||
+         loaded.state != LINUX_BOOT_END_SHUTDOWN || strcmp(loaded.bootId, "boot-x") ||
+         stat(record, &st) != 0 || (st.st_mode & 0777) != 0600)) failure = 34;
+    // The lock is not left held: a daemon can start right after.
+    if (!failure) {
+        const int next = linux_daemon_lock_instance(statePath, why, sizeof(why));
+        if (next < 0) failure = 34;
+        else close(next);
+    }
+    if (!failure &&
+        (linux_boot_end_mark_shutdown(statePath, record, "boot-x", message, sizeof(message)) !=
+             LINUX_BOOT_END_SHUTDOWN_NOTHING_APPLIED ||
+         linux_boot_end_mark_shutdown(statePath, record, "boot-y", message, sizeof(message)) !=
+             LINUX_BOOT_END_SHUTDOWN_NOTHING_APPLIED)) failure = 35;
+    if (!failure &&
+        (!linux_boot_end_record_store(record, &applied, why, sizeof(why)) ||
+         linux_boot_end_mark_shutdown(statePath, record, "boot-y", message, sizeof(message)) !=
+             LINUX_BOOT_END_SHUTDOWN_OTHER_BOOT ||
+         linux_boot_end_record_load(record, &loaded, why, sizeof(why)) != 1 ||
+         memcmp(&loaded, &applied, sizeof(loaded)))) failure = 35;
+    if (!failure &&
+        (chmod(record, 0644) != 0 ||
+         linux_boot_end_mark_shutdown(statePath, record, "boot-x", message, sizeof(message)) !=
+             LINUX_BOOT_END_SHUTDOWN_UNREADABLE ||
+         chmod(record, 0600) != 0 ||
+         linux_boot_end_record_load(record, &loaded, why, sizeof(why)) != 1 ||
+         loaded.state != LINUX_BOOT_END_APPLIED)) failure = 36;
+    unlink(record);
+    if (!failure) {
+        char missing[4200]{}, notDir[4200]{};
+        snprintf(missing, sizeof(missing), "%s/no-active.bin", fixtureRoot);
+        snprintf(notDir, sizeof(notDir), "%s/not-a-dir/active.bin", record);
+        const int fd = open(record, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+        if (fd >= 0) close(fd);
+        // Present, absent, and undecidable (counts as present: a doubt arms).
+        if (fd < 0 || !linux_boot_end_active_settings_recorded(record) ||
+            linux_boot_end_active_settings_recorded(missing) ||
+            !linux_boot_end_active_settings_recorded(notDir) ||
+            !linux_boot_end_active_settings_recorded(nullptr)) failure = 37;
+        unlink(record);
+    }
     return failure;
 }
 
@@ -247,7 +322,8 @@ int main() {
     if (linux_daemon_state_load(scratch.path, &loaded, why, sizeof(why), &migrated) != LINUX_DAEMON_STATE_INVALID_REMOVED ||
         access(scratch.path, F_OK) == 0) return 11;
     if (const int bootEnd = run_boot_end_record_fixture()) return bootEnd;
+    if (const int shutdown = run_boot_end_shutdown_fixture(scratch.path)) return shutdown;
     puts("Linux daemon state files: instance lock, frozen migration, durable coverage, "
-         "boot-end record and invalid-record rejection passed");
+         "boot-end record, shutdown verb and invalid-record rejection passed");
     return run_install_files_fixture(scratch.path);
 }

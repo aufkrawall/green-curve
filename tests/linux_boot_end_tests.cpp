@@ -2,15 +2,20 @@
 // SPDX-License-Identifier: MIT
 //
 // The Linux cross-boot pause (linux_boot_end_policy.h) and its daemon hooks
-// (linux_boot_end_runtime.h), assertion codes 15040-15079.
+// (linux_boot_end_runtime.h), assertion codes 15040-15079 and 15084-15097.
 //
 // The per-boot crash-loop guard reset its attempt counter at every new
 // boot_id, so a setting that ended a boot soon after the start-time replay was
-// applied again at every boot.  15040-15051 pin the record and the start
-// decision, 15052-15057 the transitions, 15058-15061 whole boot sequences over
-// a pure in-memory disk (a normal reboot must never pause), 15062-15064 the
-// lockout and the notice clients already show, and 15065-15079 the production
-// hooks over fixture I/O.
+// applied again at every boot.  A graceful daemon stop keeps the clocks, so the
+// record tracks the boot and its orderly end is written by
+// greencurve-boot-end.service's stop, never by the daemon.  15040-15051 and
+// 15084-15085 pin the record and the start decision, 15052-15057 the
+// transitions and the shutdown plan, 15058-15061 and 15086-15090 whole boot
+// sequences over a pure in-memory disk (a normal reboot must never pause; a
+// manual daemon stop, a mid-boot unit stop and an upgrade's first start must
+// not hide a boot that ended with settings applied), 15062-15064 the lockout
+// and the notice clients already show, and 15065-15079 and 15091-15097 the
+// production hooks over fixture I/O.
 
 #include <initializer_list>
 #include <stdio.h>
@@ -33,41 +38,60 @@ LinuxBootEndRecord make_record(const char* bootId, gc_u32 state) {
 }
 
 LinuxBootEndStartPlan plan_for(const LinuxBootEndRecord& record, const char* current) {
-    return linux_boot_end_start_plan(LINUX_BOOT_END_LOAD_VALID, &record, current);
+    return linux_boot_end_start_plan(LINUX_BOOT_END_LOAD_VALID, &record, current, nullptr);
 }
 
-// One daemon process over a pure "disk": start, optional writes, optional
-// orderly stop.  Returns the start plan this process saw.
+LinuxBootEndHistory history_of(bool activeSettings, bool guardUnclean) {
+    LinuxBootEndHistory history = {};
+    history.activeSettingsRecorded = activeSettings;
+    history.guardShowsUncleanBoot = guardUnclean;
+    return history;
+}
+
+// The daemon processes and the shutdown unit of a machine over a pure "disk".
 struct PureDisk {
     bool present;
     LinuxBootEndRecord record;
 };
 
+LinuxBootEndLoad pure_load(const PureDisk* disk) {
+    return disk->present ? LINUX_BOOT_END_LOAD_VALID : LINUX_BOOT_END_LOAD_ABSENT;
+}
+
+void pure_put(PureDisk* disk, LinuxBootEndTracker* tracker, const LinuxBootEndRecord& record) {
+    disk->present = true;
+    disk->record = record;
+    if (tracker) linux_boot_end_note_stored(tracker, &record);
+}
+
+// A daemon start, as daemon_boot_end_check_at_start() runs it.
 LinuxBootEndStartPlan pure_start(PureDisk* disk, LinuxBootEndTracker* tracker,
-                                 const char* boot) {
+                                 const char* boot, const LinuxBootEndHistory* history = nullptr) {
     linux_boot_end_tracker_begin(tracker, boot);
     const LinuxBootEndStartPlan plan = linux_boot_end_start_plan(
-        disk->present ? LINUX_BOOT_END_LOAD_VALID : LINUX_BOOT_END_LOAD_ABSENT,
-        &disk->record, tracker->currentBootId);
+        pure_load(disk), &disk->record, tracker->currentBootId, history);
     tracker->state = plan.adoptedState;
-    if (plan.pauseAutoRestore) {
-        LinuxBootEndRecord released = {};
-        if (linux_boot_end_plan_release(tracker, &released)) {
-            disk->present = true;
-            disk->record = released;
-            linux_boot_end_note_stored(tracker, &released);
-        }
-    }
+    LinuxBootEndRecord record = {};
+    if (linux_boot_end_plan_arm(tracker, &plan, &record)) pure_put(disk, tracker, record);
+    if (plan.pauseAutoRestore && linux_boot_end_plan_release(tracker, &record))
+        pure_put(disk, tracker, record);
     return plan;
 }
 
 void pure_store(PureDisk* disk, LinuxBootEndTracker* tracker,
                 bool (*planner)(const LinuxBootEndTracker*, LinuxBootEndRecord*)) {
     LinuxBootEndRecord record = {};
-    if (!planner(tracker, &record)) return;
-    disk->present = true;
-    disk->record = record;
-    linux_boot_end_note_stored(tracker, &record);
+    if (planner(tracker, &record)) pure_put(disk, tracker, record);
+}
+
+// greencurve-boot-end.service stopping at the end of `boot`.  Separate process:
+// it sees the disk only, never a daemon's tracker.
+LinuxBootEndShutdownOutcome pure_shutdown(PureDisk* disk, const char* boot) {
+    LinuxBootEndRecord record = {};
+    const LinuxBootEndShutdownOutcome outcome = linux_boot_end_plan_shutdown(
+        pure_load(disk), &disk->record, boot, &record);
+    if (outcome == LINUX_BOOT_END_SHUTDOWN_RECORDED) pure_put(disk, nullptr, record);
+    return outcome;
 }
 
 int run_pure() {
@@ -98,55 +122,107 @@ int run_pure() {
         if (linux_boot_end_record_valid(&unterminated)) return 15044;
         char longId[80] = {};
         memset(longId, 'b', sizeof(longId) - 1);
-        LinuxBootEndRecord truncated = make_record(longId, LINUX_BOOT_END_STOPPED);
+        LinuxBootEndRecord truncated = make_record(longId, LINUX_BOOT_END_SHUTDOWN);
         if (!linux_boot_end_record_valid(&truncated) ||
             strlen(truncated.bootId) != LINUX_BOOT_ID_MAX - 1) return 15045;
     }
 
     // --- the start decision ------------------------------------------------
     LinuxBootEndStartPlan plan = linux_boot_end_start_plan(
-        LINUX_BOOT_END_LOAD_ABSENT, nullptr, "boot-b");
+        LINUX_BOOT_END_LOAD_ABSENT, nullptr, "boot-b", nullptr);
     if (plan.verdict != LINUX_BOOT_END_VERDICT_NO_RECORD || plan.pauseAutoRestore ||
-        plan.adoptedState != LINUX_BOOT_END_NONE) return 15046;
+        plan.armNow || plan.adoptedState != LINUX_BOOT_END_NONE) return 15046;
+    {
+        // No record: settings an older build applied are armed; an older
+        // build's guard showing an unclean boot pauses, and wins over arming.
+        const LinuxBootEndHistory active = history_of(true, false);
+        const LinuxBootEndHistory unclean = history_of(true, true);
+        const LinuxBootEndHistory nothing = history_of(false, false);
+        LinuxBootEndStartPlan armed = linux_boot_end_start_plan(
+            LINUX_BOOT_END_LOAD_ABSENT, nullptr, "boot-b", &active);
+        LinuxBootEndStartPlan paused = linux_boot_end_start_plan(
+            LINUX_BOOT_END_LOAD_ABSENT, nullptr, "boot-b", &unclean);
+        LinuxBootEndStartPlan quiet = linux_boot_end_start_plan(
+            LINUX_BOOT_END_LOAD_ABSENT, nullptr, "boot-b", &nothing);
+        if (armed.verdict != LINUX_BOOT_END_VERDICT_NO_RECORD || !armed.armNow ||
+            armed.pauseAutoRestore ||
+            paused.verdict != LINUX_BOOT_END_VERDICT_GUARD_SHOWS_UNCLEAN_BOOT ||
+            !paused.pauseAutoRestore || paused.armNow ||
+            quiet.armNow || quiet.pauseAutoRestore) return 15046;
+        // History answers only for an absent record: a record that exists is
+        // judged on its own, whatever the guard or the active record say.
+        LinuxBootEndStartPlan recorded = linux_boot_end_start_plan(LINUX_BOOT_END_LOAD_VALID,
+            &record, "boot-a", &unclean);
+        const LinuxBootEndRecord shutdownRecord = make_record("boot-a", LINUX_BOOT_END_SHUTDOWN);
+        LinuxBootEndStartPlan clean = linux_boot_end_start_plan(LINUX_BOOT_END_LOAD_VALID,
+            &shutdownRecord, "boot-b", &unclean);
+        if (recorded.pauseAutoRestore || recorded.armNow || clean.pauseAutoRestore ||
+            clean.armNow) return 15046;
+    }
     // Fails closed: a record that exists but cannot be trusted pauses.
-    plan = linux_boot_end_start_plan(LINUX_BOOT_END_LOAD_UNREADABLE, nullptr, "boot-b");
+    plan = linux_boot_end_start_plan(LINUX_BOOT_END_LOAD_UNREADABLE, nullptr, "boot-b", nullptr);
     LinuxBootEndRecord bad = record;
     bad.checksum ^= 1;
     LinuxBootEndStartPlan badPlan = plan_for(bad, "boot-b");
     if (plan.verdict != LINUX_BOOT_END_VERDICT_RECORD_UNREADABLE || !plan.pauseAutoRestore ||
         badPlan.verdict != LINUX_BOOT_END_VERDICT_RECORD_UNREADABLE ||
-        !badPlan.pauseAutoRestore) return 15047;
+        !badPlan.pauseAutoRestore || plan.armNow || badPlan.armNow) return 15047;
     // A restart inside the boot is the per-boot guard's case; the record's
-    // state is adopted so the next write or stop knows what is on disk.
+    // state is adopted so the next write knows what is on disk.  A SHUTDOWN of
+    // this very boot means the unit stopped while the boot went on: re-armed.
     plan = plan_for(record, "boot-a");
-    LinuxBootEndStartPlan stoppedSame = plan_for(make_record("boot-a", LINUX_BOOT_END_STOPPED), "boot-a");
+    LinuxBootEndStartPlan shutdownSame = plan_for(make_record("boot-a", LINUX_BOOT_END_SHUTDOWN), "boot-a");
+    LinuxBootEndStartPlan releasedSame = plan_for(make_record("boot-a", LINUX_BOOT_END_RELEASED), "boot-a");
     if (plan.verdict != LINUX_BOOT_END_VERDICT_SAME_BOOT || plan.pauseAutoRestore ||
-        plan.adoptedState != LINUX_BOOT_END_APPLIED ||
-        stoppedSame.adoptedState != LINUX_BOOT_END_STOPPED || stoppedSame.pauseAutoRestore)
+        plan.adoptedState != LINUX_BOOT_END_APPLIED || plan.armNow ||
+        shutdownSame.adoptedState != LINUX_BOOT_END_SHUTDOWN || shutdownSame.pauseAutoRestore ||
+        !shutdownSame.armNow || releasedSame.armNow || releasedSame.pauseAutoRestore)
         return 15048;
     // The pause: another boot ended with settings applied.
     plan = plan_for(record, "boot-b");
     if (plan.verdict != LINUX_BOOT_END_VERDICT_PREVIOUS_BOOT_APPLIED ||
-        !plan.pauseAutoRestore || plan.adoptedState != LINUX_BOOT_END_NONE) return 15049;
-    // A boot whose daemon stopped in order, or held nothing, never pauses.
-    for (gc_u32 state : {(gc_u32)LINUX_BOOT_END_STOPPED, (gc_u32)LINUX_BOOT_END_RELEASED}) {
+        !plan.pauseAutoRestore || plan.adoptedState != LINUX_BOOT_END_NONE || plan.armNow)
+        return 15049;
+    // A boot that shut down in order, or held nothing, never pauses.
+    for (gc_u32 state : {(gc_u32)LINUX_BOOT_END_SHUTDOWN, (gc_u32)LINUX_BOOT_END_RELEASED}) {
         plan = plan_for(make_record("boot-a", state), "boot-b");
         if (plan.verdict != LINUX_BOOT_END_VERDICT_PREVIOUS_BOOT_CLEAN ||
-            plan.pauseAutoRestore || plan.adoptedState != LINUX_BOOT_END_NONE) return 15050;
+            plan.pauseAutoRestore || plan.adoptedState != LINUX_BOOT_END_NONE || plan.armNow)
+            return 15050;
     }
     // An unknown boot id never proves "same boot"; with settings applied that
     // pauses, without them it does not.  A prefix is not the same boot.
     plan = plan_for(make_record("", LINUX_BOOT_END_APPLIED), "boot-b");
     LinuxBootEndStartPlan unknownCurrent = plan_for(record, "");
     LinuxBootEndStartPlan nullCurrent = plan_for(record, nullptr);
-    LinuxBootEndStartPlan bothUnknownClean = plan_for(make_record("", LINUX_BOOT_END_STOPPED), "");
+    LinuxBootEndStartPlan bothUnknownClean = plan_for(make_record("", LINUX_BOOT_END_SHUTDOWN), "");
     LinuxBootEndStartPlan prefix = plan_for(record, "boot-a2");
     if (plan.verdict != LINUX_BOOT_END_VERDICT_BOOT_UNKNOWN_APPLIED || !plan.pauseAutoRestore ||
         unknownCurrent.verdict != LINUX_BOOT_END_VERDICT_BOOT_UNKNOWN_APPLIED ||
         !unknownCurrent.pauseAutoRestore || !nullCurrent.pauseAutoRestore ||
-        bothUnknownClean.pauseAutoRestore ||
+        bothUnknownClean.pauseAutoRestore || bothUnknownClean.armNow ||
         bothUnknownClean.verdict != LINUX_BOOT_END_VERDICT_PREVIOUS_BOOT_CLEAN ||
         prefix.verdict != LINUX_BOOT_END_VERDICT_PREVIOUS_BOOT_APPLIED) return 15051;
+
+    // --- an older build's guard ---------------------------------------------
+    {
+        LinuxAutoRestoreGuard guard = {};
+        gc_strlcpy(guard.bootId, sizeof(guard.bootId), "boot-a");
+        if (linux_boot_end_guard_shows_unclean_boot(&guard, "boot-b") ||  // no attempts
+            linux_boot_end_guard_shows_unclean_boot(nullptr, "boot-b")) return 15085;
+        guard.startAttempts = 1;
+        if (!linux_boot_end_guard_shows_unclean_boot(&guard, "boot-b") ||
+            !linux_boot_end_guard_shows_unclean_boot(&guard, "boot-a2") ||
+            linux_boot_end_guard_shows_unclean_boot(&guard, "boot-a") ||  // this boot: per-boot guard's case
+            linux_boot_end_guard_shows_unclean_boot(&guard, "") ||
+            linux_boot_end_guard_shows_unclean_boot(&guard, nullptr)) return 15085;
+        LinuxAutoRestoreGuard anonymous = guard;
+        anonymous.bootId[0] = 0;
+        if (linux_boot_end_guard_shows_unclean_boot(&anonymous, "boot-b")) return 15085;
+        // Read before the adopt: afterwards the count belongs to this boot.
+        linux_auto_restore_guard_adopt_boot(&guard, "boot-b");
+        if (linux_boot_end_guard_shows_unclean_boot(&guard, "boot-b")) return 15085;
+    }
 
     // --- transitions -------------------------------------------------------
     LinuxBootEndTracker tracker = {};
@@ -157,41 +233,88 @@ int run_pure() {
     linux_boot_end_note_stored(&tracker, &out);
     // Once per boot and process, not per write.
     if (linux_boot_end_plan_write(&tracker, &out)) return 15053;
-    if (!linux_boot_end_plan_clean_stop(&tracker, &out) || out.state != LINUX_BOOT_END_STOPPED ||
-        strcmp(out.bootId, "boot-b")) return 15054;
+    // The shutdown unit turns this boot's APPLIED into SHUTDOWN ...
+    LinuxBootEndRecord applied = out;
+    if (linux_boot_end_plan_shutdown(LINUX_BOOT_END_LOAD_VALID, &applied, "boot-b", &out) !=
+            LINUX_BOOT_END_SHUTDOWN_RECORDED || out.state != LINUX_BOOT_END_SHUTDOWN ||
+        strcmp(out.bootId, "boot-b") || !linux_boot_end_record_valid(&out)) return 15054;
+    // ... and nothing else: no record, nothing applied, already recorded,
+    // another boot's evidence (kept), unknown ids (kept), a damaged record.
+    {
+        LinuxBootEndRecord scratch = {};
+        const LinuxBootEndRecord shutdown = out;
+        LinuxBootEndRecord damaged = applied;
+        damaged.checksum ^= 1;
+        struct Case { LinuxBootEndLoad load; LinuxBootEndRecord record; const char* boot;
+                      LinuxBootEndShutdownOutcome want; };
+        const Case cases[] = {
+            {LINUX_BOOT_END_LOAD_ABSENT, {}, "boot-b", LINUX_BOOT_END_SHUTDOWN_NOTHING_APPLIED},
+            {LINUX_BOOT_END_LOAD_VALID, make_record("boot-b", LINUX_BOOT_END_RELEASED), "boot-b",
+             LINUX_BOOT_END_SHUTDOWN_NOTHING_APPLIED},
+            {LINUX_BOOT_END_LOAD_VALID, shutdown, "boot-b", LINUX_BOOT_END_SHUTDOWN_NOTHING_APPLIED},
+            {LINUX_BOOT_END_LOAD_VALID, make_record("boot-a", LINUX_BOOT_END_APPLIED), "boot-b",
+             LINUX_BOOT_END_SHUTDOWN_OTHER_BOOT},
+            {LINUX_BOOT_END_LOAD_VALID, make_record("boot-a", LINUX_BOOT_END_RELEASED), "boot-b",
+             LINUX_BOOT_END_SHUTDOWN_NOTHING_APPLIED},
+            {LINUX_BOOT_END_LOAD_VALID, make_record("", LINUX_BOOT_END_APPLIED), "",
+             LINUX_BOOT_END_SHUTDOWN_OTHER_BOOT},
+            {LINUX_BOOT_END_LOAD_VALID, applied, "", LINUX_BOOT_END_SHUTDOWN_OTHER_BOOT},
+            {LINUX_BOOT_END_LOAD_VALID, damaged, "boot-b", LINUX_BOOT_END_SHUTDOWN_UNREADABLE},
+            {LINUX_BOOT_END_LOAD_UNREADABLE, {}, "boot-b", LINUX_BOOT_END_SHUTDOWN_UNREADABLE},
+        };
+        for (const Case& c : cases) {
+            scratch = {};
+            if (linux_boot_end_plan_shutdown(c.load, &c.record, c.boot, &scratch) != c.want ||
+                scratch.magic != 0) return 15055;
+        }
+        if (linux_boot_end_plan_shutdown(LINUX_BOOT_END_LOAD_VALID, &applied, "boot-b", nullptr) !=
+            LINUX_BOOT_END_SHUTDOWN_FAILED) return 15055;
+    }
+    // A same-boot daemon that writes after the unit recorded SHUTDOWN re-arms.
     linux_boot_end_note_stored(&tracker, &out);
-    if (linux_boot_end_plan_clean_stop(&tracker, &out)) return 15055;
-    // A same-boot restart that writes again re-arms the record.
-    if (!linux_boot_end_plan_write(&tracker, &out)) return 15056;
-    // A record of another boot (tracker NONE) is never marked clean; a release
-    // replaces anything but its own state.
+    if (!linux_boot_end_plan_write(&tracker, &out) || out.state != LINUX_BOOT_END_APPLIED)
+        return 15056;
+    // A release replaces anything but its own state.
     LinuxBootEndTracker other = {};
     linux_boot_end_tracker_begin(&other, "boot-c");
     LinuxBootEndRecord released = {};
-    if (linux_boot_end_plan_clean_stop(&other, &out) ||
-        !linux_boot_end_plan_release(&other, &released) ||
+    if (!linux_boot_end_plan_release(&other, &released) ||
         released.state != LINUX_BOOT_END_RELEASED || strcmp(released.bootId, "boot-c")) return 15057;
     linux_boot_end_note_stored(&other, &released);
     if (linux_boot_end_plan_release(&other, &out) ||
-        linux_boot_end_plan_write(nullptr, &out) || linux_boot_end_plan_clean_stop(&other, nullptr))
-        return 15057;
+        linux_boot_end_plan_write(nullptr, &out)) return 15057;
+    {
+        // The arm asked for by a plan: once, and never over APPLIED.
+        LinuxBootEndTracker t = {};
+        linux_boot_end_tracker_begin(&t, "boot-d");
+        LinuxBootEndStartPlan arm = {};
+        if (linux_boot_end_plan_arm(&t, &arm, &out) || linux_boot_end_plan_arm(&t, nullptr, &out))
+            return 15084;
+        arm.armNow = true;
+        if (!linux_boot_end_plan_arm(&t, &arm, &out) || out.state != LINUX_BOOT_END_APPLIED ||
+            strcmp(out.bootId, "boot-d")) return 15084;
+        linux_boot_end_note_stored(&t, &out);
+        if (linux_boot_end_plan_arm(&t, &arm, &out)) return 15084;
+    }
 
     // --- whole boots -------------------------------------------------------
     {
-        // A normal reboot: write, orderly stop, next boot.  Never pauses.
+        // A normal reboot: write, orderly shutdown, next boot.  Never pauses.
         PureDisk disk = {};
         LinuxBootEndTracker t = {};
         if (pure_start(&disk, &t, "boot-1").pauseAutoRestore) return 15058;
         pure_store(&disk, &t, linux_boot_end_plan_write);
-        pure_store(&disk, &t, linux_boot_end_plan_clean_stop);
-        // `systemctl restart` in the same boot, then a normal reboot.
-        if (pure_start(&disk, &t, "boot-1").pauseAutoRestore) return 15058;
-        pure_store(&disk, &t, linux_boot_end_plan_write);
-        pure_store(&disk, &t, linux_boot_end_plan_clean_stop);
+        if (pure_shutdown(&disk, "boot-1") != LINUX_BOOT_END_SHUTDOWN_RECORDED) return 15058;
         if (pure_start(&disk, &t, "boot-2").pauseAutoRestore) return 15058;
-        // A boot that wrote nothing stops in order and the next one is quiet.
-        pure_store(&disk, &t, linux_boot_end_plan_clean_stop);
+        // `systemctl restart` in the same boot, then a normal reboot.
+        pure_store(&disk, &t, linux_boot_end_plan_write);
+        if (pure_start(&disk, &t, "boot-2").pauseAutoRestore) return 15058;
+        pure_store(&disk, &t, linux_boot_end_plan_write);
+        pure_shutdown(&disk, "boot-2");
         if (pure_start(&disk, &t, "boot-3").pauseAutoRestore) return 15058;
+        // A boot that wrote nothing shuts down and the next one is quiet.
+        if (pure_shutdown(&disk, "boot-3") != LINUX_BOOT_END_SHUTDOWN_NOTHING_APPLIED ||
+            pure_start(&disk, &t, "boot-4").pauseAutoRestore) return 15058;
     }
     {
         // The loop this exists for: the boot ends with settings applied.
@@ -206,8 +329,8 @@ int run_pure() {
         if (!pure_start(&disk, &t, "boot-2").pauseAutoRestore ||
             disk.record.state != LINUX_BOOT_END_RELEASED ||
             strcmp(disk.record.bootId, "boot-2")) return 15059;
-        pure_store(&disk, &t, linux_boot_end_plan_clean_stop);
-        if (pure_start(&disk, &t, "boot-3").pauseAutoRestore) return 15059;
+        if (pure_shutdown(&disk, "boot-2") != LINUX_BOOT_END_SHUTDOWN_NOTHING_APPLIED ||
+            pure_start(&disk, &t, "boot-3").pauseAutoRestore) return 15059;
     }
     {
         // A Reset before the boot ended: nothing was applied, so no pause.
@@ -222,16 +345,81 @@ int run_pure() {
         if (!pure_start(&disk, &t, "boot-3").pauseAutoRestore) return 15060;
     }
     {
-        // A restart in the boot after an orderly stop that then writes and
-        // dies with the machine still pauses the next boot.
+        // A restart in the boot after the unit recorded SHUTDOWN, that then
+        // writes and dies with the machine, still pauses the next boot.
         PureDisk disk = {};
         LinuxBootEndTracker t = {};
         pure_start(&disk, &t, "boot-1");
         pure_store(&disk, &t, linux_boot_end_plan_write);
-        pure_store(&disk, &t, linux_boot_end_plan_clean_stop);
+        pure_shutdown(&disk, "boot-1");
         pure_start(&disk, &t, "boot-1");
         pure_store(&disk, &t, linux_boot_end_plan_write);
         if (!pure_start(&disk, &t, "boot-2").pauseAutoRestore) return 15061;
+    }
+    {
+        // `systemctl stop greencurve` keeps the clocks: the daemon's stop
+        // records nothing, so a hang later in that boot pauses the next one ...
+        PureDisk disk = {};
+        LinuxBootEndTracker t = {};
+        pure_start(&disk, &t, "boot-1");
+        pure_store(&disk, &t, linux_boot_end_plan_write);
+        // (the daemon stops here; there is no daemon stop hook to run)
+        if (disk.record.state != LINUX_BOOT_END_APPLIED ||
+            !pure_start(&disk, &t, "boot-2").pauseAutoRestore) return 15086;
+        // ... and a normal reboot after it does not, although no daemon was
+        // running: the shutdown unit judges the disk, not a daemon.
+        pure_store(&disk, &t, linux_boot_end_plan_write);
+        if (pure_shutdown(&disk, "boot-2") != LINUX_BOOT_END_SHUTDOWN_RECORDED ||
+            pure_start(&disk, &t, "boot-3").pauseAutoRestore) return 15086;
+    }
+    {
+        // The unit stopped mid-boot (by hand) and the daemon started again
+        // without writing: the start re-arms, so the boot ending in a hang
+        // still pauses.  Without the arm the record would say SHUTDOWN.
+        PureDisk disk = {};
+        LinuxBootEndTracker t = {};
+        pure_start(&disk, &t, "boot-1");
+        pure_store(&disk, &t, linux_boot_end_plan_write);
+        pure_shutdown(&disk, "boot-1");
+        LinuxBootEndStartPlan restart = pure_start(&disk, &t, "boot-1");
+        if (!restart.armNow || disk.record.state != LINUX_BOOT_END_APPLIED ||
+            t.state != LINUX_BOOT_END_APPLIED) return 15087;
+        if (!pure_start(&disk, &t, "boot-2").pauseAutoRestore) return 15087;
+    }
+    {
+        // An upgrade's first start, the daemon restarted inside the boot an
+        // older build applied settings in: armed, so that boot ending in a
+        // hang pauses the next, and ending normally does not.
+        const LinuxBootEndHistory active = history_of(true, false);
+        PureDisk disk = {};
+        LinuxBootEndTracker t = {};
+        if (pure_start(&disk, &t, "boot-1", &active).pauseAutoRestore ||
+            disk.record.state != LINUX_BOOT_END_APPLIED) return 15088;
+        if (!pure_start(&disk, &t, "boot-2", &active).pauseAutoRestore) return 15088;
+        PureDisk clean = {};
+        pure_start(&clean, &t, "boot-1", &active);
+        pure_shutdown(&clean, "boot-1");
+        if (pure_start(&clean, &t, "boot-2", &active).pauseAutoRestore) return 15088;
+    }
+    {
+        // An upgrade's first start after a boot an older build's replay did not
+        // survive: paused, and the record it leaves answers every later start.
+        const LinuxBootEndHistory unclean = history_of(true, true);
+        PureDisk disk = {};
+        LinuxBootEndTracker t = {};
+        if (!pure_start(&disk, &t, "boot-2", &unclean).pauseAutoRestore ||
+            !disk.present || disk.record.state != LINUX_BOOT_END_RELEASED) return 15089;
+        if (pure_start(&disk, &t, "boot-3", &unclean).pauseAutoRestore) return 15089;
+    }
+    {
+        // A first install: nothing to arm, nothing to pause; the first Apply
+        // arms the record as usual.
+        const LinuxBootEndHistory nothing = history_of(false, false);
+        PureDisk disk = {};
+        LinuxBootEndTracker t = {};
+        if (pure_start(&disk, &t, "boot-1", &nothing).pauseAutoRestore || disk.present) return 15090;
+        pure_store(&disk, &t, linux_boot_end_plan_write);
+        if (!disk.present || !pure_start(&disk, &t, "boot-2").pauseAutoRestore) return 15090;
     }
 
     // --- the lockout and its notice ------------------------------------------
@@ -272,12 +460,13 @@ int run_pure() {
 #define linux_boot_end_record_load fixture_record_load
 #define linux_boot_end_record_store fixture_record_store
 #define linux_daemon_guard_store fixture_guard_store
+#define linux_boot_end_active_settings_recorded fixture_active_settings_recorded
 namespace linux_boot_end_fixture {
 static LinuxGpuController ctl;
 static LinuxBootEndRecord disk;
 static int diskLoad;  // 0 absent, 1 valid, -1 unreadable
-static bool recordStoreFails, guardStoreFails, bootIdKnown;
-static int events, recordStores, guardStores, lastRecordEvent, lastGuardEvent;
+static bool recordStoreFails, guardStoreFails, bootIdKnown, activeSettings;
+static int events, recordStores, guardStores, lastRecordEvent, lastGuardEvent, presenceQueries;
 static char bootId[LINUX_BOOT_ID_MAX];
 static LinuxAutoRestoreGuard persistedGuard;
 static void dlog(const char*, ...) {}
@@ -316,27 +505,48 @@ static bool linux_daemon_guard_store(const char*, const LinuxAutoRestoreGuard* g
     persistedGuard = *guard;
     return true;
 }
+static bool linux_boot_end_active_settings_recorded(const char*) {
+    ++presenceQueries;
+    return activeSettings;
+}
 #define GC_DAEMON_BOOT_END_FILE "fixture-boot-end"
 #define GC_DAEMON_GUARD_FILE "fixture-guard"
+#define GC_DAEMON_STATE_FILE "fixture-active"
 #include "linux_boot_end_runtime.h"
 #undef GC_DAEMON_BOOT_END_FILE
 #undef GC_DAEMON_GUARD_FILE
+#undef GC_DAEMON_STATE_FILE
 
 // A new daemon process in `boot` (empty: boot_id unreadable).  The guard is
 // the one the previous process persisted, as load_auto_restore_guard_at_boot
-// would read it.
-static void start_process(const char* boot) {
+// would read it; `guardUnclean` is what that load would have captured.
+static void start_process(const char* boot, bool guardUnclean = false) {
     linux_gpu_controller_init(&ctl);
     ctl.autoRestoreGuard = persistedGuard;
+    ctl.bootEndGuardShowsUncleanBoot = guardUnclean;
     bootIdKnown = boot && boot[0];
     gc_strlcpy(bootId, sizeof(bootId), boot ? boot : "");
     recordStoreFails = guardStoreFails = false;
-    events = recordStores = guardStores = lastRecordEvent = lastGuardEvent = 0;
+    events = recordStores = guardStores = lastRecordEvent = lastGuardEvent = presenceQueries = 0;
 }
 static void reset_disk() {
     disk = {};
     diskLoad = 0;
     persistedGuard = {};
+    activeSettings = false;
+}
+// greencurve-boot-end.service stopping at the end of `boot`, over the same
+// fixture disk (the verb's I/O half is in linux_daemon_state_regression.cpp).
+static LinuxBootEndShutdownOutcome shutdown_unit(const char* boot) {
+    LinuxBootEndRecord out = {};
+    const LinuxBootEndLoad load = diskLoad > 0 ? LINUX_BOOT_END_LOAD_VALID
+        : diskLoad == 0 ? LINUX_BOOT_END_LOAD_ABSENT : LINUX_BOOT_END_LOAD_UNREADABLE;
+    const LinuxBootEndShutdownOutcome outcome = linux_boot_end_plan_shutdown(load, &disk, boot, &out);
+    if (outcome == LINUX_BOOT_END_SHUTDOWN_RECORDED) {
+        disk = out;
+        diskLoad = 1;
+    }
+    return outcome;
 }
 
 static int run() {
@@ -353,8 +563,9 @@ static int run() {
     // The second write in the same process does not touch the disk again.
     if (!daemon_boot_end_note_write(ctl, "boot restore-last", err, sizeof(err)) ||
         recordStores != 1) return 15066;
-    daemon_boot_end_note_clean_stop(ctl);
-    if (recordStores != 2 || disk.state != LINUX_BOOT_END_STOPPED) return 15067;
+    // The daemon has no stop hook: only the shutdown unit marks the end.
+    if (shutdown_unit("boot-a") != LINUX_BOOT_END_SHUTDOWN_RECORDED ||
+        disk.state != LINUX_BOOT_END_SHUTDOWN) return 15067;
     start_process("boot-b");
     daemon_boot_end_check_at_start(ctl);
     if (guardStores || recordStores || ctl.autoRestoreGuard.lockedOut) return 15068;
@@ -376,10 +587,9 @@ static int run() {
         LINUX_AUTO_RESTORE_DENY_LOCKED_OUT) return 15071;
     // No failure record: nothing failed, so clients show the neutral notice.
     if (ctl.autoApplyFailure.trigger != 0 || ctl.autoApplyFailure.detail[0]) return 15071;
-    // Consumed once: the orderly stop of this boot writes nothing, and the
+    // Consumed once: this boot's shutdown finds nothing applied, and the
     // next boot is not paused again by the same evidence.
-    daemon_boot_end_note_clean_stop(ctl);
-    if (recordStores != 1) return 15072;
+    if (shutdown_unit("boot-c") != LINUX_BOOT_END_SHUTDOWN_NOTHING_APPLIED) return 15072;
     persistedGuard = {};  // the user pressed Apply in between (explicit success)
     start_process("boot-d");
     daemon_boot_end_check_at_start(ctl);
@@ -387,7 +597,7 @@ static int run() {
 
     // A lockout that cannot be persisted keeps the evidence: the record is
     // not consumed, the in-memory lockout still holds this run, and the
-    // orderly stop does not paper over the other boot's record.
+    // shutdown unit does not paper over the other boot's record.
     reset_disk();
     disk = make_record("boot-a", LINUX_BOOT_END_APPLIED);
     diskLoad = 1;
@@ -396,8 +606,8 @@ static int run() {
     daemon_boot_end_check_at_start(ctl);
     if (!ctl.autoRestoreGuard.lockedOut || recordStores || disk.state != LINUX_BOOT_END_APPLIED ||
         strcmp(disk.bootId, "boot-a")) return 15073;
-    daemon_boot_end_note_clean_stop(ctl);
-    if (recordStores || disk.state != LINUX_BOOT_END_APPLIED) return 15073;
+    if (shutdown_unit("boot-b") != LINUX_BOOT_END_SHUTDOWN_OTHER_BOOT ||
+        disk.state != LINUX_BOOT_END_APPLIED || strcmp(disk.bootId, "boot-a")) return 15073;
     start_process("boot-b");
     daemon_boot_end_check_at_start(ctl);
     if (!ctl.autoRestoreGuard.lockedOut || guardStores != 1 || disk.state != LINUX_BOOT_END_RELEASED)
@@ -447,8 +657,9 @@ static int run() {
     daemon_boot_end_note_write(ctl, "boot restore-last", err, sizeof(err));
     if (recordStores) return 15078;
 
-    // Unreadable record, and an unreadable boot_id: both fail closed; a
-    // record written without a boot id still closes cleanly.
+    // Unreadable record, and an unreadable boot_id: both fail closed.  A
+    // record written without a boot id cannot be claimed by the shutdown
+    // either (an unknown id never proves "this boot"), so it pauses again.
     reset_disk();
     diskLoad = -1;
     start_process("boot-a");
@@ -464,17 +675,100 @@ static int run() {
     start_process("");
     daemon_boot_end_check_at_start(ctl);
     daemon_boot_end_note_write(ctl, "explicit apply", err, sizeof(err));
-    daemon_boot_end_note_clean_stop(ctl);
-    if (disk.state != LINUX_BOOT_END_STOPPED || disk.bootId[0]) return 15079;
+    if (shutdown_unit("") != LINUX_BOOT_END_SHUTDOWN_OTHER_BOOT ||
+        disk.state != LINUX_BOOT_END_APPLIED || disk.bootId[0]) return 15079;
     start_process("");
     daemon_boot_end_check_at_start(ctl);
-    if (ctl.autoRestoreGuard.lockedOut) return 15079;
+    if (!ctl.autoRestoreGuard.lockedOut) return 15079;
+
+    // An upgrade's first start (no record) with saved active settings arms
+    // the record at start, before any write, and only once.
+    reset_disk();
+    activeSettings = true;
+    start_process("boot-a");
+    daemon_boot_end_check_at_start(ctl);
+    if (recordStores != 1 || disk.state != LINUX_BOOT_END_APPLIED || strcmp(disk.bootId, "boot-a") ||
+        ctl.bootEnd.state != LINUX_BOOT_END_APPLIED || guardStores || ctl.autoRestoreGuard.lockedOut)
+        return 15091;
+    daemon_boot_end_note_write(ctl, "boot restore-last", err, sizeof(err));
+    if (recordStores != 1) return 15091;
+    // ... and that boot ending in a hang pauses the next one.
+    start_process("boot-b");
+    daemon_boot_end_check_at_start(ctl);
+    if (!ctl.autoRestoreGuard.lockedOut) return 15091;
+
+    // A failed arm is logged only: the tracker stays unarmed, so the next
+    // write records (or is refused) on its own.
+    reset_disk();
+    activeSettings = true;
+    start_process("boot-a");
+    recordStoreFails = true;
+    daemon_boot_end_check_at_start(ctl);
+    if (ctl.bootEnd.state != LINUX_BOOT_END_NONE || diskLoad != 0 || ctl.autoRestoreGuard.lockedOut)
+        return 15092;
+    recordStoreFails = false;
+    if (!daemon_boot_end_note_write(ctl, "explicit apply", err, sizeof(err)) ||
+        disk.state != LINUX_BOOT_END_APPLIED) return 15092;
+
+    // The shutdown unit stopped while the boot went on: the next daemon start
+    // in that boot re-arms, so a hang later still pauses.
+    reset_disk();
+    disk = make_record("boot-a", LINUX_BOOT_END_SHUTDOWN);
+    diskLoad = 1;
+    start_process("boot-a");
+    daemon_boot_end_check_at_start(ctl);
+    if (recordStores != 1 || disk.state != LINUX_BOOT_END_APPLIED ||
+        ctl.bootEnd.state != LINUX_BOOT_END_APPLIED || ctl.autoRestoreGuard.lockedOut) return 15093;
+    start_process("boot-b");
+    daemon_boot_end_check_at_start(ctl);
+    if (!ctl.autoRestoreGuard.lockedOut) return 15093;
+
+    // No record, but an older build's guard shows an unclean boot: pause,
+    // lockout durable first, then a RELEASED record so later starts are judged
+    // by the record alone.  Never armed over the pause.
+    reset_disk();
+    activeSettings = true;
+    start_process("boot-b", true);
+    daemon_boot_end_check_at_start(ctl);
+    if (!ctl.autoRestoreGuard.lockedOut || guardStores != 1 || recordStores != 1 ||
+        lastGuardEvent >= lastRecordEvent || disk.state != LINUX_BOOT_END_RELEASED ||
+        strcmp(disk.bootId, "boot-b")) return 15094;
+    // The same evidence is not consulted once a record exists.
+    persistedGuard = {};
+    start_process("boot-c", true);
+    daemon_boot_end_check_at_start(ctl);
+    if (ctl.autoRestoreGuard.lockedOut || guardStores || recordStores) return 15095;
+
+    // The active-settings presence is asked only when the record is absent.
+    reset_disk();
+    disk = make_record("boot-a", LINUX_BOOT_END_RELEASED);
+    diskLoad = 1;
+    activeSettings = true;
+    start_process("boot-b");
+    daemon_boot_end_check_at_start(ctl);
+    if (presenceQueries || recordStores) return 15096;
+    reset_disk();
+    start_process("boot-b");
+    daemon_boot_end_check_at_start(ctl);
+    if (presenceQueries != 1 || recordStores) return 15096;
+
+    // A manual daemon stop keeps APPLIED: a later normal shutdown, with no
+    // daemon running, still records the end; a hang instead pauses.
+    reset_disk();
+    start_process("boot-a");
+    daemon_boot_end_check_at_start(ctl);
+    daemon_boot_end_note_write(ctl, "explicit apply", err, sizeof(err));
+    if (disk.state != LINUX_BOOT_END_APPLIED) return 15097;
+    start_process("boot-b");
+    daemon_boot_end_check_at_start(ctl);
+    if (!ctl.autoRestoreGuard.lockedOut) return 15097;
     return 0;
 }
 } // namespace linux_boot_end_fixture
 #undef linux_boot_end_record_load
 #undef linux_boot_end_record_store
 #undef linux_daemon_guard_store
+#undef linux_boot_end_active_settings_recorded
 
 int run_linux_boot_end_tests() {
     int result = run_pure();

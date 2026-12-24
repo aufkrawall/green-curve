@@ -753,6 +753,15 @@ bool linux_boot_end_record_store(const char* path, const LinuxBootEndRecord* rec
                                  char* err, size_t errSize);
 int linux_boot_end_record_load(const char* path, LinuxBootEndRecord* record,
                                char* err, size_t errSize);
+// Whether the daemon's active-settings record exists (true also when that
+// cannot be established).  Presence only; the record itself is not read.
+bool linux_boot_end_active_settings_recorded(const char* activePath);
+// The shutdown verb's whole job, under the daemon instance lock of statePath's
+// directory; `message` gets one line for the journal.
+LinuxBootEndShutdownOutcome linux_boot_end_mark_shutdown(const char* statePath,
+                                                         const char* recordPath,
+                                                         const char* currentBootId,
+                                                         char* message, size_t messageSize);
 
 // Fan ownership marker (ownership_handback_policy.h).  Same root-owned,
 // private, atomic store as the records above.  Load returns 0 when absent,

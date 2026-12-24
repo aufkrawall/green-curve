@@ -2,6 +2,8 @@
 Description=Green Curve NVIDIA GPU control daemon
 Documentation=https://github.com/aufkrawall/green-curve
 After=nvidia-persistenced.service
+Requires=greencurve-boot-end.service
+After=greencurve-boot-end.service
 StartLimitIntervalSec=600
 StartLimitBurst=5
 

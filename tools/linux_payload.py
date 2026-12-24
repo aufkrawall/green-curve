@@ -125,6 +125,8 @@ def payload_files(script_dir, binary_path):
             (_read_required(os.path.join(src, "greencurve.service")), 0o644),
         "usr/lib/systemd/system/greencurve-resume.service":
             (_read_required(os.path.join(src, "greencurve-resume.service")), 0o644),
+        "usr/lib/systemd/system/greencurve-boot-end.service":
+            (_read_required(os.path.join(src, "greencurve-boot-end.service")), 0o644),
         "usr/lib/sysusers.d/greencurve.conf":
             (_read_required(os.path.join(src, "greencurve.sysusers")), 0o644),
         "usr/share/applications/greencurve.desktop":

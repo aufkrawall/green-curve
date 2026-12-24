@@ -726,12 +726,9 @@ static int daemon_run_owned(const char* configPath) {
 
     linux_set_crash_phase("daemon-shutdown");
     g_running = 0;
-    if (exitStatus == 0) {
-        // First, before the slow teardown: a stop that systemd's stop timeout
-        // later cuts short was still an orderly end of this boot's daemon.
-        daemon_boot_end_note_clean_stop(ctl);
-        clear_auto_restore_attempts_on_clean_stop(ctl);
-    }
+    // Records nothing about the end of the boot: the clocks stay applied after
+    // a graceful stop, so greencurve-boot-end.service records that end.
+    if (exitStatus == 0) clear_auto_restore_attempts_on_clean_stop(ctl);
     if (workerStarted) {
         wake_fan_runtime(ctl);
         pl_thread_join(fanThread);
@@ -759,4 +756,27 @@ int linux_daemon_run(const char* configPath) {
     const int result = daemon_run_owned(configPath);
     close(lockFd);
     return result;
+}
+
+// greencurve-boot-end.service's ExecStop: the orderly end of this boot.  Never
+// touches the GPU or the daemon socket.  The unit's stdout and stderr are the
+// journal, so the one line below is the diagnostic; exit 1 only on a failure.
+int linux_boot_end_shutdown_main() {
+    if (geteuid() != 0) {
+        fprintf(stderr, "greencurve boot end: --boot-end-shutdown requires root\n");
+        return 1;
+    }
+    char bootId[LINUX_BOOT_ID_MAX] = {};
+    if (!linux_read_boot_id(bootId, sizeof(bootId))) bootId[0] = 0;
+    char message[384] = {};
+    const LinuxBootEndShutdownOutcome outcome = linux_boot_end_mark_shutdown(
+        GC_DAEMON_STATE_FILE, GC_DAEMON_BOOT_END_FILE, bootId, message, sizeof(message));
+    const bool failed = outcome == LINUX_BOOT_END_SHUTDOWN_FAILED;
+    fprintf(failed ? stderr : stdout, "greencurve boot end: %s (%s, boot=%s)\n",
+            message[0] ? message : "no detail", linux_boot_end_shutdown_outcome_name(outcome),
+            bootId[0] ? bootId : "<unknown>");
+    dlog("boot end: shutdown outcome=%s boot=%s: %s\n",
+         linux_boot_end_shutdown_outcome_name(outcome), bootId[0] ? bootId : "<unknown>",
+         message[0] ? message : "no detail");
+    return failed ? 1 : 0;
 }

@@ -67,6 +67,9 @@ struct LinuxCliOptions {
     // user-facing verb in the same sense as the others; it is listed in --help
     // so an administrator reading the unit can find out what it does.
     bool resumeRestore;
+    // Run by greencurve-boot-end.service as the boot shuts down
+    // (linux_boot_end_policy.h); listed in --help for the same reason.
+    bool bootEndShutdown;
     bool selfTest;
     bool clkDomainDump;
     bool hasConfigPath;

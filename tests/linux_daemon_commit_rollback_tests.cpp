@@ -192,6 +192,14 @@ bool linux_boot_end_record_store(const char*, const LinuxBootEndRecord* record, 
     return true;
 }
 int linux_boot_end_record_load(const char*, LinuxBootEndRecord*, char*, size_t) { return 0; }
+// No active-settings record: the start arms nothing, so these cases see only
+// the request handlers' own boot-end stores.  The shutdown verb is its own
+// process and never runs here (linux_daemon_state_regression.cpp drives it).
+bool linux_boot_end_active_settings_recorded(const char*) { return false; }
+LinuxBootEndShutdownOutcome linux_boot_end_mark_shutdown(const char*, const char*, const char*,
+                                                         char*, size_t) {
+    return LINUX_BOOT_END_SHUTDOWN_FAILED;
+}
 
 // --- debug log -------------------------------------------------------------
 bool linux_debug_log_is_enabled() { return false; }

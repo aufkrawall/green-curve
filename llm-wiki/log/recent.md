@@ -5,6 +5,39 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2026-12-24: Linux boot-end record closed against a manual stop and upgrades
+
+- Follow-up to the entry below, which accepted three limits; two are closed
+  and one narrowed. The daemon's own orderly stop no longer marks the end:
+  a graceful stop keeps the clocks, so after `systemctl stop` a hang later in
+  that boot used to read as clean. The clean end is now SHUTDOWN, written only
+  when the new static `greencurve-boot-end.service` stops (the daemon unit
+  `Requires=`/`After=` it; `DefaultDependencies=no`, early-boot ordering,
+  `Conflicts=shutdown.target`, `IgnoreOnIsolate=yes`, no `ExecStart=`). Its
+  `ExecStop=greencurve --boot-end-shutdown` takes the daemon's instance lock
+  without waiting and records nothing while a daemon still holds it.
+- Narrowed, not closed: a panic during shutdown is now missed only after every
+  regular service has stopped (the unit runs just before the local filesystems
+  unmount); nothing can be recorded later while `/var` is writable.
+- Upgrades: the first start of this build finds no record. It arms APPLIED when
+  the active-settings record exists (every package upgrade restarts a running
+  daemon inside the boot), and pauses when the older build's guard shows a
+  start-time replay in another boot whose daemon never stopped in order (that
+  count is read before the adopt resets it). A same-boot SHUTDOWN (the unit
+  stopped mid-boot) re-arms at the next daemon start.
+- Rejected: detecting a system shutdown inside the daemon (via systemd's
+  manager state) still leaves "manual stop, then a clean reboot" unrecorded, so
+  every such reboot would pause; utmp/wtmp shutdown records are not on every
+  distro.
+- Tests 15084-15097 added and 15040-15079 reworked, state-fixture codes 32-37
+  (the verb over the real lock and store) and an `EWOULDBLOCK` check in code
+  25, gate `check_boot_end_record()` rewritten for the unit on every install
+  path. Seven policy/runtime mutations each fail a test. `--test` passes; the
+  Linux fixtures and the cross-linked harness ran under WSL (exit 0), and
+  `systemd-analyze verify` (systemd 262) accepts the three packaged units
+  (checked to report an injected bad key). No unit was installed or started,
+  and nothing ran on a Linux machine with a GPU.
+
 ## 2026-12-24: Linux pause after a boot that ended with settings applied
 
 - Follow-up to the Windows other-boot pause below. The Linux per-boot

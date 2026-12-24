@@ -209,7 +209,7 @@ Fixtures cover matching, drifting, missing and local-only recipes.
 
 Source anchors: `source/linux_daemon_serve.h`, `source/linux_daemon_transport.cpp`,
 `source/record_read.h`, `source/linux_daemon_state.cpp`,
-`source/linux_service_sandbox.h`, `packaging/arch/greencurve.service`, `packaging/arch/greencurve-resume.service`.
+`source/linux_service_sandbox.h`, `packaging/arch/greencurve.service`, `packaging/arch/greencurve-resume.service`, `packaging/arch/greencurve-boot-end.service`.
 SO_PEERCRED UID is the account quota key; the previous group-key code actually
 reset/duplicated the UID string, so the old UID+primary-group description was
 incorrect. Changing primary groups intentionally does not buy a new quota.
@@ -414,6 +414,7 @@ Arch Linux packaging template files are provided under `packaging/arch/`:
 - `PKGBUILD.bin`: Packages official release tarballs (`greencurve-<ver>-linux-<arch>.tar.xz`) verified against exact sha256 checksums.
 - `greencurve.service`: Hardened systemd daemon unit running `/usr/bin/greencurve --daemon` with sandboxing matching the internal installer (`ProtectSystem=full`, `ProtectHome=yes`, `NoNewPrivileges=yes`, `UMask=0077`, etc.).
 - `greencurve-resume.service`: Standby-resume restore unit running `/usr/bin/greencurve --resume-restore`.
+- `greencurve-boot-end.service`: Static unit the daemon unit requires; its stop at shutdown runs `/usr/bin/greencurve --boot-end-shutdown` (see "A boot that ended with settings applied").
 - `greencurve.sysusers`: Declarative group registration for `systemd-sysusers`: `g greencurve -`.
 - `greencurve.desktop`: Desktop launcher executing `greencurve --tui --from-desktop` with `Terminal=true` and `Icon=greencurve`.
 - `greencurve.png`: 256x256 high-resolution application icon rendered deterministically by `tools/icon_render.py`.
@@ -563,7 +564,7 @@ once, stamped by `[meta] linux_mem_migrated`:
 | `source/linux_backend.{h,cpp}`, `source/linux_driver_context.{h,cpp}`, `source/linux_backend_nvml_write.cpp`, `source/linux_backend_discovery.cpp`, `source/linux_backend_mutation.cpp`, `source/linux_gpu_binding_policy.h`, `source/linux_architecture_policy.h`, `source/linux_vf_validation.h`, `source/linux_backend_vf_read.h`, `source/linux_vf_layout_summary.h`, `source/linux_curve_targets.h` | Stable NVML/NvAPI PCI discovery and same-PCI recovery, architecture retention/fallback, atomic VF validation/publication with a per-read layout summary, pure curve-target composition, and transactional mutation. |
 | `source/linux_daemon.{h,cpp}`, `source/linux_daemon_transport.cpp`, `source/linux_daemon_identity.cpp`, `source/linux_daemon_snapshot_runtime.cpp`, `source/linux_mutation_authority.h`, `source/linux_operation_runtime.h`, `source/linux_fan_runtime.h`, `source/linux_socket_permissions.h`, `source/linux_socket_path_permissions.h` | Root daemon socket/dispatch/header-first transport, coherent health/state publication, domain-scoped mutation authority, bounded operation deduplication/query, interruptible fan runtime, and fail-closed filesystem-socket permission configuration/verification. |
 | `source/linux_auto_restore_policy.h`, `source/linux_auto_restore_runtime.h` | The pure crash-loop/lockout rule and the single unattended-write path (guard, backend re-preparation, shared reset-to-stock request builder, resume handler). Both boot-apply modes and the resume restore go through the runtime; nothing else may call `linux_backend_apply()` for an automatic write. |
-| `source/linux_boot_end_policy.h`, `source/linux_boot_end_runtime.h`, `source/linux_daemon_boot_end_store.cpp` | The cross-boot pause: the pure record/decision, the daemon's four hooks (start check, pre-write, orderly stop, Reset), and the record's I/O (an included `.cpp` shard of `linux_daemon_state.cpp`, which owns the private atomic-store helpers). See "A boot that ended with settings applied". |
+| `source/linux_boot_end_policy.h`, `source/linux_boot_end_runtime.h`, `source/linux_daemon_boot_end_store.cpp` | The cross-boot pause: the pure record/decision and shutdown plan, the daemon's three hooks (start check with arm, pre-write, Reset), and the record's I/O plus the `--boot-end-shutdown` verb run by `greencurve-boot-end.service` (an included `.cpp` shard of `linux_daemon_state.cpp`, which owns the private atomic-store helpers). See "A boot that ended with settings applied". |
 | `source/linux_standby_fan_stash_policy.h`, `source/linux_standby_fan_stash.h` | The suspend window (kernel suspended-time offset since the last resume restore) and the intent a fan runtime lockout inside it keeps for one resume replay, with only that lockout's uncertainty waived. See "A fan lockout between suspend and the resume restore". |
 | `source/linux_daemon_client.h` | The client half's shared machinery — which adapter a response is authoritative about, and how a request is built, sent, and its outcome recovered after a transport failure. Split out of `linux_daemon.cpp` for the source-size ratchet. |
 | `source/linux_daemon_client_verbs.cpp` | The individual client request verbs (`linux_daemon_apply/reset/resume_restore/..._checked`, `get_state`, `get_state_ex`, `resolve_write_target`), each deciding what its request must be attached to before it is sent. Split out of `linux_daemon.cpp` along the seam the file already had: unprivileged client code before the include site, root GPU ownership after it. An included `.cpp` rather than a header because the definitions are externally linked, the same rule `linux_startup_policy.h` follows. |
@@ -1532,34 +1533,57 @@ after the start-time replay was applied again at every boot, and the way out
 was a recovery boot. Windows closes this with its ownership marker, which every
 graceful stop retires because a Windows stop always resets to stock
 (auto-restore-policy.md, "A boot that ended with settings applied"). A graceful
-Linux stop deliberately keeps the clocks, so the missing clean-stop signal is
-recorded explicitly in `/var/lib/greencurve/boot-end.bin`
-(`linux_boot_end_policy.h`; same `store_record_atomic()` protection as the
-guard, checksummed, `{state, boot_id}`):
+Linux stop deliberately keeps the clocks, so the daemon's own stop proves
+nothing about how the boot ends: after `systemctl stop` the settings stay
+applied and the boot can still end in a hang. The record therefore tracks the
+**boot**, in `/var/lib/greencurve/boot-end.bin` (`linux_boot_end_policy.h`;
+same `store_record_atomic()` protection as the guard, checksummed,
+`{state, boot_id}`), and its clean end is written by the boot's own orderly
+shutdown:
 
 | Event | Record |
 |---|---|
 | Before an explicit Apply or any automatic restore writes (beside the fan ownership marker and the PREPARED journal) | `APPLIED` for this boot, once per process; a record that cannot be stored refuses the write |
-| Orderly stop (`exitStatus == 0`), first thing on the teardown | `STOPPED` — only for a record this boot wrote |
+| The daemon stops (any way) | nothing: the clocks stay applied |
+| `greencurve-boot-end.service` stops (only on the way down) with no daemon holding the instance lock | `SHUTDOWN`, only over this boot's `APPLIED` |
 | Committed Reset | `RELEASED` |
 | Start finds `APPLIED` from another boot (or one of the two boot ids is unknown, or the record is unreadable) | lockout latched and **persisted first**, then the record is consumed to `RELEASED` for this boot |
-| Start finds `STOPPED`/`RELEASED` from another boot, the same boot, or nothing | no pause |
+| Start finds `SHUTDOWN` of this same boot (the unit was stopped while the boot went on) | re-armed to `APPLIED` at once |
+| Start finds no record: an older build's guard shows a start-time restore in another boot whose daemon never stopped in order | pause as above (verdict `no-record-but-guard-shows-an-unclean-boot`) |
+| Start finds no record and the active-settings record exists (or its presence cannot be established) | armed to `APPLIED` at once |
+| Start finds `SHUTDOWN`/`RELEASED` from another boot, `APPLIED`/`RELEASED` of this boot, or nothing at all | no pause |
 
-- **What counts as a clean end:** the daemon's own orderly stop, i.e. SIGTERM or
-  SIGINT reaching the serve loop. That is `systemctl stop`, `systemctl restart`,
-  a package upgrade, and every reboot, poweroff, halt or kexec: the unit keeps
-  systemd's default dependencies (`Conflicts=`/`Before=shutdown.target`), so the
-  shutdown stops it with SIGTERM before the final kill. The gate forbids
-  `DefaultDependencies=`, `KillSignal=` and `KillMode=` in the daemon unit and
-  the shared sandbox. `STOPPED` is written before the fan worker join and the
-  backend shutdown, so a teardown that outlives the stop timeout (default 90 s)
-  still ends cleanly. A normal reboot therefore never pauses.
+- **The shutdown unit** (`stage_boot_end_unit()`, `packaging/arch/greencurve-boot-end.service`):
+  static (no `[Install]`), pulled in by the daemon unit's `Requires=` and ordered
+  before it with `After=`, so it is active whenever the daemon ran in this boot
+  and stops after the daemon. `DefaultDependencies=no`, `After=local-fs.target`,
+  `Before=sysinit.target shutdown.target`, `Conflicts=shutdown.target`,
+  `RequiresMountsFor=/var/lib/greencurve`: the early-boot ordering of systemd's
+  own shutdown-time recorders, so at shutdown every regular service stops first
+  (the daemon, the display manager, nvidia-persistenced) and this one still runs
+  before the local filesystems unmount. `IgnoreOnIsolate=yes`: a rescue or
+  emergency isolate is not the end of the boot. `Type=oneshot` +
+  `RemainAfterExit=yes` and no `ExecStart=`, so starting it cannot fail.
+  `ExecStop=greencurve --boot-end-shutdown` (`linux_boot_end_shutdown_main()` →
+  `linux_boot_end_mark_shutdown()`, root only, no GPU, no socket) takes the
+  daemon's instance lock without waiting: busy (`EWOULDBLOCK`, which
+  `linux_daemon_lock_instance()` now leaves in `errno`) means a daemon still runs,
+  so nothing is recorded. `--service-install` writes and verifies it,
+  `--service-remove` and the package `pre_remove` stop it after the daemon and
+  remove it, and the deb/rpm payloads ship it.
+- **What counts as a clean end:** every reboot, poweroff, halt or kexec that
+  gets through the regular service stops. A manual `systemctl stop greencurve`
+  does **not**: the record keeps saying `APPLIED` until the boot's shutdown, so a
+  hang later in that boot pauses the next start, and a normal reboot after it
+  records the end although no daemon is running. A normal reboot therefore never
+  pauses.
 - **Not a clean end:** a panic, a hang, a power loss, `reboot -f`, a SIGKILL or
-  crash that the machine does not survive, a stop the daemon never answers. A
-  daemon crash inside the boot is a same-boot restart (the per-boot guard's
-  case), not a pause. A fresh boot that discards a hibernation image pauses
-  (that boot never stopped the daemon); a resume from hibernation keeps the
-  `boot_id` and is not a new boot.
+  crash that the machine does not survive. A daemon crash inside the boot is a
+  same-boot restart (the per-boot guard's case), not a pause. A fresh boot that
+  discards a hibernation image pauses (that boot never reached its shutdown); a
+  resume from hibernation keeps the `boot_id` and is not a new boot. A daemon
+  that survives its own stop (stuck in the driver) keeps the lock, so the end is
+  not recorded and the next start pauses.
 - **The pause** latches `LOCKOUT_AUTOMATIC_APPLY_FAILED` with no
   `ServiceAutoApplyFailure` (no write failed), the reason the Windows service
   latches for the same event. The TUI announces the neutral "Automatic profile
@@ -1570,21 +1594,41 @@ guard, checksummed, `{state, boot_id}`):
   uncertain-state arms). The boot replay is then refused as `DENY_LOCKED_OUT`;
   an explicit Apply or Reset clears it as for every lockout. It latches whatever
   the startup policy is, like Windows: with `none` it only costs the notice.
+- **Upgrades:** the first start of a build that writes the record finds none.
+  Every package upgrade path restarts a running daemon inside the boot, so that
+  start arms the record when the active-settings record exists (presence only,
+  `lstat()`; the loader removes records it cannot use and must not run twice).
+  When that first start comes in a new boot instead, the older build's guard is
+  the evidence: its start-attempt count is cleared on the daemon's orderly stop,
+  so a count for another boot means a replay ran there and its daemon never
+  stopped in order. The guard load captures that (`ctl.bootEndGuardShowsUncleanBoot`)
+  before `linux_auto_restore_guard_adopt_boot()` resets it.
 - **Fail closed:** an unreadable record, or an `APPLIED` record whose boot
   cannot be told apart from this one (an empty or unreadable `boot_id`),
-  pauses. If the lockout cannot be persisted the record is kept, so the next
-  start pauses again; the orderly stop never marks another boot's record.
-- **Known limits:** a manual `systemctl stop` records a clean end while the
-  clocks stay applied, so a crash later in that boot is not detected (the next
-  boot replays once, then the per-boot guard applies). A panic during shutdown
-  after the daemon stopped is also read as clean. The first boot after
-  upgrading to a build with the record has none and does not pause.
-- Debug lines: `daemon boot end: verdict=... recorded=<state>/<boot> current=... pause=`,
-  `daemon boot end: record stored (<origin>) state=...`, and on a pause
-  `... automatic restore paused until an explicit Apply or Reset (lockout reason=3 persisted=1)`.
-- Tests `tests/linux_boot_end_tests.cpp` (15040-15079), the request-level
-  cases in `tests/linux_daemon_commit_rollback_tests.cpp` (15080-15083), the
-  native store round trip in `tests/linux_daemon_state_regression.cpp` (26-31), gate
+  pauses; the shutdown never claims a record either id leaves unidentified. If
+  the lockout cannot be persisted the record is kept, so the next start pauses
+  again, and the shutdown keeps another boot's `APPLIED`. A failed arm is logged
+  only; the next write records or is refused. If the shutdown unit is missing or
+  never ran (the daemon started outside systemd), every next boot with settings
+  applied pauses: over-pausing costs one Apply.
+- **Known limits:** a panic in the last moments of a shutdown, after the unit
+  recorded the end (filesystems unmounting, the final kill, the reboot call), is
+  read as clean; nothing can be recorded later while `/var` is writable. The next
+  boot starts from a GPU the reboot reset, and if the replay ends that boot too,
+  its record says `APPLIED`. Stopping `greencurve-boot-end.service` by hand while
+  no daemon runs records an end mid-boot; the next daemon start in that boot
+  re-arms it. An older build's explicit Apply (no start-time replay) followed by
+  a crash, with the upgrade's first start in the next boot, leaves no evidence.
+- Debug lines: `daemon boot end: verdict=... recorded=<state>/<boot> current=... pause= arm= guardUncleanBoot= activeSettings=`,
+  `daemon boot end: record stored (<origin>) state=...`, on a pause
+  `... automatic restore paused until an explicit Apply or Reset (lockout reason=3 persisted=1)`,
+  and in the journal at shutdown `greencurve boot end: <detail> (<outcome>, boot=<id>)`
+  with outcome `recorded`, `nothing-applied`, `record-of-another-boot-kept`,
+  `record-unreadable`, `daemon-still-running` or `failed` (exit 1).
+- Tests `tests/linux_boot_end_tests.cpp` (15040-15079, 15084-15097), the
+  request-level cases in `tests/linux_daemon_commit_rollback_tests.cpp`
+  (15080-15083), the native store round trip and the shutdown verb over the real
+  lock and store in `tests/linux_daemon_state_regression.cpp` (25-37), gate
   `check_boot_end_record()` in `tools/linux_gates.py`. Software-verified only
   (the Linux fixtures ran under WSL); no daemon was run on a Linux machine.
 
