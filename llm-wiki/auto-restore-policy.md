@@ -60,6 +60,7 @@ an immutable profile context itself.
 | Confirmed selected-GPU driver recovery | Reapply once only after 10 minutes of awake stability, in the same boot, and below the recovery-spam threshold. A verified driver update since the apply (stamped NvAPI image version differs from the one on disk) waives the 10 minutes; the spam threshold still applies (2026-10-21). |
 | Service install/start/repair or ordinary SCM restart | Never apply or reset merely because the process started, **except** the once-per-crash ownership handback below. |
 | Windows ended (bugcheck, power loss, forced reset) while settings were applied | At the next boot, discard the ownership marker without a write and latch the sticky lockout, so the next logon does not apply the settings again until an explicit Apply (2026-12-24; see "A boot that ended with settings applied"). |
+| Windows ended in order but the marker stayed (shutdown with a pending handback or cut short, suspended or Fast Startup session never resumed) | The service noted that end beforehand: discard the marker without a write and without a pause (2026-12-24; see "Session note"). |
 | Task Manager kill, crash, or failure-action restart | Never replay persisted settings. Hand back, once, what the dead instance still owned in this boot: fan to driver auto first, then the whole GPU to stock (the graceful-stop reset). |
 | Expected VF/temperature/boost drift | Log diagnostically only. Never apply, clear ownership, or invalidate the applied-profile indicator. |
 
@@ -656,6 +657,32 @@ boot (an unstable undervolt at idle would loop until Safe Mode).
   cross-boot case has its own record there (next bullet).
 - Pure rule `ownership_handback_other_boot_pauses_auto_restore()`
   (`ownership_handback_policy.h`, tests 14973-14979); wiring gated.
+- **Session note** (`service_session_note_policy.h`,
+  `main_service_session_note.cpp`): an orderly end can leave the marker too, so
+  the service states that end before it can happen, in
+  `service_session_note.bin` (32 bytes, bound to the boot token) in its own data
+  folder. The pause fires only for a marker whose boot has no such note.
+  - `suspended`: written in the SCM control handler on `PBT_APMSUSPEND`, because
+    the system may suspend as soon as the handler returns. Fast Startup's "Shut
+    down" and hibernation do not stop the service; if that session is never
+    resumed, Windows boots cold with a new token. Removed on resume, by the
+    lifecycle worker before any automatic write.
+  - `shutting-down`: `SERVICE_CONTROL_SHUTDOWN` sets it, and the service thread
+    writes it first thing after its wait loop, before anything that can block.
+    It covers a marker left for a crashed predecessor's pending handback
+    (`ownership_graceful_stop_reset()` keeps it on purpose) and a service that
+    Windows ends at its shutdown time limit.
+  - A manual stop writes none: Windows keeps running and nothing can record how
+    it ends. A note is written only while a marker is outstanding, is removed
+    before the next hardware write, and is ignored when unreadable or from any
+    other boot.
+  - Limits: a crash while suspended, or after the shutdown note, reads as
+    orderly. A manual stop with a handback still pending, then a reboot, still
+    pauses once.
+  - Log: `session note: now <note> (<origin>)`, `session note: found <note>
+    (valid=, about the marker's boot: )`, `ownership handback: ... sessionNote=`.
+    Tests 14986-14989, gate `_check_session_note()` in
+    `tools/crash_artifacts.py`. The power events were not exercised on hardware.
 - Linux (2026-12-24): its daemon keeps the clocks across a graceful stop by
   design, so its own stop proves nothing and the record tracks the boot:
   `boot-end.bin` says APPLIED before any write, and SHUTDOWN only when the
@@ -674,7 +701,7 @@ boot (an unstable undervolt at idle would loop until Safe Mode).
    invocation is synchronously validated. Its only other write is the
    once-per-crash ownership handback to stock (see above). A marker from a boot
    that ended with settings applied is discarded without a write and pauses
-   automatic restore.
+   automatic restore, unless the service noted that boot's orderly end.
 2. A snapshot alone never authorizes a write. This makes Task Manager an
    effective emergency stop, which now ends at stock rather than at a
    half-owned GPU.

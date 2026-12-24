@@ -196,3 +196,19 @@ static void write_error_report_log_for_user_failure(const char* summary, const c
     }
 }
 
+static const char* nvml_err_name(nvmlReturn_t r) {
+    switch (r) {
+        case NVML_SUCCESS: return "NVML_SUCCESS";
+        case NVML_ERROR_UNINITIALIZED: return "NVML_ERROR_UNINITIALIZED";
+        case NVML_ERROR_INVALID_ARGUMENT: return "NVML_ERROR_INVALID_ARGUMENT";
+        case NVML_ERROR_NOT_SUPPORTED: return "NVML_ERROR_NOT_SUPPORTED";
+        case NVML_ERROR_NO_PERMISSION: return "NVML_ERROR_NO_PERMISSION";
+        case NVML_ERROR_ALREADY_INITIALIZED: return "NVML_ERROR_ALREADY_INITIALIZED";
+        case NVML_ERROR_NOT_FOUND: return "NVML_ERROR_NOT_FOUND";
+        case NVML_ERROR_INSUFFICIENT_SIZE: return "NVML_ERROR_INSUFFICIENT_SIZE";
+        case NVML_ERROR_FUNCTION_NOT_FOUND: return "NVML_ERROR_FUNCTION_NOT_FOUND";
+        case NVML_ERROR_GPU_IS_LOST: return "NVML_ERROR_GPU_IS_LOST";
+        case NVML_ERROR_ARG_VERSION_MISMATCH: return "NVML_ERROR_ARGUMENT_VERSION_MISMATCH";
+        default: return "NVML_ERROR_OTHER";
+    }
+}

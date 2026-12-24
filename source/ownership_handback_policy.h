@@ -52,6 +52,7 @@
 #include <string.h>
 #include "gpu_core.h"
 #include "service_recovery_policy.h"
+#include "service_session_note_policy.h"
 #include "linux_gpu_uuid.h"
 #include "graphics_scalar_recovery.h"
 
@@ -143,11 +144,14 @@ static inline OwnershipHandbackScope ownership_handback_windows_start_scope(
 //
 // A graceful stop returns what the service owned and retires the marker, and
 // the SCM sends every Windows shutdown and restart through that stop (each
-// one in the field log retired it about a second later). A Fast Startup
-// shutdown does not stop the service at all: its session survives, so does
-// its boot token, and the marker stays "this boot". A marker that turns up in
-// another boot therefore means that boot ended -- a bugcheck, a power loss, a
-// forced reset -- while Green Curve's settings were applied. The next logon
+// one in the field log retired it about a second later). Where a session ends
+// in order and the marker stays anyway -- a shutdown with a predecessor's
+// handback still waiting for the GPU or cut short by Windows, a suspended or
+// Fast Startup session that is never resumed -- the service noted that end
+// beforehand (service_session_note_policy.h). A marker that turns up in
+// another boot WITHOUT such a note therefore means that boot ended -- a
+// bugcheck, a power loss, a forced reset -- while Green Curve's settings were
+// applied. The next logon
 // would apply them again without asking; if they were what ended the boot, it
 // would do so on every boot. So the start discards the marker as before (a
 // reboot re-initialized the driver, there is nothing to hand back) and also
@@ -155,11 +159,13 @@ static inline OwnershipHandbackScope ownership_handback_windows_start_scope(
 //
 // Only a marker bound to a per-boot token proves it came from another boot; a
 // record bound to the old, boot-invariant identity proves nothing either way
-// and is discarded without a pause.
+// and is discarded without a pause. `endNote` is what the service noted about
+// the boot the marker belongs to.
 static inline bool ownership_handback_other_boot_pauses_auto_restore(
-    const OwnershipHandbackPlan& plan, bool markerBoundToBootToken) {
+    const OwnershipHandbackPlan& plan, bool markerBoundToBootToken,
+    ServiceSessionNote endNote) {
     return plan.verdict == OWNERSHIP_HANDBACK_DISCARD_OTHER_BOOT &&
-        markerBoundToBootToken;
+        markerBoundToBootToken && endNote == SERVICE_SESSION_NOTE_NONE;
 }
 
 // Whether a completed handback retires the marker.  FULL returned everything
@@ -192,7 +198,9 @@ enum OwnershipGracefulStopReset : gc_u32 {
 // written only immediately before a hardware write), so this keeps that
 // instance non-mutating.  A marker inherited from a crashed predecessor whose
 // handback is still pending is NOT "committed by this process"; it stays on
-// disk for the next start, which is where that handback belongs.
+// disk for the next start in this boot, which is where that handback belongs.
+// When Windows is shutting down there is no such start: the session note says
+// so and the next boot discards the marker (service_session_note_policy.h).
 static inline OwnershipGracefulStopReset ownership_graceful_stop_reset(
     bool ownsActiveIntent, bool markerCommittedByThisProcess) {
     if (ownsActiveIntent) return OWNERSHIP_STOP_RESET_OWNED_INTENT;

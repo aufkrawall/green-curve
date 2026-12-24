@@ -28,6 +28,15 @@ static volatile LONG g_serviceHandbackPending = 0;
 static bool g_serviceHandbackRunning = false;
 static void service_ownership_handback_finish_locked();
 
+#include "main_service_session_note.cpp"
+
+// A marker is on disk for this process's writes or for a pending handback.
+// Lock-free: the SCM control handler asks before a suspend.
+static bool service_session_marker_outstanding() {
+    return InterlockedExchangeAdd(&g_serviceOwnershipMarkerCommitted, 0) != 0 ||
+        InterlockedExchangeAdd(&g_serviceHandbackPending, 0) != 0;
+}
+
 static bool service_ownership_marker_path(char* out, size_t outSize) {
     if (!out || outSize == 0) return false;
     char dir[MAX_PATH] = {};
@@ -137,6 +146,8 @@ static bool service_ownership_current_target(GpuAdapterInfo* out) {
 // a write whose ownership cannot be recorded is a write a crash could strand.
 static bool service_ownership_marker_ensure_before_write(bool forReset) {
     if (!app_is_service_process() || g_serviceHandbackRunning) return true;
+    // A note that this session ended in order no longer holds once it writes.
+    service_session_note_sync("hardware write");
     bool namedResetTakeover = false;
     if (InterlockedExchangeAdd(&g_serviceHandbackPending, 0) != 0) {
         if (g_serviceHandbackMarker.graphicsControlSurfaces) {
@@ -175,6 +186,8 @@ static bool service_ownership_marker_ensure_before_write(bool forReset) {
     g_serviceOwnershipGraphicsSurfaces = marker.graphicsControlSurfaces;
     InterlockedExchange(&g_serviceOwnershipMarkerCommitted, 1);
     if (namedResetTakeover) service_ownership_handback_finish_locked();
+    // A session already suspending or shutting down notes the new marker too.
+    service_session_note_sync("marker committed");
     debug_log("ownership marker: committed before the first hardware write (target=%s)\n",
         target.valid && target.name[0] ? target.name : "<current selection>");
     return true;
@@ -218,9 +231,12 @@ static void service_ownership_handback_prepare_at_startup(bool controlledRecover
     in.sameBoot = loaded == 1 && bootKnown &&
         service_boot_identity_equal(marker.bootIdentity, currentBoot);
     in.previousAttempts = loaded == 1 ? (unsigned int)marker.handbackAttempts : 0u;
+    const ServiceSessionNote endNote =
+        service_session_note_read_at_startup(marker.bootIdentity);
     OwnershipHandbackPlan plan = ownership_handback_plan(in,
         ownership_handback_windows_start_scope(controlledRecoveryValidated));
     if (plan.verdict == OWNERSHIP_HANDBACK_NO_MARKER) {
+        service_session_note_sync("no marker at startup");
         debug_log("ownership handback: no marker; the previous instance returned what it owned\n");
         return;
     }
@@ -230,13 +246,13 @@ static void service_ownership_handback_prepare_at_startup(bool controlledRecover
         service_boot_identity_is_session_token(marker.bootIdentity);
     debug_log("ownership handback: previous instance left GPU state it owned;"
               " verdict=%s scope=%s markerValid=%d bootKnown=%d sameBoot=%d"
-              " markerBootToken=%d previousAttempts=%u/%u retry=%d controlledRecovery=%d\n",
+              " markerBootToken=%d sessionNote=%s previousAttempts=%u/%u retry=%d controlledRecovery=%d\n",
         ownership_handback_verdict_name(plan.verdict),
         ownership_handback_scope_name(plan.scope), in.markerValid ? 1 : 0,
         in.currentBootKnown ? 1 : 0, in.sameBoot ? 1 : 0, markerBootToken ? 1 : 0,
-        in.previousAttempts, (unsigned int)OWNERSHIP_HANDBACK_MAX_ATTEMPTS,
+        service_session_note_name(endNote), in.previousAttempts, (unsigned int)OWNERSHIP_HANDBACK_MAX_ATTEMPTS,
         plan.retry ? 1 : 0, controlledRecoveryValidated ? 1 : 0);
-    if (ownership_handback_other_boot_pauses_auto_restore(plan, markerBootToken)) {
+    if (ownership_handback_other_boot_pauses_auto_restore(plan, markerBootToken, endNote)) {
         // The previous Windows session ended while these settings were
         // applied (ownership_handback_policy.h): do not apply them again at
         // the next logon without the user asking.
@@ -245,13 +261,18 @@ static void service_ownership_handback_prepare_at_startup(bool controlledRecover
             "the previous Windows session ended while Green Curve's settings were applied");
         char logErr[256] = {};
         write_error_report_log("Automatic profile restore paused after Windows stopped unexpectedly",
-            "Windows stopped unexpectedly (a crash, a power loss or a forced restart)"
-            " while Green Curve's settings were applied. The cause is not known, so"
+            "The previous Windows session ended without an orderly shutdown (for example"
+            " a crash, a power loss or a forced restart) while Green Curve's settings"
+            " were applied. The cause is not known, so"
             " the settings are not applied again automatically: if they caused it,"
             " that would repeat at every logon. Press Apply in Green Curve to apply"
             " them and re-enable automatic restore.", logErr, sizeof(logErr));
         debug_log("ownership handback: previous boot ended with settings applied;"
                   " automatic restore paused until an explicit Apply\n");
+    } else if (plan.verdict == OWNERSHIP_HANDBACK_DISCARD_OTHER_BOOT &&
+               endNote != SERVICE_SESSION_NOTE_NONE) {
+        debug_log("ownership handback: the marker's session was %s when it was last seen,"
+                  " not crashed; automatic restore stays on\n", service_session_note_name(endNote));
     }
     if (plan.verdict == OWNERSHIP_HANDBACK_GIVE_UP_PREVIOUS_ATTEMPT_DIED) {
         // Tells the GUI to ask the user for a Reset (protocol v28).
@@ -266,9 +287,13 @@ static void service_ownership_handback_prepare_at_startup(bool controlledRecover
             " return the GPU to stock.", logErr, sizeof(logErr));
     }
     if (plan.deleteMarker) {
-        service_ownership_marker_clear(ownership_handback_verdict_name(plan.verdict));
+        // The note goes after the marker it explains; both stay if the marker does.
+        if (service_ownership_marker_clear(ownership_handback_verdict_name(plan.verdict)))
+            service_session_note_sync("marker discarded at startup");
         return;
     }
+    // Same boot: this session is running, whatever was noted about it.
+    service_session_note_sync("handback in the same boot");
     g_serviceHandbackMarker = marker;
     g_serviceHandbackPendingScope = plan.scope;
     InterlockedExchange(&g_serviceHandbackPending, 1);

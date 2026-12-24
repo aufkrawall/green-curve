@@ -14,6 +14,7 @@
 // behaviour the protocol depends on, against real volatile keys under a
 // throwaway HKCU key (Windows only; removed at the end, and volatile anyway).
 
+#include <initializer_list>
 #include <stdio.h>
 #include <string.h>
 
@@ -66,6 +67,105 @@ struct FakeStore {
 #if defined(_WIN32)
 static int run_boot_session_registry_cases();
 #endif
+
+// 14986-14989: sessions that end in order and leave the ownership marker
+// (service_session_note_policy.h).
+static int run_session_note_cases() {
+    // 14986: end to end over the plan. A lost Fast Startup or hibernated
+    // session, and a shutdown with a predecessor's handback still pending,
+    // leave a marker bound to a token this boot does not have; the note about
+    // that boot keeps automatic restore on. Without one it is a crash.
+    {
+        OwnershipHandbackInputs in = {};
+        in.markerPresent = in.markerValid = in.currentBootKnown = true;
+        in.sameBoot = service_boot_identity_equal(token_from(50), token_from(51));
+        const OwnershipHandbackPlan plan = ownership_handback_plan(in,
+            ownership_handback_windows_start_scope(false));
+        for (ServiceSessionNote ended : {SERVICE_SESSION_NOTE_SUSPENDED,
+                                         SERVICE_SESSION_NOTE_SHUTTING_DOWN}) {
+            ServiceSessionNoteRecord record = {};
+            service_session_note_initialize(&record, ended, token_from(50));
+            const ServiceSessionNote note =
+                service_session_note_for_boot(true, record, token_from(50));
+            if (note != ended ||
+                ownership_handback_other_boot_pauses_auto_restore(plan, true, note)) return 14986;
+            // A note about any other boot, or an unreadable one, explains nothing.
+            if (service_session_note_for_boot(true, record, token_from(52)) !=
+                    SERVICE_SESSION_NOTE_NONE ||
+                service_session_note_for_boot(false, record, token_from(50)) !=
+                    SERVICE_SESSION_NOTE_NONE ||
+                service_session_note_for_boot(true, record, ServiceBootIdentity{}) !=
+                    SERVICE_SESSION_NOTE_NONE) return 14986;
+        }
+        if (!ownership_handback_other_boot_pauses_auto_restore(plan, true,
+                SERVICE_SESSION_NOTE_NONE)) return 14986;
+    }
+
+    // 14987: a session's life on disk. `disk` follows the actions.
+    {
+        ServiceSessionNote disk = SERVICE_SESSION_NOTE_NONE;
+        const auto step = [&](bool suspended, bool shuttingDown, bool marker) {
+            const ServiceSessionNote wanted = service_session_note_wanted(suspended, shuttingDown);
+            const ServiceSessionNoteAction action =
+                service_session_note_action(wanted, disk, marker);
+            if (action == SERVICE_SESSION_NOTE_STORE) disk = wanted;
+            if (action == SERVICE_SESSION_NOTE_REMOVE) disk = SERVICE_SESSION_NOTE_NONE;
+            return action;
+        };
+        // Nothing owned: a suspend writes nothing.
+        if (step(true, false, false) != SERVICE_SESSION_NOTE_KEEP || disk) return 14987;
+        // Suspended with settings applied, then resumed: the note is gone, so
+        // a crash after the resume pauses again.
+        if (step(true, false, true) != SERVICE_SESSION_NOTE_STORE ||
+            step(true, false, true) != SERVICE_SESSION_NOTE_KEEP ||
+            disk != SERVICE_SESSION_NOTE_SUSPENDED ||
+            step(false, false, true) != SERVICE_SESSION_NOTE_REMOVE || disk) return 14987;
+        // Shutdown wins over a suspend and is noted while the marker stands;
+        // once the reset retired the marker the note is not needed either.
+        if (step(true, false, true) != SERVICE_SESSION_NOTE_STORE ||
+            step(true, true, true) != SERVICE_SESSION_NOTE_STORE ||
+            disk != SERVICE_SESSION_NOTE_SHUTTING_DOWN ||
+            step(true, true, true) != SERVICE_SESSION_NOTE_KEEP ||
+            step(true, true, false) != SERVICE_SESSION_NOTE_REMOVE || disk) return 14987;
+        // A manual stop is neither: no note, whatever is outstanding.
+        if (step(false, false, true) != SERVICE_SESSION_NOTE_KEEP || disk) return 14987;
+        // A note left by the previous process goes with the first sync of a
+        // running session.
+        disk = SERVICE_SESSION_NOTE_SHUTTING_DOWN;
+        if (step(false, false, true) != SERVICE_SESSION_NOTE_REMOVE || disk) return 14987;
+    }
+
+    // 14988: only an intact record is a note.
+    {
+        ServiceSessionNoteRecord record = {}, out = {};
+        service_session_note_initialize(&record, SERVICE_SESSION_NOTE_SUSPENDED, token_from(53));
+        if (!service_session_note_decode(&record, sizeof(record), &out) ||
+            out.note != SERVICE_SESSION_NOTE_SUSPENDED ||
+            !service_boot_identity_equal(out.bootIdentity, token_from(53))) return 14988;
+        unsigned char longer[sizeof(record) + 1] = {};
+        memcpy(longer, &record, sizeof(record));
+        if (service_session_note_decode(longer, sizeof(longer), &out) ||
+            service_session_note_decode(&record, sizeof(record) - 1, &out) ||
+            service_session_note_decode(nullptr, sizeof(record), &out)) return 14988;
+        for (int field = 0; field < 6; ++field) {
+            ServiceSessionNoteRecord bad = record;
+            if (field == 0) bad.magic ^= 1u;
+            if (field == 1) bad.version++;
+            if (field == 2) bad.size--;
+            if (field == 3) bad.note = SERVICE_SESSION_NOTE_NONE;
+            if (field == 4) bad.note = 3u;
+            if (field == 5) bad.bootIdentity = ServiceBootIdentity{};
+            if (service_session_note_decode(&bad, sizeof(bad), &out)) return 14988;
+        }
+    }
+
+    // 14989: the names used by the log lines.
+    if (strcmp(service_session_note_name(SERVICE_SESSION_NOTE_NONE), "none") != 0 ||
+        strcmp(service_session_note_name(SERVICE_SESSION_NOTE_SUSPENDED), "suspended") != 0 ||
+        strcmp(service_session_note_name(SERVICE_SESSION_NOTE_SHUTTING_DOWN), "shutting-down") != 0)
+        return 14989;
+    return 0;
+}
 
 int run_service_boot_session_tests() {
     // 14960: a token carries the tag and 96 random bits; zero random bits are
@@ -282,7 +382,8 @@ int run_service_boot_session_tests() {
     {
         OwnershipHandbackPlan plan = {};
         plan.verdict = OWNERSHIP_HANDBACK_DISCARD_OTHER_BOOT;
-        if (!ownership_handback_other_boot_pauses_auto_restore(plan, true)) return 14976;
+        if (!ownership_handback_other_boot_pauses_auto_restore(plan, true, SERVICE_SESSION_NOTE_NONE))
+            return 14976;
     }
 
     // 14977: a marker bound to the old boot-invariant identity proves nothing
@@ -290,7 +391,8 @@ int run_service_boot_session_tests() {
     {
         OwnershipHandbackPlan plan = {};
         plan.verdict = OWNERSHIP_HANDBACK_DISCARD_OTHER_BOOT;
-        if (ownership_handback_other_boot_pauses_auto_restore(plan, false)) return 14977;
+        if (ownership_handback_other_boot_pauses_auto_restore(plan, false, SERVICE_SESSION_NOTE_NONE))
+            return 14977;
     }
 
     // 14978: nothing else pauses: no marker, a same-boot handback, an
@@ -304,7 +406,8 @@ int run_service_boot_session_tests() {
         for (OwnershipHandbackVerdict v : others) {
             OwnershipHandbackPlan plan = {};
             plan.verdict = v;
-            if (ownership_handback_other_boot_pauses_auto_restore(plan, true)) return 14978;
+            if (ownership_handback_other_boot_pauses_auto_restore(plan, true,
+                    SERVICE_SESSION_NOTE_NONE)) return 14978;
         }
     }
 
@@ -322,9 +425,11 @@ int run_service_boot_session_tests() {
             ownership_handback_windows_start_scope(false));
         if (plan.verdict != OWNERSHIP_HANDBACK_DISCARD_OTHER_BOOT ||
             ownership_handback_other_boot_pauses_auto_restore(plan,
-                service_boot_identity_is_session_token(legacy)))
+                service_boot_identity_is_session_token(legacy), SERVICE_SESSION_NOTE_NONE))
             return 14979;
     }
+
+    if (int rc = run_session_note_cases()) return rc;
 
 #if defined(_WIN32)
     if (int rc = run_boot_session_registry_cases()) return rc;

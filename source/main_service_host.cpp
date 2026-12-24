@@ -16,9 +16,11 @@ static DWORD WINAPI service_control_handler_ex(DWORD dwControl, DWORD dwEventTyp
     if (dwControl == SERVICE_CONTROL_POWEREVENT) {
         if (dwEventType == PBT_APMSUSPEND) {
             service_lifecycle_post_suspend(dwEventType);
+            service_session_note_suspend_from_handler();
         } else if (dwEventType == PBT_APMRESUMEAUTOMATIC ||
                    dwEventType == PBT_APMRESUMESUSPEND ||
                    dwEventType == PBT_APMRESUMECRITICAL) {
+            service_session_note_resume_from_handler();
             service_lifecycle_post_resume(dwEventType);
         }
         return NO_ERROR;
@@ -81,6 +83,7 @@ static DWORD WINAPI service_control_handler_ex(DWORD dwControl, DWORD dwEventTyp
     // the control path allocation/file/hardware-free: coalesce the intent and
     // wake service_main, which cancels any helper before it can emit the
     // dedicated controlled-recovery exit code.
+    if (dwControl == SERVICE_CONTROL_SHUTDOWN) service_session_note_shutdown_from_handler();
     InterlockedExchange(&g_serviceExternalStopRequested, 1);
     g_serviceStatus.dwCurrentState = SERVICE_STOP_PENDING;
     // Same omission as the start path: without a hint the SCM has no stated
@@ -578,6 +581,10 @@ service_watchdog_loop:
         }
     }
 
+    // First, before anything that can wait: Windows may end the process at its
+    // shutdown time limit, and a marker left behind then has to be explained.
+    service_session_note_sync("service stop");
+
     if (InterlockedExchangeAdd(&g_serviceRuntimeLockPoisoned, 0) != 0) {
         service_emergency_restart_from_poisoned_runtime(
             InterlockedExchangeAdd(&g_serviceRuntimePoisonCorroborated, 0) != 0
@@ -780,21 +787,4 @@ service_watchdog_loop:
 
 static bool should_suppress_startup_ui() {
     return g_app.launchedFromLogon || g_app.startHiddenToTray;
-}
-
-static const char* nvml_err_name(nvmlReturn_t r) {
-    switch (r) {
-        case NVML_SUCCESS: return "NVML_SUCCESS";
-        case NVML_ERROR_UNINITIALIZED: return "NVML_ERROR_UNINITIALIZED";
-        case NVML_ERROR_INVALID_ARGUMENT: return "NVML_ERROR_INVALID_ARGUMENT";
-        case NVML_ERROR_NOT_SUPPORTED: return "NVML_ERROR_NOT_SUPPORTED";
-        case NVML_ERROR_NO_PERMISSION: return "NVML_ERROR_NO_PERMISSION";
-        case NVML_ERROR_ALREADY_INITIALIZED: return "NVML_ERROR_ALREADY_INITIALIZED";
-        case NVML_ERROR_NOT_FOUND: return "NVML_ERROR_NOT_FOUND";
-        case NVML_ERROR_INSUFFICIENT_SIZE: return "NVML_ERROR_INSUFFICIENT_SIZE";
-        case NVML_ERROR_FUNCTION_NOT_FOUND: return "NVML_ERROR_FUNCTION_NOT_FOUND";
-        case NVML_ERROR_GPU_IS_LOST: return "NVML_ERROR_GPU_IS_LOST";
-        case NVML_ERROR_ARG_VERSION_MISMATCH: return "NVML_ERROR_ARGUMENT_VERSION_MISMATCH";
-        default: return "NVML_ERROR_OTHER";
-    }
 }

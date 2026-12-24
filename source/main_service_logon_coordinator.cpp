@@ -126,6 +126,10 @@ static DWORD WINAPI service_lifecycle_thread_proc(void*) {
             debug_log("lifecycle DXGI readiness: adapter-set change signaled\n");
         }
 
+        // Logs the suspend note and, after a resume, removes it before any
+        // automatic write below.
+        if (inbox.suspendDiagnosticPending || inbox.resumeDiagnosticPending)
+            service_session_note_sync(inbox.resumeDiagnosticPending ? "resume" : "suspend");
         if (inbox.suspendDiagnosticPending) {
             debug_log("lifecycle power: armed suspend generation=%llu event=0x%08lx\n",
                 (unsigned long long)inbox.suspendDiagnosticGeneration,

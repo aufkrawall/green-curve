@@ -157,14 +157,50 @@ def _check_boot_session_wiring(ctx, require_text, forbid_text, require_order):
     handback_cpp = _p(ctx, "main_service_ownership_handback.cpp")
     anchor = "static void service_ownership_handback_prepare_at_startup("
     ctx.require_order_in_operation(handback_cpp, anchor,
-        "ownership_handback_other_boot_pauses_auto_restore(plan, markerBootToken)",
+        "ownership_handback_other_boot_pauses_auto_restore(plan, markerBootToken, endNote)",
         "service_ownership_marker_clear(",
         "a marker from a boot that ended with settings applied pauses automatic "
         "restore before it is discarded")
     ctx.require_order_in_operation(handback_cpp, anchor,
-        "ownership_handback_other_boot_pauses_auto_restore(plan, markerBootToken)",
+        "ownership_handback_other_boot_pauses_auto_restore(plan, markerBootToken, endNote)",
         "SERVICE_AUTO_RESTORE_LOCKOUT_AUTOMATIC_APPLY_FAILED,\n            \"the previous Windows session ended",
         "the pause is the sticky lockout only an explicit Apply clears")
+    _check_session_note(ctx, require_order, handback_cpp, anchor)
+
+
+def _check_session_note(ctx, require_order, handback_cpp, startup):
+    """The note that a session was suspended or shutting down
+    (service_session_note_policy.h, tests 14986-14989) is written before that
+    can end the session, and never outlives it."""
+    host_cpp = _p(ctx, "main_service_host.cpp")
+    handler = "static DWORD WINAPI service_control_handler_ex("
+    ctx.require_order_in_operation(host_cpp, handler, "dwEventType == PBT_APMSUSPEND",
+        "service_session_note_suspend_from_handler();",
+        "the suspend note is on disk before the handler lets Windows suspend")
+    ctx.require_text_in_operation(host_cpp, handler,
+        "if (dwControl == SERVICE_CONTROL_SHUTDOWN) service_session_note_shutdown_from_handler();",
+        "only a Windows shutdown, never a manual stop, notes the end of the session")
+    require_order(host_cpp, 'service_session_note_sync("service stop");',
+        "// Serialize the final helper claim/abort with explicit Apply/Reset.",
+        "the shutdown note is written before the stop waits for anything")
+    note_cpp = _p(ctx, "main_service_session_note.cpp")
+    for operation in ("static void service_session_note_suspend_from_handler()",
+                      "static ServiceSessionNoteAction service_session_note_apply(",
+                      "static bool service_session_note_write_file("):
+        ctx.forbid_text_in_operation(note_cpp, operation, "debug_log",
+            "the suspend note is written without file-backed logging in the control handler")
+    ctx.require_order_in_operation(handback_cpp,
+        "static bool service_ownership_marker_ensure_before_write(bool forReset)",
+        'service_session_note_sync("hardware write");', "service_ownership_marker_store(&marker)",
+        "a session that writes again is no longer noted as ended")
+    ctx.require_order_in_operation(handback_cpp, startup,
+        "service_ownership_marker_clear(ownership_handback_verdict_name(plan.verdict))",
+        'service_session_note_sync("marker discarded at startup");',
+        "the note is removed only after the marker it explains")
+    ctx.require_order_in_operation(_p(ctx, "main_service_logon_coordinator.cpp"),
+        "static DWORD WINAPI service_lifecycle_thread_proc(void*)",
+        "service_session_note_sync(inbox.resumeDiagnosticPending", "service_lifecycle_attempt_standby_restore();",
+        "a resume removes the note before anything is applied again")
 
 
 def _check_runtime_lock_bookkeeping(ctx):

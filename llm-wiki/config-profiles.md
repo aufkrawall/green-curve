@@ -1140,7 +1140,7 @@ native Linux UBSan, all-target builds and source gates. Static analysis retained
 | Data | Location | ACL |
 |------|----------|-----|
 | Per-user config / per-user GUI logs | `%LOCALAPPDATA%\Green Curve\` | per-user |
-| SYSTEM service dumps / logs / restart state / GPU records (`gpu-records.ini`) | SYSTEM `%LOCALAPPDATA%\Green Curve\` | admin-only (sensitive — never `%ProgramData%`) |
+| SYSTEM service dumps / logs / restart state / GPU records (`gpu-records.ini`) / session note | SYSTEM `%LOCALAPPDATA%\Green Curve\` | admin-only (sensitive — never `%ProgramData%`) |
 | Shared profile bank + all-users default | `%ProgramData%\Green Curve\shared-profiles.ini` | SYSTEM+Admins:Full / Users:Read |
 
 `%ProgramData%` is reserved for deliberately-shared, non-sensitive config only. Sensitive SYSTEM artifacts (crash dumps etc.) must never live there — `service_cleanup_legacy_programdata()` sweeps any such legacy files but preserves `shared-profiles.ini`.
