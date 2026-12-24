@@ -482,6 +482,8 @@ static LinuxAutoRestoreOutcome daemon_automatic_restore_write(LinuxGpuController
     }
     char ownershipErr[256] = {};
     if (!daemon_fan_ownership_ensure_before_write(ctl, &committed, ownershipErr, sizeof(ownershipErr)) ||
+        !daemon_boot_end_note_write(ctl, linux_auto_restore_trigger_name(trigger),
+                                    ownershipErr, sizeof(ownershipErr)) ||
         !store_daemon_record(ctl, LINUX_DAEMON_RECORD_PREPARED, &ctl.gpu.selectedGpu, &committed,
             ownershipErr, sizeof(ownershipErr), 0, SERVICE_OPERATION_NONE, role, &binding)) {
         gc_snprintf(outcome.message, sizeof(outcome.message),

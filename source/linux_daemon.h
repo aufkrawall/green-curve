@@ -38,6 +38,11 @@
 // the previous daemon died without handing the fan back
 // (ownership_handback_policy.h).
 #define GC_DAEMON_FAN_MARKER_FILE "/var/lib/greencurve/fan-owned.bin"
+// Whether settings were applied in a boot and whether that boot's daemon then
+// stopped in order (linux_boot_end_policy.h).  Found APPLIED in another boot,
+// it means that boot ended with settings applied, so the next start pauses
+// automatic restore instead of replaying them.
+#define GC_DAEMON_BOOT_END_FILE "/var/lib/greencurve/boot-end.bin"
 
 // Pending-connection backlog.  Requests are serviced one at a time under the
 // runtime lock, so this only has to absorb bursts while one request is in

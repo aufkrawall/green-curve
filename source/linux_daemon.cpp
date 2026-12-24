@@ -192,6 +192,9 @@ static bool restore_committed_record(LinuxGpuController& ctl, bool wasUncertain,
 // The fan ownership marker and once-per-crash startup handback.  Before the
 // unattended-write path below, which records ownership through it.
 #include "linux_fan_ownership.h"
+// Whether a boot ended with settings applied; the pre-write hook below and in
+// the unattended-write path, the start check and the clean-stop mark.
+#include "linux_boot_end_runtime.h"
 // The suspend window and the copy a fan lockout inside it keeps; used by the
 // fan worker and the resume restore below.
 #include "linux_standby_fan_stash.h"
@@ -374,6 +377,7 @@ static void handle_request(LinuxGpuController& ctl, const ServiceRequest* wireRe
                                                       hadPrevious ? &previousDesired : nullptr, &committedDesired) ||
                 !daemon_fan_ownership_ensure_before_write(ctl, &committedDesired,
                                                           stateErr, sizeof(stateErr)) ||
+                !daemon_boot_end_note_write(ctl, "explicit apply", stateErr, sizeof(stateErr)) ||
                 !store_daemon_record(ctl, LINUX_DAEMON_RECORD_PREPARED, &ctl.gpu.selectedGpu,
                                      &committedDesired, stateErr, sizeof(stateErr),
                                      req->operationId, SERVICE_OPERATION_IN_PROGRESS, committedRole)) {
@@ -546,6 +550,9 @@ static void handle_request(LinuxGpuController& ctl, const ServiceRequest* wireRe
                 daemon_fan_runtime_note_commit(ctl, "a committed Reset");
                 // Reset returned the fan to the driver: nothing to hand back.
                 daemon_fan_ownership_retire(ctl, "reset committed", true);
+                // Nothing of ours is applied: a later crash in this boot is
+                // not a reason to pause the next boot.
+                daemon_boot_end_note_release(ctl, "reset committed");
                 char guardErr[256] = {};
                 if (!auto_restore_note_explicit_success(ctl, "reset", guardErr,
                                                         sizeof(guardErr))) {
@@ -666,6 +673,10 @@ static int daemon_run_owned(const char* configPath) {
     }
 
     load_auto_restore_guard_at_boot(ctl);
+    // After the guard load (a pause latches it), before any startup write: a
+    // previous boot that ended with settings applied pauses automatic restore
+    // instead of replaying them (linux_boot_end_policy.h).
+    daemon_boot_end_check_at_start(ctl);
     // After the guard load (a give-up latches it), before any startup write
     // and before the fan worker exists: a previous daemon in this boot that
     // died with the fan under manual control gets it handed back to the
@@ -715,7 +726,12 @@ static int daemon_run_owned(const char* configPath) {
 
     linux_set_crash_phase("daemon-shutdown");
     g_running = 0;
-    if (exitStatus == 0) clear_auto_restore_attempts_on_clean_stop(ctl);
+    if (exitStatus == 0) {
+        // First, before the slow teardown: a stop that systemd's stop timeout
+        // later cuts short was still an orderly end of this boot's daemon.
+        daemon_boot_end_note_clean_stop(ctl);
+        clear_auto_restore_attempts_on_clean_stop(ctl);
+    }
     if (workerStarted) {
         wake_fan_runtime(ctl);
         pl_thread_join(fanThread);

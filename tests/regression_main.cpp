@@ -1032,6 +1032,9 @@ int run_service_runtime_lock_holder_tests();
 // The Windows per-boot identity token and the pause after a boot that ended
 // with settings applied (tests/service_boot_session_tests.cpp, 14960-14989).
 int run_service_boot_session_tests();
+// The Linux pause after a boot that ended with settings applied
+// (tests/linux_boot_end_tests.cpp, 15040-15079).
+int run_linux_boot_end_tests();
 // Linux serve-loop stall rationing (tests/peer_stall_tests.cpp, 7240-7279).
 int run_peer_stall_tests();
 // Durable GPU selection across PCI bus renumbering
@@ -2048,6 +2051,10 @@ int main(int argc, char** argv) {
     if (int bootSessionFailure = run_service_boot_session_tests()) {
         fprintf(stderr, "regression assertion failed: code %d\n", bootSessionFailure);
         return bootSessionFailure;
+    }
+    if (int bootEndFailure = run_linux_boot_end_tests()) {
+        fprintf(stderr, "regression assertion failed: code %d\n", bootEndFailure);
+        return bootEndFailure;
     }
     if (int stallFailure = run_peer_stall_tests()) {
         fprintf(stderr, "regression assertion failed: code %d\n", stallFailure);

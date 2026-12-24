@@ -4,8 +4,9 @@
 > the same place by a different route and is documented in
 > [linux-scaffold.md](linux-scaffold.md) — it keeps a mutating daemon start
 > (`restore-last`) because it has no logon coordinator, and pays for that with
-> a persisted per-boot crash-loop guard. The reset-to-stock rule below is
-> genuinely shared code.
+> a persisted per-boot crash-loop guard and, since 2026-12-24, a cross-boot
+> pause after a boot that ended with settings applied. The reset-to-stock rule
+> below is genuinely shared code.
 
 Last verified: 2026-12-24 (per-kernel-session boot token, pause after a boot
 that ended with settings applied, poisoned-exit log drain; software fixtures and
@@ -650,13 +651,18 @@ boot (an unstable undervolt at idle would loop until Safe Mode).
   paused for safety. Press Apply to re-enable it."); an explicit Apply clears it
   as for every lockout.
 - The cause is not known, and it need not be Green Curve's: the 2026-12-24 case
-  was a GPU stress load. The pause costs one Apply after any unclean end; it is
-  the Windows counterpart of the Linux per-boot crash-loop guard, which covers
-  restarts within a boot only.
+  was a GPU stress load. The pause costs one Apply after any unclean end. The
+  Linux per-boot crash-loop guard covers restarts within a boot only; the
+  cross-boot case has its own record there (next bullet).
 - Pure rule `ownership_handback_other_boot_pauses_auto_restore()`
   (`ownership_handback_policy.h`, tests 14973-14979); wiring gated.
-- Open: Linux has no cross-boot equivalent (its daemon keeps the clocks across a
-  graceful stop by design, so it would need a "stopped cleanly" record).
+- Linux (2026-12-24): its daemon keeps the clocks across a graceful stop by
+  design, so it records the clean end explicitly: `boot-end.bin` says APPLIED
+  before any write and STOPPED on the orderly stop (SIGTERM, which every
+  systemd shutdown and reboot sends). An APPLIED record from another boot
+  latches the same `AUTOMATIC_APPLY_FAILED` lockout before the boot replay.
+  See [linux-scaffold.md](linux-scaffold.md), "A boot that ended with settings
+  applied" (tests 15040-15079, gate `check_boot_end_record()`).
 
 ## Invariants
 

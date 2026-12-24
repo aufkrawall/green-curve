@@ -781,3 +781,6 @@ int linux_fan_ownership_marker_load(const char* path,
     if (marker) *marker = loaded;
     return 1;
 }
+
+// The boot-end record (linux_boot_end_policy.h): same private helpers.
+#include "linux_daemon_boot_end_store.cpp"

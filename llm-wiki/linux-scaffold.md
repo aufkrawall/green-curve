@@ -563,6 +563,7 @@ once, stamped by `[meta] linux_mem_migrated`:
 | `source/linux_backend.{h,cpp}`, `source/linux_driver_context.{h,cpp}`, `source/linux_backend_nvml_write.cpp`, `source/linux_backend_discovery.cpp`, `source/linux_backend_mutation.cpp`, `source/linux_gpu_binding_policy.h`, `source/linux_architecture_policy.h`, `source/linux_vf_validation.h`, `source/linux_backend_vf_read.h`, `source/linux_vf_layout_summary.h`, `source/linux_curve_targets.h` | Stable NVML/NvAPI PCI discovery and same-PCI recovery, architecture retention/fallback, atomic VF validation/publication with a per-read layout summary, pure curve-target composition, and transactional mutation. |
 | `source/linux_daemon.{h,cpp}`, `source/linux_daemon_transport.cpp`, `source/linux_daemon_identity.cpp`, `source/linux_daemon_snapshot_runtime.cpp`, `source/linux_mutation_authority.h`, `source/linux_operation_runtime.h`, `source/linux_fan_runtime.h`, `source/linux_socket_permissions.h`, `source/linux_socket_path_permissions.h` | Root daemon socket/dispatch/header-first transport, coherent health/state publication, domain-scoped mutation authority, bounded operation deduplication/query, interruptible fan runtime, and fail-closed filesystem-socket permission configuration/verification. |
 | `source/linux_auto_restore_policy.h`, `source/linux_auto_restore_runtime.h` | The pure crash-loop/lockout rule and the single unattended-write path (guard, backend re-preparation, shared reset-to-stock request builder, resume handler). Both boot-apply modes and the resume restore go through the runtime; nothing else may call `linux_backend_apply()` for an automatic write. |
+| `source/linux_boot_end_policy.h`, `source/linux_boot_end_runtime.h`, `source/linux_daemon_boot_end_store.cpp` | The cross-boot pause: the pure record/decision, the daemon's four hooks (start check, pre-write, orderly stop, Reset), and the record's I/O (an included `.cpp` shard of `linux_daemon_state.cpp`, which owns the private atomic-store helpers). See "A boot that ended with settings applied". |
 | `source/linux_standby_fan_stash_policy.h`, `source/linux_standby_fan_stash.h` | The suspend window (kernel suspended-time offset since the last resume restore) and the intent a fan runtime lockout inside it keeps for one resume replay, with only that lockout's uncertainty waived. See "A fan lockout between suspend and the resume restore". |
 | `source/linux_daemon_client.h` | The client half's shared machinery — which adapter a response is authoritative about, and how a request is built, sent, and its outcome recovered after a transport failure. Split out of `linux_daemon.cpp` for the source-size ratchet. |
 | `source/linux_daemon_client_verbs.cpp` | The individual client request verbs (`linux_daemon_apply/reset/resume_restore/..._checked`, `get_state`, `get_state_ex`, `resolve_write_target`), each deciding what its request must be attached to before it is sent. Split out of `linux_daemon.cpp` along the seam the file already had: unprivileged client code before the include site, root GPU ownership after it. An included `.cpp` rather than a header because the definitions are externally linked, the same rule `linux_startup_policy.h` follows. |
@@ -1303,6 +1304,7 @@ is defined by repetition, and a deadline would be a timing assumption.
 | Event | Effect |
 |---|---|
 | Daemon start, new `boot_id` | attempt counter reset; sticky lockout **and its reason kept** |
+| Daemon start, the previous boot ended with settings applied | lockout latched as `LOCKOUT_AUTOMATIC_APPLY_FAILED` before any write (see "A boot that ended with settings applied") |
 | Start-time write authorized | counter incremented **and persisted before the write** |
 | 4th start-time write in one boot | refused; lockout latched as `LOCKOUT_UNSTABLE_APPLY` |
 | Failed unattended hardware write or ACTIVE-record commit | hardware rollback attempted, uncertain record written, and lockout latched as `LOCKOUT_AUTOMATIC_APPLY_FAILED` |
@@ -1521,6 +1523,70 @@ evidence. Windows has always fed the same field from its real lockout state
   under-counting authorizes one.
 - `LINUX_AUTO_RESTORE_MAX_START_ATTEMPTS` is 3, matching the Windows SCM's
   `SC_ACTION_RESTART` count rather than being invented.
+
+### A boot that ended with settings applied (2026-12-24)
+
+The guard above resets its attempt counter at every new `boot_id`, so it only
+stops a loop *inside* a boot. A setting that panicked or hung the machine soon
+after the start-time replay was applied again at every boot, and the way out
+was a recovery boot. Windows closes this with its ownership marker, which every
+graceful stop retires because a Windows stop always resets to stock
+(auto-restore-policy.md, "A boot that ended with settings applied"). A graceful
+Linux stop deliberately keeps the clocks, so the missing clean-stop signal is
+recorded explicitly in `/var/lib/greencurve/boot-end.bin`
+(`linux_boot_end_policy.h`; same `store_record_atomic()` protection as the
+guard, checksummed, `{state, boot_id}`):
+
+| Event | Record |
+|---|---|
+| Before an explicit Apply or any automatic restore writes (beside the fan ownership marker and the PREPARED journal) | `APPLIED` for this boot, once per process; a record that cannot be stored refuses the write |
+| Orderly stop (`exitStatus == 0`), first thing on the teardown | `STOPPED` — only for a record this boot wrote |
+| Committed Reset | `RELEASED` |
+| Start finds `APPLIED` from another boot (or one of the two boot ids is unknown, or the record is unreadable) | lockout latched and **persisted first**, then the record is consumed to `RELEASED` for this boot |
+| Start finds `STOPPED`/`RELEASED` from another boot, the same boot, or nothing | no pause |
+
+- **What counts as a clean end:** the daemon's own orderly stop, i.e. SIGTERM or
+  SIGINT reaching the serve loop. That is `systemctl stop`, `systemctl restart`,
+  a package upgrade, and every reboot, poweroff, halt or kexec: the unit keeps
+  systemd's default dependencies (`Conflicts=`/`Before=shutdown.target`), so the
+  shutdown stops it with SIGTERM before the final kill. The gate forbids
+  `DefaultDependencies=`, `KillSignal=` and `KillMode=` in the daemon unit and
+  the shared sandbox. `STOPPED` is written before the fan worker join and the
+  backend shutdown, so a teardown that outlives the stop timeout (default 90 s)
+  still ends cleanly. A normal reboot therefore never pauses.
+- **Not a clean end:** a panic, a hang, a power loss, `reboot -f`, a SIGKILL or
+  crash that the machine does not survive, a stop the daemon never answers. A
+  daemon crash inside the boot is a same-boot restart (the per-boot guard's
+  case), not a pause. A fresh boot that discards a hibernation image pauses
+  (that boot never stopped the daemon); a resume from hibernation keeps the
+  `boot_id` and is not a new boot.
+- **The pause** latches `LOCKOUT_AUTOMATIC_APPLY_FAILED` with no
+  `ServiceAutoApplyFailure` (no write failed), the reason the Windows service
+  latches for the same event. The TUI announces the neutral "Automatic profile
+  restore is paused for safety. Press Apply to re-enable it." and `--status`
+  prints `Automatic restore: paused for safety until an explicit Apply or Reset`
+  (the reason's Linux name used to claim "an automatic write failed at the
+  hardware", untrue for this arm and for the unreadable-guard and
+  uncertain-state arms). The boot replay is then refused as `DENY_LOCKED_OUT`;
+  an explicit Apply or Reset clears it as for every lockout. It latches whatever
+  the startup policy is, like Windows: with `none` it only costs the notice.
+- **Fail closed:** an unreadable record, or an `APPLIED` record whose boot
+  cannot be told apart from this one (an empty or unreadable `boot_id`),
+  pauses. If the lockout cannot be persisted the record is kept, so the next
+  start pauses again; the orderly stop never marks another boot's record.
+- **Known limits:** a manual `systemctl stop` records a clean end while the
+  clocks stay applied, so a crash later in that boot is not detected (the next
+  boot replays once, then the per-boot guard applies). A panic during shutdown
+  after the daemon stopped is also read as clean. The first boot after
+  upgrading to a build with the record has none and does not pause.
+- Debug lines: `daemon boot end: verdict=... recorded=<state>/<boot> current=... pause=`,
+  `daemon boot end: record stored (<origin>) state=...`, and on a pause
+  `... automatic restore paused until an explicit Apply or Reset (lockout reason=3 persisted=1)`.
+- Tests `tests/linux_boot_end_tests.cpp` (15040-15079), the request-level
+  cases in `tests/linux_daemon_commit_rollback_tests.cpp` (15080-15083), the
+  native store round trip in `tests/linux_daemon_state_regression.cpp` (26-31), gate
+  `check_boot_end_record()` in `tools/linux_gates.py`. Software-verified only
+  (the Linux fixtures ran under WSL); no daemon was run on a Linux machine.
 
 ### 3. Standby resume
 

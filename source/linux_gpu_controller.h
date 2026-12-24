@@ -71,6 +71,10 @@ struct LinuxGpuController {
     // Windows: after a restart the persisted lockout is published without a
     // cause.
     ServiceAutoApplyFailure autoApplyFailure = {};
+    // Whether this boot has Green Curve's settings applied without an orderly
+    // daemon stop since (linux_boot_end_policy.h); the persisted copy lives in
+    // GC_DAEMON_BOOT_END_FILE.  Never touched by the fan worker.
+    LinuxBootEndTracker bootEnd = {};
 
     // Fan ownership (linux_fan_ownership.h) and the worker's failure count.
     bool fanOwnershipMarkerCommitted = false;

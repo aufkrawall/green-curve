@@ -5,7 +5,8 @@
 // over fake backend, persistence and log functions. Covers commit/rollback
 // ceiling transaction fidelity (14260-14270) and SERVICE_CMD_RESUME_RESTORE
 // standby fan stash replay, uncertainty waiver, explicit Apply/Reset window
-// closing and stall exclusion (14400-14415). No driver, socket or GPU is used.
+// closing and stall exclusion (14400-14415), and the boot-end record's
+// request-level hooks (15080-15083). No driver, socket or GPU is used.
 #if !defined(_WIN32)
 #include <ctime>
 #include <new>
@@ -46,6 +47,12 @@ struct DaemonFixture {
     bool failActiveStore;
     bool failStateRemove;
     int stateStores;
+    // The boot-end record (linux_boot_end_runtime.h): stores, the last state,
+    // how many hardware applies preceded the first store, and a failing store.
+    int bootEndStores;
+    int applyCallsAtFirstBootEndStore;
+    gc_u32 bootEndState;
+    bool failBootEndStore;
 };
 static DaemonFixture fixture;
 // Distinct values for every transaction field the rollback reads, so a
@@ -175,6 +182,16 @@ bool linux_daemon_guard_store(const char*, const LinuxAutoRestoreGuard*, char*, 
 bool linux_read_boot_id(char* out, size_t size) { gc_strlcpy(out, size, "fixture-boot"); return true; }
 bool linux_fan_ownership_marker_store(const char*, const LinuxFanOwnershipMarker*, char*, size_t) { return true; }
 int linux_fan_ownership_marker_load(const char*, LinuxFanOwnershipMarker*, char*, size_t) { return 0; }
+bool linux_boot_end_record_store(const char*, const LinuxBootEndRecord* record, char* err, size_t errSize) {
+    if (fixture.failBootEndStore || !linux_boot_end_record_valid(record)) {
+        gc_strlcpy(err, errSize, "fixture: boot-end record not stored");
+        return false;
+    }
+    if (fixture.bootEndStores++ == 0) fixture.applyCallsAtFirstBootEndStore = fixture.applyCalls;
+    fixture.bootEndState = record->state;
+    return true;
+}
+int linux_boot_end_record_load(const char*, LinuxBootEndRecord*, char*, size_t) { return 0; }
 
 // --- debug log -------------------------------------------------------------
 bool linux_debug_log_is_enabled() { return false; }
@@ -533,6 +550,42 @@ int run_linux_daemon_commit_rollback_tests() {
     handle_request(ctl, &req, &resp);
     if (resp.status != SERVICE_STATUS_ERROR || fixture.applyCalls != 0 ||
         !ctl.stateUncertain || ctl.standbyFanStash.valid) return 14415;
+
+    // 15080-15083: the boot-end record at the request level.  An explicit
+    // Apply records APPLIED before its hardware write; a record that cannot be
+    // stored refuses the Apply with nothing written; a committed Reset
+    // releases; the resume restore after an Apply does not rewrite it.
+    fixture = DaemonFixture{};
+    fixture_controller(ctl);
+    fixture_request(req, ctl, SERVICE_CMD_APPLY, 20, fixture_observe(ctl));
+    resp = ServiceResponse{};
+    handle_request(ctl, &req, &resp);
+    if (resp.status != SERVICE_STATUS_OK || fixture.bootEndStores != 1 ||
+        fixture.bootEndState != LINUX_BOOT_END_APPLIED ||
+        fixture.applyCallsAtFirstBootEndStore != 0 || fixture.applyCalls != 1) return 15080;
+    fixture = DaemonFixture{};
+    req = fixture_resume_req();
+    resp = ServiceResponse{};
+    handle_request(ctl, &req, &resp);
+    if (fixture.applyCalls != 1 || fixture.bootEndStores != 0) return 15081;
+    fixture = DaemonFixture{};
+    fixture_request(req, ctl, SERVICE_CMD_RESET, 21, fixture_observe(ctl));
+    resp = ServiceResponse{};
+    handle_request(ctl, &req, &resp);
+    if (resp.status != SERVICE_STATUS_OK || fixture.bootEndStores != 1 ||
+        fixture.bootEndState != LINUX_BOOT_END_RELEASED) return 15082;
+    fixture = DaemonFixture{};
+    fixture.failBootEndStore = true;
+    fixture_controller(ctl);
+    fixture_request(req, ctl, SERVICE_CMD_APPLY, 22, fixture_observe(ctl));
+    resp = ServiceResponse{};
+    handle_request(ctl, &req, &resp);
+    if (resp.status != SERVICE_STATUS_ERROR || fixture.applyCalls != 0 ||
+        !std::strstr(resp.message, "could not be saved") || ctl.hasActiveDesired) {
+        std::fprintf(stderr, "daemon fixture boot-end refusal: status=%u %s\n",
+                     (unsigned int)resp.status, resp.message);
+        return 15083;
+    }
     return 0;
 }
 #else

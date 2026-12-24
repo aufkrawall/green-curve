@@ -5,6 +5,36 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2026-12-24: Linux pause after a boot that ended with settings applied
+
+- Follow-up to the Windows other-boot pause below. The Linux per-boot
+  crash-loop guard resets at every new `boot_id`, so a setting that ended a
+  boot soon after the start-time replay was applied at every boot. A graceful
+  Linux stop keeps the clocks, so there is no marker to leave behind; the
+  daemon now keeps `boot-end.bin` (`linux_boot_end_policy.h`,
+  `linux_boot_end_runtime.h`): APPLIED before an explicit Apply or automatic
+  restore writes, STOPPED first thing on the orderly stop, RELEASED after a
+  committed Reset. A start that finds APPLIED from another boot latches the
+  sticky `AUTOMATIC_APPLY_FAILED` lockout (persisted before the record is
+  consumed), so the boot replay is refused until an explicit Apply or Reset.
+- Decision, clean end = SIGTERM/SIGINT reaching the serve loop. The unit keeps
+  systemd's default `shutdown.target` dependencies, so every reboot stops it
+  that way; the mark is written before the slow teardown so a stop-timeout
+  kill does not turn a normal reboot into a pause. Gated.
+- Accepted limits: a manual `systemctl stop` (clocks kept) followed by a crash
+  in that boot, and a panic during shutdown after the daemon stopped, read as
+  clean. The first boot after upgrading has no record and does not pause.
+- The Linux name of `AUTOMATIC_APPLY_FAILED` ("an automatic write failed at the
+  hardware") was untrue for this arm and for the unreadable-guard and
+  uncertain-state arms; it is now "paused for safety until an explicit Apply
+  or Reset" (the failed write's cause still prints beside it).
+- Tests 15040-15079 (native and Linux harness), request-level 15080-15083
+  and state-fixture codes 26-31 (Linux harness), gate
+  `check_boot_end_record()`; the pure tests and the gate were mutation-checked
+  (testing.md). `--test` and the plain build pass; the cross-linked Linux
+  fixtures and harness also ran under WSL (exit 0). Not run on a Linux
+  machine with a GPU, and no daemon was started.
+
 ## 2026-12-24: Service behaviour during a driver stall before a bugcheck
 
 - Field log (Windows, RTX 5070, driver 621.47, HAGS on): a GPU stress load

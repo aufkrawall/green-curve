@@ -169,6 +169,37 @@ static bool daemon_instance_lock_fixture(const char* statePath) {
     return duplicateRefused;
 }
 
+// The boot-end record (linux_boot_end_policy.h) through the same private
+// store: absent, round trip at 0600, refusal of an invalid record, and
+// rejection of a group-readable or damaged file.
+static int run_boot_end_record_fixture() {
+    char path[4200]{};
+    snprintf(path, sizeof(path), "%s/boot-end.bin", fixtureRoot);
+    char why[256]{};
+    LinuxBootEndRecord loaded{}, record{};
+    if (linux_boot_end_record_load(path, &loaded, why, sizeof(why)) != 0) return 26;
+    linux_boot_end_record_initialize(&record, "fixture-boot", LINUX_BOOT_END_APPLIED);
+    int failure = 0;
+    struct stat st{};
+    LinuxBootEndRecord invalid = record;
+    invalid.state = LINUX_BOOT_END_NONE;
+    invalid.checksum = linux_boot_end_record_checksum(&invalid);
+    if (!linux_boot_end_record_store(path, &record, why, sizeof(why)) ||
+        linux_boot_end_record_load(path, &loaded, why, sizeof(why)) != 1 ||
+        memcmp(&loaded, &record, sizeof(record))) failure = 27;
+    else if (stat(path, &st) != 0 || (st.st_mode & 0777) != 0600) failure = 28;
+    else if (linux_boot_end_record_store(path, &invalid, why, sizeof(why))) failure = 29;
+    else if (chmod(path, 0644) != 0 ||
+             linux_boot_end_record_load(path, &loaded, why, sizeof(why)) != -1) failure = 30;
+    else {
+        record.checksum ^= 1;
+        if (chmod(path, 0600) != 0 || !write_fixture(path, record) ||
+            linux_boot_end_record_load(path, &loaded, why, sizeof(why)) != -1) failure = 31;
+    }
+    unlink(path);
+    return failure;
+}
+
 int main() {
     Scratch scratch;
     if (!*scratch.path) return 1;
@@ -215,6 +246,8 @@ int main() {
     if (!write_fixture(scratch.path, old) || chmod(scratch.path, 0644)) return 10;
     if (linux_daemon_state_load(scratch.path, &loaded, why, sizeof(why), &migrated) != LINUX_DAEMON_STATE_INVALID_REMOVED ||
         access(scratch.path, F_OK) == 0) return 11;
-    puts("Linux daemon state files: instance lock, frozen migration, durable coverage and invalid-record rejection passed");
+    if (const int bootEnd = run_boot_end_record_fixture()) return bootEnd;
+    puts("Linux daemon state files: instance lock, frozen migration, durable coverage, "
+         "boot-end record and invalid-record rejection passed");
     return run_install_files_fixture(scratch.path);
 }

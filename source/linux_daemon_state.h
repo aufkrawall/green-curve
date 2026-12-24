@@ -11,6 +11,7 @@
 #include "gpu_selection_policy.h"
 #include "linux_gpu_uuid.h"
 #include "linux_auto_restore_policy.h"
+#include "linux_boot_end_policy.h"
 #include "ownership_handback_policy.h"
 
 enum LinuxDaemonRecordState : gc_u32 {
@@ -743,6 +744,15 @@ bool linux_daemon_guard_store(const char* path,
 // per-kernel-session token (service_boot_session_policy.h): stable for one
 // real boot, new for the next, and unaffected by a wall-clock correction.
 bool linux_read_boot_id(char* out, size_t outSize);
+
+// Whether a boot ended with settings applied (linux_boot_end_policy.h).  Same
+// root-owned, private, atomic store; implemented in
+// linux_daemon_boot_end_store.cpp.  Load returns 0 when absent, 1 for a valid
+// record, -1 for one that is present but unusable.
+bool linux_boot_end_record_store(const char* path, const LinuxBootEndRecord* record,
+                                 char* err, size_t errSize);
+int linux_boot_end_record_load(const char* path, LinuxBootEndRecord* record,
+                               char* err, size_t errSize);
 
 // Fan ownership marker (ownership_handback_policy.h).  Same root-owned,
 // private, atomic store as the records above.  Load returns 0 when absent,

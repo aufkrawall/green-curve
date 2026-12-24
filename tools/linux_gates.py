@@ -1633,6 +1633,131 @@ def check_gpu_controller(ctx, require_text, forbid_text, require_order):
                  "the fan worker uses only the controller it was started with")
 
 
+def check_boot_end_record(ctx, require_text, forbid_text, require_order):
+    """F-LNX-BOOTEND: a boot that ended with settings applied pauses the next
+    boot's automatic restore.
+
+    The per-boot crash-loop guard reset its attempt counter at every new
+    boot_id, so a setting that panicked or hung the machine soon after the
+    start-time replay was written again at every boot.  A graceful Linux stop
+    keeps the clocks, so the evidence is an explicit record: APPLIED before any
+    write that may leave settings applied, STOPPED on the orderly stop,
+    RELEASED after a Reset.  These checks pin each hook to its place, and that
+    a normal reboot always reaches the orderly stop."""
+    policy_h = _p(ctx, "linux_boot_end_policy.h")
+    runtime_h = _p(ctx, "linux_boot_end_runtime.h")
+    store_cpp = _p(ctx, "linux_daemon_boot_end_store.cpp")
+    state_cpp = _p(ctx, "linux_daemon_state.cpp")
+    daemon_cpp = _p(ctx, "linux_daemon.cpp")
+    restore_h = _p(ctx, "linux_auto_restore_runtime.h")
+    install_cpp = _p(ctx, "linux_service_install.cpp")
+    lifecycle_h = _p(ctx, "linux_daemon_lifecycle.h")
+
+    # --- the pure rule -------------------------------------------------------
+    ctx.require_order_in_operation(policy_h, "static inline LinuxBootEndStartPlan linux_boot_end_start_plan(",
+        "plan.verdict = LINUX_BOOT_END_VERDICT_RECORD_UNREADABLE;", "plan.pauseAutoRestore = true;",
+        "an unreadable boot-end record fails closed to a pause")
+    ctx.require_order_in_operation(policy_h, "static inline LinuxBootEndStartPlan linux_boot_end_start_plan(",
+        "if (record->state != LINUX_BOOT_END_APPLIED) {", "LINUX_BOOT_END_VERDICT_PREVIOUS_BOOT_CLEAN",
+        "only an APPLIED record of another boot pauses; an orderly stop never does")
+    ctx.require_text_in_operation(policy_h, "static inline bool linux_boot_end_plan_clean_stop(",
+        "if (tracker->state != LINUX_BOOT_END_APPLIED) return false;",
+        "the orderly stop marks only a record this boot wrote, never another boot's evidence")
+    ctx.require_text_in_operation(policy_h, "static inline gc_u32 linux_boot_end_pause_lockout_reason(",
+        "return SERVICE_AUTO_RESTORE_LOCKOUT_AUTOMATIC_APPLY_FAILED;",
+        "the pause latches the lockout Windows latches for the same event")
+    forbid_text(_p(ctx, "linux_auto_restore_policy.h"), "an automatic write failed at the hardware",
+                "the lockout name stays true for a pause that wrote nothing")
+
+    # --- the store -----------------------------------------------------------
+    require_text(state_cpp, '#include "linux_daemon_boot_end_store.cpp"',
+                 "the boot-end record uses the daemon state file's private helpers")
+    forbid_text(os.path.join(ctx.SCRIPT_DIR, "build.py"), '"linux_daemon_boot_end_store.cpp"',
+                "the boot-end store shard is never compiled on its own")
+    require_text(store_cpp, 'store_record_atomic(path, record, sizeof(*record), "boot-end record",',
+                 "the boot-end record uses the shared atomic root-owned store")
+    for needle, label in (
+            ("O_RDONLY | O_CLOEXEC | O_NOFOLLOW", "the boot-end reader refuses links"),
+            ("status.st_uid == 0 && status.st_nlink == 1", "the boot-end reader trusts only root's single-link file"),
+            ("(status.st_mode & 0077) == 0", "the boot-end reader refuses group/world access"),
+            ("status.st_size == (off_t)sizeof(loaded)", "the boot-end reader refuses any other size"),
+            ("linux_boot_end_record_valid(&loaded)", "the boot-end reader validates before trusting")):
+        ctx.require_text_in_operation(store_cpp, "int linux_boot_end_record_load(", needle, label)
+    require_text(_p(ctx, "linux_gpu_controller.h"), "LinuxBootEndTracker bootEnd = {};",
+                 "the boot-end tracker lives in the controller, not in a global")
+
+    # --- the start check -----------------------------------------------------
+    run_owned = "static int daemon_run_owned(const char* configPath)"
+    ctx.require_order_in_operation(daemon_cpp, run_owned,
+        "load_auto_restore_guard_at_boot(ctl);", "daemon_boot_end_check_at_start(ctl);",
+        "the start check runs after the guard it latches is loaded")
+    ctx.require_order_in_operation(daemon_cpp, run_owned,
+        "daemon_boot_end_check_at_start(ctl);", "daemon_apply_boot_policy(ctl);",
+        "the start check runs before the startup policy can write")
+    ctx.require_order_in_operation(runtime_h, "static void daemon_boot_end_check_at_start(",
+        "linux_daemon_guard_store(GC_DAEMON_GUARD_FILE,", "if (!latched) {",
+        "the pause persists its lockout and checks the store")
+    ctx.require_order_in_operation(runtime_h, "static void daemon_boot_end_check_at_start(",
+        "if (!latched) {", "linux_boot_end_plan_release(&ctl.bootEnd, &released)",
+        "the previous boot's record is consumed only after the lockout is durable")
+
+    # --- the pre-write hook --------------------------------------------------
+    ctx.require_order_in_operation(daemon_cpp, "case SERVICE_CMD_APPLY:",
+        'daemon_boot_end_note_write(ctl, "explicit apply"', "store_daemon_record(ctl, LINUX_DAEMON_RECORD_PREPARED",
+        "an explicit Apply records the applied boot before its PREPARED journal")
+    ctx.require_order_in_operation(daemon_cpp, "case SERVICE_CMD_APPLY:",
+        'daemon_boot_end_note_write(ctl, "explicit apply"', "linux_backend_apply(",
+        "an explicit Apply records the applied boot before the hardware write")
+    auto_write = "static LinuxAutoRestoreOutcome daemon_automatic_restore_write("
+    ctx.require_order_in_operation(restore_h, auto_write,
+        "daemon_boot_end_note_write(ctl, linux_auto_restore_trigger_name(trigger),",
+        "outcome.attempted = true;",
+        "every automatic restore records the applied boot before the hardware write")
+    # Structural: every hardware apply the daemon issues has its own hook, so a
+    # new apply path cannot skip the record by being new.
+    applies = hooks = 0
+    for name in _linux_amalgamation(ctx, "linux_daemon.cpp"):
+        if name.startswith("linux_backend"):
+            continue  # the backend declares and implements it; callers live in the daemon
+        with open(_p(ctx, name), "r", encoding="utf-8", errors="replace") as handle:
+            code = _strip_cpp_comments(handle.read())
+        applies += code.count("linux_backend_apply(")
+        hooks += len(re.findall(r"!daemon_boot_end_note_write\(ctl,", code))
+    if applies == 0 or applies != hooks:
+        print("Regression source check FAILED: every daemon linux_backend_apply() needs "
+              f"a boot-end pre-write hook (applies={applies} hooks={hooks})")
+        sys.exit(1)
+    require_order(daemon_cpp, '#include "linux_boot_end_runtime.h"', '#include "linux_auto_restore_runtime.h"',
+                  "the boot-end hooks are declared before the unattended-write path")
+
+    # --- release and orderly stop -------------------------------------------
+    ctx.require_order_in_operation(daemon_cpp, "case SERVICE_CMD_RESET:",
+        "if (committed) {", 'daemon_boot_end_note_release(ctl, "reset committed");',
+        "only a committed Reset releases the boot-end record")
+    ctx.require_order_in_operation(daemon_cpp, run_owned,
+        "if (exitStatus == 0) {", "daemon_boot_end_note_clean_stop(ctl);",
+        "only the orderly stop marks the boot stopped cleanly")
+    ctx.require_order_in_operation(daemon_cpp, run_owned,
+        "daemon_boot_end_note_clean_stop(ctl);", "pl_thread_join(fanThread);",
+        "the clean stop is recorded before the slow teardown can outlive the stop timeout")
+    with open(daemon_cpp, "r", encoding="utf-8", errors="replace") as handle:
+        stops = _strip_cpp_comments(handle.read()).count("daemon_boot_end_note_clean_stop(")
+    if stops != 1:
+        print(f"Regression source check FAILED: one clean-stop mark expected (found {stops})")
+        sys.exit(1)
+    # A normal reboot must reach that stop: systemd stops the unit with SIGTERM
+    # through its default Conflicts=/Before=shutdown.target dependencies, and
+    # the daemon turns SIGTERM into the orderly path.
+    for needle in ("DefaultDependencies=", "KillSignal=", "KillMode="):
+        ctx.forbid_text_in_operation(install_cpp, "static bool stage_daemon_unit(", needle,
+            f"the daemon unit keeps systemd's default shutdown stop ({needle})")
+    for needle in ("DefaultDependencies=", "KillSignal=", "KillMode="):
+        forbid_text(_p(ctx, "linux_service_sandbox.h"), needle,
+                    f"the shared unit sandbox keeps systemd's default shutdown stop ({needle})")
+    require_text(lifecycle_h, "sigaction(SIGTERM, &stopAction, nullptr) == 0",
+                 "SIGTERM takes the daemon's orderly stop path")
+
+
 def check_all(ctx, require_text, forbid_text, require_order):
     check_tui_layout(ctx, require_text, forbid_text, require_order)
     check_tui_graph_axes(ctx, require_text, forbid_text)
@@ -1648,6 +1773,7 @@ def check_all(ctx, require_text, forbid_text, require_order):
     check_startup_policy(ctx, require_text, forbid_text)
     check_mem_offset_migration(ctx, require_text, forbid_text, require_order)
     check_auto_restore(ctx, require_text, forbid_text, require_order)
+    check_boot_end_record(ctx, require_text, forbid_text, require_order)
     check_release_packaging(ctx, require_text, forbid_text)
     check_gpu_location(ctx, require_text, forbid_text, require_order)
     check_gpu_controller(ctx, require_text, forbid_text, require_order)

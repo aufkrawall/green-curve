@@ -145,8 +145,13 @@ static inline const char* linux_auto_restore_lockout_reason_name(
         case SERVICE_AUTO_RESTORE_LOCKOUT_UNSTABLE_APPLY:
             return "the stored settings did not survive repeated start-time replay";
         case SERVICE_AUTO_RESTORE_LOCKOUT_TDR_SPAM: return "driver restart spam";
+        // Not only a failed write latches this: an unreadable guard, an
+        // unsettled state and a boot that ended with settings applied
+        // (linux_boot_end_policy.h) publish it too, so the name says what is
+        // true of all of them.  A failed write's own cause rides in the
+        // ServiceAutoApplyFailure the clients print beside it.
         case SERVICE_AUTO_RESTORE_LOCKOUT_AUTOMATIC_APPLY_FAILED:
-            return "an automatic write failed at the hardware";
+            return "paused for safety until an explicit Apply or Reset";
         case SERVICE_AUTO_RESTORE_LOCKOUT_HANDBACK_INCOMPLETE:
             return "the fan could not be returned to the driver after an "
                    "unexpected daemon stop; run Reset";

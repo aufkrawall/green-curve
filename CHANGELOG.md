@@ -29,12 +29,13 @@
 
 ## Unreleased
 
-Safer automatic restore after Windows stops unexpectedly, and clearer Windows service logs when the GPU driver stalls.
+Safer automatic restore after Windows or Linux stops unexpectedly, and clearer Windows service logs when the GPU driver stalls.
 
 ### Improved
 
 - **Service log when a read waits:** a state read that has to fall back to cached values now names what held the service up and for how long, instead of always blaming a recovery.
 - **Service restart diagnostics:** when the service restarts itself after a driver hang, its last log lines are kept in its crash notes instead of being lost.
+- **Linux restore status:** `--status` no longer says an automatic write failed when automatic restore was paused for another safety reason.
 
 ### Fixed
 
@@ -44,6 +45,7 @@ Safer automatic restore after Windows stops unexpectedly, and clearer Windows se
 ### Changed
 
 - **Automatic restore after an unexpected shutdown:** if Windows crashed, lost power or was reset while your settings were applied, they are no longer applied again at the next logon until you press Apply.
+- **Linux automatic restore after an unexpected shutdown:** if the machine crashed, hung or lost power while your settings were applied, the daemon no longer re-applies them at the next boot until you Apply or Reset; normal reboots are unaffected.
 
 ## 0.34.0
 
