@@ -5,6 +5,8 @@
 // is awake, so standby/hibernate cannot satisfy the driver-recovery proof.
 
 #include "service_recovery_policy.h"
+#include "service_boot_session_policy.h"
+#include "service_boot_session_win32.h"
 
 #define SERVICE_OC_STABILIZATION_WINDOW_MS AUTO_RESTORE_STABILITY_WINDOW_MS
 
@@ -15,19 +17,6 @@ static bool service_get_file_version(const WCHAR* path, DWORD* outMs, DWORD* out
 static bool service_get_module_version(HMODULE mod, DWORD* outMs, DWORD* outLs);
 static bool service_get_nvapi_disk_path(WCHAR* out, size_t outCount);
 static volatile LONG g_serviceOcProofInvalidated = 0;
-
-// SystemBootEnvironmentInformation is not declared by every user-mode SDK.
-// Its BootIdentifier is generated once per Windows boot and remains stable
-// across wall-clock corrections, standby, and driver restarts.
-struct ServiceSystemBootEnvironmentInformation {
-    GUID bootIdentifier;
-    ULONG firmwareType;
-    ULONG reserved;
-    ULONGLONG bootFlags;
-};
-
-static_assert(sizeof(ServiceSystemBootEnvironmentInformation) == 32,
-    "unexpected SystemBootEnvironmentInformation layout");
 
 static bool service_query_unbiased_time_100ns(ULONGLONG* out) {
     if (!out) return false;
@@ -44,34 +33,60 @@ static bool service_query_unbiased_time_100ns(ULONGLONG* out) {
     return true;
 }
 
+// What every persisted record means by "this boot" (service_boot_session_policy.h):
+// a token minted once per kernel session and kept as the class of a volatile
+// key under the service's own HKLM key. Resolved once per process; the token
+// cannot change while the kernel session lives, so the cache can never go
+// stale in a way a fresh process would not see too.
+static INIT_ONCE g_serviceBootSessionOnce = INIT_ONCE_STATIC_INIT;
+static ServiceBootIdentity g_serviceBootSessionIdentity = {};
+
+static BOOL CALLBACK service_resolve_boot_session_once(PINIT_ONCE, PVOID, PVOID*) {
+    uint8_t random[12] = {};
+    NTSTATUS rng = BCryptGenRandom(nullptr, random, sizeof(random),
+        BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+    if (rng < 0) {
+        debug_log("boot session: RNG failed (status 0x%08lx); this boot cannot be identified\n",
+            (unsigned long)rng);
+        return FALSE;
+    }
+    const ServiceBootIdentity candidate = service_boot_session_token_from_random(random);
+    SecureZeroMemory(random, sizeof(random));
+    ServiceBootSessionRegistryStore store = {};
+    store.root = HKEY_LOCAL_MACHINE;
+    store.parentPath = L"SOFTWARE\\GreenCurve";
+    store.view = KEY_WOW64_64KEY;
+    const ServiceBootSessionOutcome outcome =
+        service_boot_session_resolve(store, candidate);
+    if (outcome.resolution != SERVICE_BOOT_SESSION_CREATED &&
+        outcome.resolution != SERVICE_BOOT_SESSION_REUSED) {
+        // Retried by the next caller (a failed INIT_ONCE stays uninitialized);
+        // logged on the 1st, 2nd, 4th, 8th ... failure so a registry that
+        // stays broken cannot flood the log.
+        static volatile LONG s_failures = 0;
+        const LONG n = InterlockedIncrement(&s_failures);
+        if ((n & (n - 1)) == 0) debug_log("boot session: unresolved (failure %ld: %s, key %u, %u malformed, step=%s status=%ld); this boot cannot be identified, so every same-boot check fails closed\n",
+            (long)n, service_boot_session_resolution_name(outcome.resolution), outcome.keyIndex,
+            outcome.malformedKeys, store.lastStep ? store.lastStep : "-",
+            (long)store.lastStatus);
+        return FALSE;
+    }
+    g_serviceBootSessionIdentity = outcome.identity;
+    debug_log("boot session: %s token %08x (key %u, %u malformed key(s) skipped)\n",
+        service_boot_session_resolution_name(outcome.resolution),
+        (unsigned)service_boot_session_fingerprint(outcome.identity),
+        outcome.keyIndex, outcome.malformedKeys);
+    return TRUE;
+}
+
 static bool service_query_boot_identity(ServiceBootIdentity* out) {
     if (!out) return false;
     memset(out, 0, sizeof(*out));
-    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
-    if (!ntdll) return false;
-    typedef LONG (NTAPI *NtQuerySystemInformationFn)(ULONG, PVOID, ULONG, PULONG);
-    NtQuerySystemInformationFn query = reinterpret_cast<NtQuerySystemInformationFn>(
-        GetProcAddress(ntdll, "NtQuerySystemInformation"));
-    if (!query) return false;
-    ServiceSystemBootEnvironmentInformation info = {};
-    ULONG returned = 0;
-    // SYSTEM_INFORMATION_CLASS::SystemBootEnvironmentInformation == 90.
-    LONG status = query(90u, &info, (ULONG)sizeof(info), &returned);
-    if (status < 0) {
-        debug_log("oc stabilization: BootIdentifier query failed (ntstatus=0x%08lx returned=%lu)\n",
-            (unsigned long)status, (unsigned long)returned);
+    if (!InitOnceExecuteOnce(&g_serviceBootSessionOnce,
+            service_resolve_boot_session_once, nullptr, nullptr))
         return false;
-    }
-    memcpy(&out->high, &info.bootIdentifier, sizeof(out->high));
-    memcpy(&out->low,
-        reinterpret_cast<const BYTE*>(&info.bootIdentifier) + sizeof(out->high),
-        sizeof(out->low));
-    if (!service_boot_identity_valid(*out)) {
-        debug_log("oc stabilization: BootIdentifier query returned an all-zero identity\n");
-        memset(out, 0, sizeof(*out));
-        return false;
-    }
-    return true;
+    *out = g_serviceBootSessionIdentity;
+    return service_boot_identity_is_session_token(*out);
 }
 
 static bool service_oc_apply_stamp_path(char* out, size_t outSize) {

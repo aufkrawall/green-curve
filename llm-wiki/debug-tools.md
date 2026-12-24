@@ -303,6 +303,15 @@ reset and no recovery was running. A `waited` value far above the 250 ms
 budget (1125 ms in that case) means the reading thread itself was not
 scheduled: the whole system stalled, not just the lock.
 
+Boot identity (2026-12-24). Each service process logs once `boot session:
+created|reused token <8 hex> (key N, M malformed key(s) skipped)`; two processes
+of one boot show the same 8 hex digits, a new boot a different value. `boot
+session: unresolved (...)` means every same-boot check in that process fails
+closed. `ownership handback: ... markerBootToken=0` names a marker written
+before the token existed. After a crash or power loss with settings applied,
+the next start logs `previous boot ended with settings applied; automatic
+restore paused until an explicit Apply` (see auto-restore-policy.md).
+
 Last lines of a poisoned-runtime restart (2026-12-24). The service's exits that
 end in `ExitProcess` (ordinary restart, failure-action yield, and since
 2026-12-24 both exits of the controlled restart: `poisoned runtime committed`

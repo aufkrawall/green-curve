@@ -125,6 +125,48 @@ def _check_driver_recovery_wiring(ctx, require_text, forbid_text, require_order)
         "a device arrival during a pending recovery write is read as readiness")
 
 
+def _check_boot_session_wiring(ctx, require_text, forbid_text, require_order):
+    """The per-boot identity and what it gates (2026-12-24).
+
+    SystemBootEnvironmentInformation's BootIdentifier repeats across reboots,
+    so every same-boot check passed across boots. The identity is now a token
+    in a volatile registry key (service_boot_session_policy.h, tests
+    14960-14985); the shards that bind it are pinned here, single file each.
+    """
+    clock_cpp = _p(ctx, "main_service_recovery_clock.cpp")
+    for needle in ("SystemBootEnvironmentInformation", "query(90u"):
+        forbid_text(clock_cpp, needle,
+                    "the boot identity is never the boot-invariant BootIdentifier again")
+    ctx.require_text_in_operation(clock_cpp,
+        "static BOOL CALLBACK service_resolve_boot_session_once(",
+        "service_boot_session_resolve(store, candidate)",
+        "the boot identity is resolved through the shared, tested protocol")
+    ctx.require_text_in_operation(clock_cpp,
+        "static BOOL CALLBACK service_resolve_boot_session_once(",
+        "store.root = HKEY_LOCAL_MACHINE;",
+        "the service's token lives under HKLM, which standard users cannot write")
+    ctx.require_text_in_operation(clock_cpp,
+        "static bool service_query_boot_identity(",
+        "service_boot_identity_is_session_token(*out)",
+        "only a tagged session token is handed out as the boot identity")
+    store_h = _p(ctx, "service_boot_session_win32.h")
+    ctx.require_order_in_operation(store_h, "bool create_or_open(",
+        "REG_OPTION_NON_VOLATILE", "REG_OPTION_VOLATILE",
+        "the parent is created non-volatile before the volatile session key, "
+        "so the persisted HKLM lockout value is never put under a volatile key")
+    handback_cpp = _p(ctx, "main_service_ownership_handback.cpp")
+    anchor = "static void service_ownership_handback_prepare_at_startup("
+    ctx.require_order_in_operation(handback_cpp, anchor,
+        "ownership_handback_other_boot_pauses_auto_restore(plan, markerBootToken)",
+        "service_ownership_marker_clear(",
+        "a marker from a boot that ended with settings applied pauses automatic "
+        "restore before it is discarded")
+    ctx.require_order_in_operation(handback_cpp, anchor,
+        "ownership_handback_other_boot_pauses_auto_restore(plan, markerBootToken)",
+        "SERVICE_AUTO_RESTORE_LOCKOUT_AUTOMATIC_APPLY_FAILED,\n            \"the previous Windows session ended",
+        "the pause is the sticky lockout only an explicit Apply clears")
+
+
 def _check_runtime_lock_bookkeeping(ctx):
     """Only the owner of the runtime mutex touches its owner/depth/holder
     bookkeeping. A rejected acquisition after poison used to zero it from a
@@ -288,6 +330,7 @@ def check_windows_crash_artifacts(ctx, require_text, forbid_text, require_order,
                  "service_ordinary_start_yields_to_recovery_helper(",
                  "the yield follows the shared, tested policy")
     _check_driver_recovery_wiring(ctx, require_text, forbid_text, require_order)
+    _check_boot_session_wiring(ctx, require_text, forbid_text, require_order)
     _check_runtime_lock_bookkeeping(ctx)
 
     # The user-facing crash-dump notice: scanned with the service's rights,

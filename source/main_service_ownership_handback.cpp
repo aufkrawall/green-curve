@@ -224,14 +224,35 @@ static void service_ownership_handback_prepare_at_startup(bool controlledRecover
         debug_log("ownership handback: no marker; the previous instance returned what it owned\n");
         return;
     }
+    // Whether the marker names a boot at all: records written before
+    // 2026-12-24 carry the boot-invariant BootIdentifier.
+    const bool markerBootToken = loaded == 1 &&
+        service_boot_identity_is_session_token(marker.bootIdentity);
     debug_log("ownership handback: previous instance left GPU state it owned;"
               " verdict=%s scope=%s markerValid=%d bootKnown=%d sameBoot=%d"
-              " previousAttempts=%u/%u retry=%d controlledRecovery=%d\n",
+              " markerBootToken=%d previousAttempts=%u/%u retry=%d controlledRecovery=%d\n",
         ownership_handback_verdict_name(plan.verdict),
         ownership_handback_scope_name(plan.scope), in.markerValid ? 1 : 0,
-        in.currentBootKnown ? 1 : 0, in.sameBoot ? 1 : 0,
+        in.currentBootKnown ? 1 : 0, in.sameBoot ? 1 : 0, markerBootToken ? 1 : 0,
         in.previousAttempts, (unsigned int)OWNERSHIP_HANDBACK_MAX_ATTEMPTS,
         plan.retry ? 1 : 0, controlledRecoveryValidated ? 1 : 0);
+    if (ownership_handback_other_boot_pauses_auto_restore(plan, markerBootToken)) {
+        // The previous Windows session ended while these settings were
+        // applied (ownership_handback_policy.h): do not apply them again at
+        // the next logon without the user asking.
+        service_latch_auto_restore_lockout(
+            SERVICE_AUTO_RESTORE_LOCKOUT_AUTOMATIC_APPLY_FAILED,
+            "the previous Windows session ended while Green Curve's settings were applied");
+        char logErr[256] = {};
+        write_error_report_log("Automatic profile restore paused after Windows stopped unexpectedly",
+            "Windows stopped unexpectedly (a crash, a power loss or a forced restart)"
+            " while Green Curve's settings were applied. The cause is not known, so"
+            " the settings are not applied again automatically: if they caused it,"
+            " that would repeat at every logon. Press Apply in Green Curve to apply"
+            " them and re-enable automatic restore.", logErr, sizeof(logErr));
+        debug_log("ownership handback: previous boot ended with settings applied;"
+                  " automatic restore paused until an explicit Apply\n");
+    }
     if (plan.verdict == OWNERSHIP_HANDBACK_GIVE_UP_PREVIOUS_ATTEMPT_DIED) {
         // Tells the GUI to ask the user for a Reset (protocol v28).
         service_latch_auto_restore_lockout(

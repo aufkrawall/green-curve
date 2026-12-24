@@ -38,16 +38,29 @@ rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
   controlled restart had been prepared). The recovery ledger is committed
   write-through before its log line, but it only counts same-boot entries
   within 5 awake minutes and is never consulted for a logon apply.
-- Open (correctness, not fixed): `SystemBootEnvironmentInformation`'s
-  BootIdentifier is the same value across reboots on the field machine (all
-  proof records over two weeks of daily boots, and the boot after the
-  bugcheck, carry one value; it looks like the boot-loader entry's id). Every
-  Windows "same boot" check (ownership marker, proof stamp, controlled-recovery
-  authorization, recovery ledger) therefore treats a later boot as the same
-  boot. Here the ownership marker left by the crash most likely ran a full
-  handback at the next boot instead of being discarded (unconfirmed: those
-  lines are in the SYSTEM-profile early log). See auto-restore-policy.md, open
-  questions. Awaiting a decision on the fix.
+- Found: `SystemBootEnvironmentInformation`'s BootIdentifier is the same value
+  across reboots on the field machine (all proof records over two weeks of
+  daily boots, and the boot after the bugcheck, carry one value; it looks like
+  the boot-loader entry's id). Every Windows "same boot" check (ownership
+  marker, proof stamp, controlled-recovery authorization, recovery ledger)
+  treated a later boot as the same boot; here the marker left by the crash most
+  likely ran a full handback at the next boot instead of being discarded
+  (unconfirmed: those lines are in the SYSTEM-profile early log).
+- Fixed (same day, at the maintainer's request to implement the recommended
+  follow-ups): the boot identity is a per-kernel-session token in the class
+  string of a volatile HKLM key (`service_boot_session_policy.h`, tests
+  14960-14985); a marker from another boot now also pauses automatic restore
+  until an explicit Apply, so settings that ended a boot are not applied again
+  at the next logon unasked; a rejected acquisition after runtime poison no
+  longer zeroes the lock owner's bookkeeping (a wedged holder that came back
+  could otherwise fail its own release, latch a lockout and exit with the
+  wrong code under a controlled restart). Not run on hardware.
+- Not changed, deliberately: the controlled recovery's replay still starts as
+  soon as NvAPI/NVML respond. A reset without device removal sends no signal
+  that it finished, a timed settle would be a guess, and the 10-minute proof
+  plus the 3-in-5-minutes ledger already bound it. Linux has no cross-boot
+  equivalent of the pause (its daemon keeps the clocks across a graceful stop
+  by design); left as an open question.
 
 ## 2026-12-11: Stable 0.34.0 released with signed updater manifests
 

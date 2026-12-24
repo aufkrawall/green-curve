@@ -29,7 +29,7 @@
 
 ## Unreleased
 
-Clearer Windows service logs when the GPU driver stalls.
+Safer automatic restore after Windows stops unexpectedly, and clearer Windows service logs when the GPU driver stalls.
 
 ### Improved
 
@@ -39,6 +39,11 @@ Clearer Windows service logs when the GPU driver stalls.
 ### Fixed
 
 - **Driver hang recovery:** the service could stop with automatic restore switched off, instead of restarting itself, when a stuck driver call returned during its recovery.
+- **Restart detection:** the background service could treat a new Windows boot as the previous one; recovery and crash-handback records now expire with every restart.
+
+### Changed
+
+- **Automatic restore after an unexpected shutdown:** if Windows crashed, lost power or was reset while your settings were applied, they are no longer applied again at the next logon until you press Apply.
 
 ## 0.34.0
 

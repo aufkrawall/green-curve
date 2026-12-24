@@ -11,10 +11,13 @@
 // apply writes v4.
 #define SERVICE_OC_APPLY_STAMP_VERSION 4u
 
-// SystemBootEnvironmentInformation supplies a fresh 128-bit BootIdentifier
-// for each Windows boot. Keep both halves: unlike the wall-clock-derived
-// SystemTimeOfDayInformation.BootTime, this identity cannot move when Windows
-// corrects the system clock while the service is running.
+// The boot a record was written in: the per-kernel-session token of
+// service_boot_session_policy.h (tagged in the high half). Records written
+// before 2026-12-24 carry SystemBootEnvironmentInformation's BootIdentifier,
+// which turned out to name the boot-loader entry and to repeat across
+// reboots; such a record never equals a token, so it fails closed. Unlike the
+// wall-clock-derived SystemTimeOfDayInformation.BootTime, neither can move
+// when Windows corrects the system clock while the service is running.
 struct ServiceBootIdentity {
     uint64_t high;
     uint64_t low;

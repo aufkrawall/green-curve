@@ -195,9 +195,9 @@ static bool service_resolve_old_restart_history(ServiceRecoveryLedger* ledger) {
         return false;
     }
     if (count != 0) {
-        // Legacy ticks and last-write time cannot be bound to the stable
-        // BootIdentifier. Guessing could silently discard real recovery spam.
-        debug_log("recovery ledger: non-empty legacy history has no stable BootIdentifier; failing closed until explicit Apply\n");
+        // Legacy ticks and last-write time cannot be bound to a boot.
+        // Guessing could silently discard real recovery spam.
+        debug_log("recovery ledger: non-empty legacy history has no boot identity; failing closed until explicit Apply\n");
         return false;
     }
     gc_DeleteFileUtf8(oldPath);

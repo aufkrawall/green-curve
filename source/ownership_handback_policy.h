@@ -139,6 +139,29 @@ static inline OwnershipHandbackScope ownership_handback_windows_start_scope(
                                        : OWNERSHIP_HANDBACK_SCOPE_FULL;
 }
 
+// Windows: whether a marker from ANOTHER boot pauses automatic restore.
+//
+// A graceful stop returns what the service owned and retires the marker, and
+// the SCM sends every Windows shutdown and restart through that stop (each
+// one in the field log retired it about a second later). A Fast Startup
+// shutdown does not stop the service at all: its session survives, so does
+// its boot token, and the marker stays "this boot". A marker that turns up in
+// another boot therefore means that boot ended -- a bugcheck, a power loss, a
+// forced reset -- while Green Curve's settings were applied. The next logon
+// would apply them again without asking; if they were what ended the boot, it
+// would do so on every boot. So the start discards the marker as before (a
+// reboot re-initialized the driver, there is nothing to hand back) and also
+// latches the sticky lockout, which only an explicit Apply clears.
+//
+// Only a marker bound to a per-boot token proves it came from another boot; a
+// record bound to the old, boot-invariant identity proves nothing either way
+// and is discarded without a pause.
+static inline bool ownership_handback_other_boot_pauses_auto_restore(
+    const OwnershipHandbackPlan& plan, bool markerBoundToBootToken) {
+    return plan.verdict == OWNERSHIP_HANDBACK_DISCARD_OTHER_BOOT &&
+        markerBoundToBootToken;
+}
+
 // Whether a completed handback retires the marker.  FULL returned everything
 // the marker vouches for.  FAN_ONLY on Windows leaves a controlled recovery
 // that still owns intent (its own writes re-stamp the marker), so the marker

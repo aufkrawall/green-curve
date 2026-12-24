@@ -740,8 +740,8 @@ bool linux_daemon_guard_store(const char* path,
                               const LinuxAutoRestoreGuard* guard,
                               char* err, size_t errSize);
 // Reads /proc/sys/kernel/random/boot_id.  The Linux counterpart of the Windows
-// 128-bit BootIdentifier: stable for one real boot, and unaffected by a
-// wall-clock correction.
+// per-kernel-session token (service_boot_session_policy.h): stable for one
+// real boot, new for the next, and unaffected by a wall-clock correction.
 bool linux_read_boot_id(char* out, size_t outSize);
 
 // Fan ownership marker (ownership_handback_policy.h).  Same root-owned,

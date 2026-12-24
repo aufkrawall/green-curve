@@ -4819,10 +4819,10 @@ def run_source_regression_checks():
         "driver-event restore requires a valid stable apply stamp")
     require_text(main_service_recovery_clock_cpp, "service_capture_mature_oc_apply_proof",
         "standby can preserve an already mature same-boot proof")
-    require_text(main_service_recovery_clock_cpp, "SystemBootEnvironmentInformation == 90",
-        "driver proof uses the stable per-boot BootIdentifier")
-    require_text(main_service_recovery_clock_cpp, "bootIdentifier",
-        "driver proof retains the complete Windows BootIdentifier")
+    require_text(main_service_recovery_clock_cpp, "service_boot_session_resolve(store, candidate)",
+        "driver proof is bound to the per-kernel-session boot token")
+    require_text(main_service_recovery_clock_cpp, "service_boot_identity_is_session_token(*out)",
+        "driver proof retains the complete tagged 128-bit boot token")
     forbid_text(main_service_recovery_clock_cpp, "SystemTimeOfDayInformation == 3",
         "driver proof must not use wall-clock-derived BootTime as a boot identity")
     require_text(service_server_cpp, "service_record_oc_apply_stamp()",

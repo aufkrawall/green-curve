@@ -1513,8 +1513,10 @@ evidence. Windows has always fed the same field from its real lockout state
   committed refuses the write. Windows aborts before touching the GPU when its
   protected proof invalidation cannot be committed — same reasoning.
 - Boot identity is `/proc/sys/kernel/random/boot_id`, the counterpart of the
-  Windows 128-bit `BootIdentifier`: stable for one real boot and unaffected by
-  a wall-clock correction. If it cannot be read the counter deliberately
+  Windows per-kernel-session boot token (auto-restore-policy.md, "The boot
+  identity"; the Windows `BootIdentifier` used before 2026-12-24 repeated
+  across reboots): stable for one real boot and unaffected by a wall-clock
+  correction. If it cannot be read the counter deliberately
   carries over rather than resetting — over-counting stops an unattended write,
   under-counting authorizes one.
 - `LINUX_AUTO_RESTORE_MAX_START_ATTEMPTS` is 3, matching the Windows SCM's

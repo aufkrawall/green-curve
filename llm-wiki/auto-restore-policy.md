@@ -7,7 +7,10 @@
 > a persisted per-boot crash-loop guard. The reset-to-stock rule below is
 > genuinely shared code.
 
-Last verified: 2026-11-28 (fan handback inside the standby window, software fixtures);
+Last verified: 2026-12-24 (per-kernel-session boot token, pause after a boot
+that ended with settings applied, poisoned-exit log drain; software fixtures and
+a native volatile-key fixture, not run on hardware);
+2026-11-28 (fan handback inside the standby window, software fixtures);
 2026-11-13 (named graphics-control recovery, software fixtures);
 2026-10-22 (driver-recovery flow extracted and sequence-tested,
 wiring gates mutation-checked); 2026-10-22 (live: two NVIDIA installer runs with a mature proof
@@ -30,8 +33,9 @@ service; field crash root-caused, fix software-verified only); 2026-10-17
 `source/main_service_recovery_ledger.cpp`,
 `source/main_service_selected_gpu_pnp.cpp`,
 `source/main_startup_task_runtime.cpp`,
-`source/main_startup_task_definition.cpp`, and
-`source/main_tray_autostart.cpp`.
+`source/main_startup_task_definition.cpp`,
+`source/main_tray_autostart.cpp`, `source/service_boot_session_policy.h` and
+`source/service_boot_session_win32.h`.
 
 ## Summary
 
@@ -54,6 +58,7 @@ an immutable profile context itself.
 | Standby resume | Reapply the complete current in-memory intent once without the proof-period gate. A successful restore preserves an already mature same-boot proof; an immature or unavailable proof starts fresh. A fan handback between suspend and the restore does not drop the fan from it (see "A fan handback inside the standby window"). |
 | Confirmed selected-GPU driver recovery | Reapply once only after 10 minutes of awake stability, in the same boot, and below the recovery-spam threshold. A verified driver update since the apply (stamped NvAPI image version differs from the one on disk) waives the 10 minutes; the spam threshold still applies (2026-10-21). |
 | Service install/start/repair or ordinary SCM restart | Never apply or reset merely because the process started, **except** the once-per-crash ownership handback below. |
+| Windows ended (bugcheck, power loss, forced reset) while settings were applied | At the next boot, discard the ownership marker without a write and latch the sticky lockout, so the next logon does not apply the settings again until an explicit Apply (2026-12-24; see "A boot that ended with settings applied"). |
 | Task Manager kill, crash, or failure-action restart | Never replay persisted settings. Hand back, once, what the dead instance still owned in this boot: fan to driver auto first, then the whole GPU to stock (the graceful-stop reset). |
 | Expected VF/temperature/boost drift | Log diagnostically only. Never apply, clear ownership, or invalidate the applied-profile indicator. |
 
@@ -95,8 +100,9 @@ instance in the same boot provably owned.** Pure decision in
   `graceful shutdown reset decision=`. Tests 5887-5889/5995 (mutation-verified:
   dropping the marker clause fails 5889); gate at the end of
   `tools/apply_ceiling_gates.py`. Not exercised on hardware.
-- **Same boot only:** the marker carries the 128-bit BootIdentifier. Another
-  boot, a corrupt marker or an unknown current boot: discard, no write.
+- **Same boot only:** the marker carries the boot token (see "The boot
+  identity" below). Another boot, a corrupt marker or an unknown current boot:
+  discard, no write. Another boot also pauses automatic restore (next section).
 - **Bounded:** the marker counts attempts (`handbackAttempts`), stored +1
   before each attempt writes and reset to 0 when an attempt returns. A nonzero
   count at start means an attempt died (crash, or a hang the wedge watchdog
@@ -437,10 +443,11 @@ off after the wake.
 A confirmed driver recovery is stricter. Its proof age is measured with
 `QueryUnbiasedInterruptTime`, so suspend/hibernate time does not advance the
 clock. The proof stamp, controlled-restart authorization, and recovery ledger
-are bound to the full 128-bit `SystemBootEnvironmentInformation.BootIdentifier`,
-which remains stable across wall-clock correction and a fresh service process.
-The former `SystemTimeOfDayInformation.BootTime` value was wall-clock-derived
-and could move within one real boot, so it is forbidden as restore authority.
+are bound to the boot token (see "The boot identity" below), which stays put
+across wall-clock correction and a fresh service process and changes with every
+restart. The former `SystemTimeOfDayInformation.BootTime` value was
+wall-clock-derived and could move within one real boot, so it is forbidden as
+restore authority.
 Old, cross-boot, corrupt, or ambiguous formats fail closed. Explicit/client,
 logon, and driver-recovery applies start a fresh 10-minute period. Standby is
 the sole exception and preserves only a proof that was mature before its write.
@@ -573,11 +580,91 @@ Failure to normalize a compatible task does not disable it. Failure to repair a
 broken task does not roll back the saved logon-profile choice; the GUI warns
 that logon-event redundancy is degraded.
 
+## The boot identity (2026-12-24)
+
+Source anchors: `source/service_boot_session_policy.h`,
+`source/service_boot_session_win32.h`, `service_query_boot_identity()` in
+`source/main_service_recovery_clock.cpp`, tests 14960-14985
+(`tests/service_boot_session_tests.cpp`), gate `_check_boot_session_wiring()` in
+`tools/crash_artifacts.py`.
+
+Every Windows record that is valid "in this boot only" (proof stamp,
+controlled-restart authorization, recovery ledger entries, ownership marker)
+stores a 128-bit boot identity. It used to be
+`SystemBootEnvironmentInformation`'s BootIdentifier, which the code assumed was
+generated per boot. On the field machine it was one value over two weeks of
+daily cold boots and in the boot after a bugcheck, and a live query returned it
+too: it names the boot-loader entry. Every same-boot check therefore passed
+across reboots and fell back on its other checks (awake-time arithmetic, the
+authorization's freshness and process identities, the ledger's 5-minute
+window). The visible effect was that a marker surviving an unclean end ran a
+full handback at the next boot instead of being discarded.
+
+- **Now:** a random token minted once per kernel session: the tag `GCSB` in the
+  high 32 bits and 96 random bits, kept as the **class string** of the
+  **volatile** key `HKLM\SOFTWARE\GreenCurve\BootSession`. Windows keeps
+  volatile keys in memory only, so a restart or crash drops it; a Fast Startup
+  shutdown hibernates the session, the service keeps running, and the token
+  stays (which matches a service that was never stopped).
+- **No lock:** `RegCreateKeyEx` sets the class only when it creates the key, so
+  creation and publication are one atomic step; racing processes all read the
+  token of whichever created it (native fixture 14981).
+- **Parent non-volatile:** `RegCreateKeyEx` makes every key it creates on the
+  way volatile; the parent is created non-volatile first so the persisted HKLM
+  lockout value is never put under a volatile key (gate).
+- **Malformed key:** one that exists but names no token (a registry import
+  recreates it without its class, and non-volatile) is skipped, never rewritten;
+  every process walks `BootSession`, `BootSession.1` .. `.3` in order and stops at
+  the first that holds a token or that it creates, so they converge (14966,
+  14983). All four unusable, or a registry failure: the boot is unknown and
+  every same-boot check fails closed.
+- **Old records:** they carry no tag, never equal a token, and fail closed; a
+  marker without the tag proves nothing about its boot and does not pause
+  automatic restore (14977, 14979).
+- **Cached per process** (`INIT_ONCE`); a failed resolution is retried by the
+  next caller and logged on the 1st, 2nd, 4th ... failure.
+- Diagnostics: `boot session: created|reused token <8 hex> (key N, M malformed
+  key(s) skipped)` once per process; `boot session: unresolved (failure N: ...
+  step= status=)`; `ownership handback: ... markerBootToken=`.
+- Open: not yet observed on hardware (the service was not started after the
+  change). Fast Startup behaviour is inferred from documented volatile-key and
+  hybrid-shutdown semantics, not measured.
+
+## A boot that ended with settings applied (2026-12-24)
+
+A graceful stop returns the GPU to stock and retires the ownership marker, and
+the SCM sends every Windows shutdown and restart through it (the field log shows
+`ownership marker: retired` about a second after every shutdown's `graceful
+shutdown reset decision=owned-intent`). A marker found in another boot therefore
+means that boot ended while Green Curve's settings were applied: a bugcheck, a
+power loss, a forced reset. Before this change the next logon applied the same
+settings without asking, and if they had caused it, would have done so at every
+boot (an unstable undervolt at idle would loop until Safe Mode).
+
+- The start now discards such a marker as before (the reboot re-initialized the
+  driver; nothing to hand back) and latches `AUTOMATIC_APPLY_FAILED` with the
+  context "the previous Windows session ended while Green Curve's settings were
+  applied", writes an error-log entry, and logs `ownership handback: previous
+  boot ended with settings applied; automatic restore paused until an explicit
+  Apply`. The GUI shows its neutral notice ("Automatic profile restore is
+  paused for safety. Press Apply to re-enable it."); an explicit Apply clears it
+  as for every lockout.
+- The cause is not known, and it need not be Green Curve's: the 2026-12-24 case
+  was a GPU stress load. The pause costs one Apply after any unclean end; it is
+  the Windows counterpart of the Linux per-boot crash-loop guard, which covers
+  restarts within a boot only.
+- Pure rule `ownership_handback_other_boot_pauses_auto_restore()`
+  (`ownership_handback_policy.h`, tests 14973-14979); wiring gated.
+- Open: Linux has no cross-boot equivalent (its daemon keeps the clocks across a
+  graceful stop by design, so it would need a "stopped cleanly" record).
+
 ## Invariants
 
 1. Service startup never REPLAYS settings unless a new controlled-recovery
    invocation is synchronously validated. Its only other write is the
-   once-per-crash ownership handback to stock (see above).
+   once-per-crash ownership handback to stock (see above). A marker from a boot
+   that ended with settings applied is discarded without a write and pauses
+   automatic restore.
 2. A snapshot alone never authorizes a write. This makes Task Manager an
    effective emergency stop, which now ends at stock rather than at a
    half-owned GPU.
@@ -647,24 +734,8 @@ Failure to enumerate active WTS sessions is transient and fail-closed; the
 service does not substitute the active console session because that could bind
 an automatic write to the wrong authenticated login.
 
-**Open (2026-12-24): the Windows boot identity does not change across
-reboots.** On the field machine every proof stamp over two weeks of daily cold
-boots, and the boot after a bugcheck, carries the same
-`SystemBootEnvironmentInformation` BootIdentifier, and a live query returns it
-too; it behaves like the boot-loader entry's id, not a per-boot value (the
-comment on `service_query_boot_identity()` says otherwise and is wrong). The
-claims above that the proof stamp, the controlled-restart authorization, the
-recovery ledger and the ownership marker are bound to "the current boot" are
-therefore weaker than written: each treats a later boot as the same boot and
-falls back on its other checks (the awake-time arithmetic, the
-authorization's freshness and helper/parent process identity, the ledger's
-5-minute window). Expected effects: an ownership marker that survives an
-unclean shutdown runs a full handback at the next boot instead of being
-discarded; ledger entries from an earlier boot can count as recent again for 5
-minutes once the new boot's awake time passes theirs. No cross-boot replay
-path was found (the replay needs the helper's nonce in a fresh process).
-Not fixed; needs a real per-boot value (for example the kernel's boot counter
-combined with this id) and a format bump that fails closed on old records.
+Fixed 2026-12-24: the Windows boot identity used to repeat across reboots (see
+"The boot identity" above); records written before the fix fail closed.
 
 Test coverage of the driver-update restore (2026-10-22). The regression
 harness compiles no service shard, so the fresh process's three driver-recovery
