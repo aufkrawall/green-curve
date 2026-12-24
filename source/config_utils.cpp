@@ -43,6 +43,7 @@ bool config_storage_lock_prepare(char* err, size_t errSize) {
 bool enter_config_storage_lock(HANDLE* acquiredMutex) {
     if (!acquiredMutex) return false;
     *acquiredMutex = nullptr;
+    t_configLockTimedOut = nullptr;
     EnterCriticalSection(&g_configLock);
 
     HANDLE account = nullptr;
@@ -84,8 +85,9 @@ void leave_config_storage_lock(HANDLE acquiredMutex) {
 // is inside a config transaction or already impersonating, so it never waits
 // while holding g_configLock.  The caller then enters the ordinary lock.
 bool enter_config_storage_lock_for_account(HANDLE accountToken, HANDLE cancelEvent,
-    ConfigAccountLock* lock, char* err, size_t errSize) {
+    ConfigAccountLock* lock, char* err, size_t errSize, ConfigLockWaiter* busyOut) {
     if (err && errSize) err[0] = 0;
+    if (busyOut) memset(busyOut, 0, sizeof(*busyOut));
     if (!lock) return false;
     memset(lock, 0, sizeof(*lock));
     if (!accountToken) {
@@ -150,11 +152,11 @@ bool enter_config_storage_lock_for_account(HANDLE accountToken, HANDLE cancelEve
     const DWORD timeout = config_lock_timeout_ms();
     status = service_private_lock_wait(mutex, timeout, cancelEvent, &diag);
     if (!service_private_lock_status_held(status)) {
-        CloseHandle(mutex);
-        ClosePrivateNamespace(ns.handle, 0);
-        DeleteBoundaryDescriptor(ns.boundary);
         set_message(err, errSize, "account lock %s after %lu ms",
             service_private_lock_status_name(status), (unsigned long)timeout);
+        ConfigLockWaiter waiter = {{mutex, ns.handle, ns.boundary}};
+        if (busyOut && status == SERVICE_PRIVATE_LOCK_TIMEOUT) *busyOut = waiter;
+        else config_lock_waiter_close(&waiter);
         return false;
     }
     if (status == SERVICE_PRIVATE_LOCK_ACQUIRED_ABANDONED) {
@@ -164,6 +166,26 @@ bool enter_config_storage_lock_for_account(HANDLE accountToken, HANDLE cancelEve
     lock->ns = ns.handle;
     lock->boundary = ns.boundary;
     return true;
+}
+
+bool config_storage_lock_busy_waiter(ConfigLockWaiter* busyOut) {
+    if (!busyOut) return false;
+    memset(busyOut, 0, sizeof(*busyOut));
+    // The process keeps its own handle; the waiter owns a duplicate.
+    return t_configLockTimedOut &&
+        DuplicateHandle(GetCurrentProcess(), t_configLockTimedOut, GetCurrentProcess(),
+            &busyOut->lock.mutex, 0, FALSE, DUPLICATE_SAME_ACCESS) != FALSE;
+}
+
+void config_lock_waiter_release(ConfigLockWaiter* waiter) {
+    if (waiter) leave_config_storage_lock_for_account(&waiter->lock);
+}
+
+void config_lock_waiter_close(ConfigLockWaiter* waiter) {
+    if (!waiter) return;
+    if (waiter->lock.mutex) CloseHandle(waiter->lock.mutex);
+    waiter->lock.mutex = nullptr;
+    leave_config_storage_lock_for_account(&waiter->lock);
 }
 
 // Test hook: the security descriptor the machine lock's namespace and mutex

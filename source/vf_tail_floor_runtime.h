@@ -2,13 +2,13 @@
 // SPDX-License-Identifier: MIT
 //
 // Windows half of vf_tail_floor_policy.h: the measured flatten-tail depth's
-// lifetime in g_app, its one config.ini value, and the depth the planner and
-// the service snapshot read.  Included from main.cpp after main_gpu_state.cpp
-// (config storage lock) and ahead of every reader.
+// lifetime in g_app, its one stored value, and the depth the planner and the
+// service snapshot read.  Included from main.cpp after main_gpu_state.cpp and
+// gpu_record_store.h (where the record is kept) and ahead of every reader.
 //
 // The process that owns the GPU (the service, or a GUI applying on its own)
 // keeps the record with its VF topology and NvAPI image identity and loads it
-// once per config path.  A GUI served by the service never reads the file: it
+// once per store path.  A GUI served by the service never reads the file: it
 // adopts the value the service published for the GPU it actually drives
 // (main_state_sync.cpp, protocol v41), so the two cannot judge a request with
 // different depths.
@@ -29,14 +29,20 @@ static void vf_tail_floor_log(const char* what, const VfTailFloor& f) {
         f.driverVersionMs, f.driverVersionLs);
 }
 
-// Once per config path (the service re-points it on a user switch).  Zero
-// steady-state I/O: the path compare under g_appLock is the only per-call cost.
+static void vf_tail_floor_persist();
+
+// Once per store path.  Zero steady-state I/O: naming the store and the path
+// compare under g_appLock are the only per-call cost.  While the service has
+// no record of its own it reads the one an earlier build kept in the signed-in
+// user's config.ini, once, and copies it into its store (gpu_record_load_step).
 static void vf_tail_floor_load_if_needed() {
-    char configPath[MAX_PATH] = {};
+    char storePath[MAX_PATH] = {};
+    if (!gpu_record_store_path(storePath, sizeof(storePath))) return;
+    char userConfigPath[MAX_PATH] = {};
     EnterCriticalSection(&g_appLock);
     const bool load = vf_tail_floor_should_load_from_config(
-        g_app.vfTailFloorAdopted, g_app.configPath, s_vfTailFloorLoadedFrom);
-    if (load) StringCchCopyA(configPath, ARRAY_COUNT(configPath), g_app.configPath);
+        g_app.vfTailFloorAdopted, storePath, s_vfTailFloorLoadedFrom);
+    if (load) StringCchCopyA(userConfigPath, ARRAY_COUNT(userConfigPath), g_app.configPath);
     LeaveCriticalSection(&g_appLock);
     if (!load) return;
     char buf[160] = {};
@@ -46,9 +52,20 @@ static void vf_tail_floor_load_if_needed() {
         return;
     }
     gc_GetPrivateProfileStringUtf8(VF_TAIL_FLOOR_CONFIG_SECTION, VF_TAIL_FLOOR_CONFIG_KEY, "",
-        buf, sizeof(buf), configPath);
-    leave_config_storage_lock(configMutex);
+        buf, sizeof(buf), storePath);
     trim_ascii(buf);
+    const GpuRecordLoadStep step = gpu_record_load_step(gpu_record_store(), buf[0] != 0,
+        userConfigPath[0] != 0);
+    if (step == GPU_RECORD_LOAD_IMPORT) {
+        gc_GetPrivateProfileStringUtf8(VF_TAIL_FLOOR_CONFIG_SECTION, VF_TAIL_FLOOR_CONFIG_KEY, "",
+            buf, sizeof(buf), userConfigPath);
+        trim_ascii(buf);
+    }
+    leave_config_storage_lock(configMutex);
+    if (step == GPU_RECORD_LOAD_RETRY_LATER) {
+        debug_log_on_change("tail floor: no stored record and no signed-in user yet; asked again later\n");
+        return;
+    }
     VfTailFloor stored = {};
     if (buf[0] && !vf_tail_floor_parse(buf, &stored)) {
         debug_log("tail floor: ignoring unreadable stored record (%u chars)\n",
@@ -57,10 +74,10 @@ static void vf_tail_floor_load_if_needed() {
     bool applied = false;
     bool skippedConcurrent = false;
     EnterCriticalSection(&g_appLock);
-    if (!g_app.vfTailFloorAdopted && strcmp(g_app.configPath, configPath) == 0) {
+    if (!g_app.vfTailFloorAdopted) {
         if (vf_tail_floor_should_load_from_config(
-                g_app.vfTailFloorAdopted, g_app.configPath, s_vfTailFloorLoadedFrom)) {
-            StringCchCopyA(s_vfTailFloorLoadedFrom, ARRAY_COUNT(s_vfTailFloorLoadedFrom), configPath);
+                g_app.vfTailFloorAdopted, storePath, s_vfTailFloorLoadedFrom)) {
+            StringCchCopyA(s_vfTailFloorLoadedFrom, ARRAY_COUNT(s_vfTailFloorLoadedFrom), storePath);
             g_app.vfTailFloor = stored;
             applied = true;
         } else {
@@ -69,47 +86,35 @@ static void vf_tail_floor_load_if_needed() {
     }
     LeaveCriticalSection(&g_appLock);
     if (applied) {
-        if (stored.valid) vf_tail_floor_log("loaded", stored);
-        else debug_log("tail floor: no stored record for current config\n");
+        if (stored.valid) vf_tail_floor_log(
+            step == GPU_RECORD_LOAD_IMPORT ? "imported from the user's config" : "loaded", stored);
+        else debug_log("tail floor: no stored record\n");
+        if (stored.valid && step == GPU_RECORD_LOAD_IMPORT) vf_tail_floor_persist();
     } else if (skippedConcurrent) {
-        debug_log("tail floor: skipped stale config load (already updated for current config)\n");
+        debug_log("tail floor: skipped stale load (already updated)\n");
     }
 }
 
 static void vf_tail_floor_persist() {
-    char configPath[MAX_PATH] = {};
+    char storePath[MAX_PATH] = {};
+    if (!gpu_record_store_path(storePath, sizeof(storePath))) return;
     VfTailFloor snapshot = {};
     EnterCriticalSection(&g_appLock);
-    const bool canPersist = !g_app.vfTailFloorAdopted && g_app.configPath[0] != '\0';
-    if (canPersist) {
-        StringCchCopyA(configPath, ARRAY_COUNT(configPath), g_app.configPath);
-        snapshot = g_app.vfTailFloor;
-    }
+    const bool canPersist = !g_app.vfTailFloorAdopted;
+    if (canPersist) snapshot = g_app.vfTailFloor;
     LeaveCriticalSection(&g_appLock);
     if (!canPersist) return;
     char value[160] = {};
     const bool store = vf_tail_floor_format(snapshot, value, sizeof(value));
-    HANDLE configMutex = nullptr;
-    if (!enter_config_storage_lock(&configMutex)) {
-        debug_log("tail floor: config lock unavailable; record kept in memory only\n");
-        return;
-    }
-    if (store) {
-        char section[192] = {};
-        StringCchPrintfA(section, ARRAY_COUNT(section), "%s=%s%c%c",
-            VF_TAIL_FLOOR_CONFIG_KEY, value, '\0', '\0');
-        gc_WritePrivateProfileSectionUtf8(VF_TAIL_FLOOR_CONFIG_SECTION, section, configPath);
-    } else {
-        gc_WritePrivateProfileStringUtf8(VF_TAIL_FLOOR_CONFIG_SECTION, nullptr, nullptr,
-            configPath);
-    }
-    leave_config_storage_lock(configMutex);
+    char section[192] = {};
+    if (store) StringCchPrintfA(section, ARRAY_COUNT(section), "%s=%s%c%c",
+        VF_TAIL_FLOOR_CONFIG_KEY, value, '\0', '\0');
+    if (!gpu_record_store_write(VF_TAIL_FLOOR_CONFIG_SECTION, store ? section : nullptr)) return;
     EnterCriticalSection(&g_appLock);
-    if (!g_app.vfTailFloorAdopted && strcmp(g_app.configPath, configPath) == 0) {
-        StringCchCopyA(s_vfTailFloorLoadedFrom, ARRAY_COUNT(s_vfTailFloorLoadedFrom), configPath);
-    }
+    if (!g_app.vfTailFloorAdopted)
+        StringCchCopyA(s_vfTailFloorLoadedFrom, ARRAY_COUNT(s_vfTailFloorLoadedFrom), storePath);
     LeaveCriticalSection(&g_appLock);
-    debug_log("tail floor: %s config record\n", store ? "stored" : "cleared");
+    debug_log("tail floor: %s record\n", store ? "stored" : "cleared");
 }
 
 // The in-memory depth (kHz, < 0) for this GPU and driver, or 0.  No I/O: the

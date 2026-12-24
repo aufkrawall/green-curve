@@ -1140,7 +1140,7 @@ native Linux UBSan, all-target builds and source gates. Static analysis retained
 | Data | Location | ACL |
 |------|----------|-----|
 | Per-user config / per-user GUI logs | `%LOCALAPPDATA%\Green Curve\` | per-user |
-| SYSTEM service dumps / logs / restart state | SYSTEM `%LOCALAPPDATA%\Green Curve\` | admin-only (sensitive — never `%ProgramData%`) |
+| SYSTEM service dumps / logs / restart state / GPU records (`gpu-records.ini`) | SYSTEM `%LOCALAPPDATA%\Green Curve\` | admin-only (sensitive — never `%ProgramData%`) |
 | Shared profile bank + all-users default | `%ProgramData%\Green Curve\shared-profiles.ini` | SYSTEM+Admins:Full / Users:Read |
 
 `%ProgramData%` is reserved for deliberately-shared, non-sensitive config only. Sensitive SYSTEM artifacts (crash dumps etc.) must never live there — `service_cleanup_legacy_programdata()` sweeps any such legacy files but preserves `shared-profiles.ini`.
@@ -1989,7 +1989,18 @@ the publication transaction, `service_update_save_settings`): a first write
 creates the file with the folder's INHERITED ACL, and a proof landing in that
 window would discard a legitimate write as unproven. Coverage: source gates in
 `security_gates.check_audit_finding_gates`; the handle-level truncate/hard-link
-rules in `tests/security_audit_tests.cpp`. The re-proof state machine itself
+rules in `tests/security_audit_tests.cpp`.
+
+**Reading the bank without its writers' lock (2026-12-24):** the bank's writers
+hold the machine lock, which an unelevated process cannot take, and one profile
+is many INI reads. `load_profile_from_config()` therefore reads a bank slot
+between two equal file identities (volume, file id, size, last write) and only
+while its publication is complete, repeats the whole read when the file was
+replaced in between, and after 16 passes reports "being updated by an
+administrator" with an empty profile. An account's own `config.ini` needs none
+of this: its lock covers the read. `config_stable_read_policy.h`,
+`config_profile_shared_read.h`, tests 15114-15116, log `shared profile load: slot
+N read|given up after M passes`. The re-proof state machine itself
 has no executing test (it lives in the service amalgamation). Stale-risk: not
 exercised on a live service with a deliberately squatted folder.
 

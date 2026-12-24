@@ -183,6 +183,21 @@ static ServiceSessionIdentityCheckResult service_verify_active_session_identity(
     return SERVICE_SESSION_IDENTITY_MATCH;
 }
 
+// The config lock a logon attempt gave up on at its bound, open but not
+// owned. Only the lifecycle worker touches it: the attempts run on that
+// thread, and it waits on the lock among its events, so the attempt runs again
+// when the lock is free even though no file changed.
+static ConfigLockWaiter g_serviceBusyConfigLock = {};
+
+static void service_busy_config_lock_note(ConfigLockWaiter* busy, const char* which) {
+    config_lock_waiter_close(&g_serviceBusyConfigLock);
+    if (!busy || !busy->lock.mutex) return;
+    g_serviceBusyConfigLock = *busy;
+    memset(busy, 0, sizeof(*busy));
+    debug_log("logon profile context: %s config lock busy; the attempt runs again when it is free\n",
+        which);
+}
+
 // The signed-in account's own config lock (config_storage_lock_win32.h): a
 // bounded wait the service stop interrupts, taken before the ordinary config
 // lock so that while the account's processes hold it, no other config work in
@@ -190,6 +205,7 @@ static ServiceSessionIdentityCheckResult service_verify_active_session_identity(
 // identity being resolved.
 static bool service_enter_config_account_lock(
     const ServiceSessionConfigContext* context, ConfigAccountLock* lock) {
+    service_busy_config_lock_note(nullptr, "account");
     HANDLE token = nullptr;
     if (!WTSQueryUserToken(context->identity.sessionId, &token)) {
         debug_log("logon profile context: session %lu token unavailable for its config lock (error %lu)\n",
@@ -204,9 +220,13 @@ static bool service_enter_config_account_lock(
         debug_log("logon profile context: session %lu no longer belongs to the resolved identity; "
             "config lock not taken\n", (unsigned long)context->identity.sessionId);
     } else {
+        ConfigLockWaiter busy = {};
         ok = enter_config_storage_lock_for_account(token, g_serviceStopEvent, lock,
-            err, sizeof(err));
-        if (!ok) debug_log("logon profile context: account config lock unavailable: %s\n", err);
+            err, sizeof(err), &busy);
+        if (!ok) {
+            debug_log("logon profile context: account config lock unavailable: %s\n", err);
+            service_busy_config_lock_note(&busy, "account");
+        }
     }
     CloseHandle(token);
     return ok;
@@ -240,6 +260,8 @@ static ServiceLogonProfileResolveResult service_load_logon_profile_from_context(
     }
     HANDLE configMutex = nullptr;
     if (!enter_config_storage_lock(&configMutex)) {
+        ConfigLockWaiter busy = {};
+        if (config_storage_lock_busy_waiter(&busy)) service_busy_config_lock_note(&busy, "machine");
         leave_config_storage_lock_for_account(&accountLock);
         debug_log("logon profile context: config transaction lock unavailable; keeping intent pending\n");
         return SERVICE_LOGON_PROFILE_TRANSIENT;

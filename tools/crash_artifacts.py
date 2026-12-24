@@ -253,6 +253,51 @@ def _check_service_private_locks(ctx, require_text, require_order):
     ctx.require_text_in_operation(sessions, "static bool service_enter_config_account_lock(",
         "enter_config_storage_lock_for_account(token, g_serviceStopEvent, lock,",
         "the service's account-lock wait is interrupted by service stop")
+    # A bound that expires must not cost the logon apply: the worker waits on
+    # the busy lock itself, last in its wait set, and releases it at once.
+    ctx.require_text_in_operation(sessions, "static bool service_enter_config_account_lock(",
+        'service_busy_config_lock_note(&busy, "account");',
+        "an expired account-lock wait arms the lifecycle worker's wait on that lock")
+    ctx.require_text_in_operation(sessions, resolve,
+        "if (config_storage_lock_busy_waiter(&busy)) service_busy_config_lock_note(&busy, \"machine\");",
+        "an expired machine-lock wait arms the lifecycle worker's wait on that lock")
+    worker_cpp = _p(ctx, "main_service_logon_coordinator.cpp")
+    worker = "static DWORD WINAPI service_lifecycle_thread_proc(void*)"
+    for first, second in (
+            ("waits[waitCount++] = g_serviceMachineConfigChange;",
+             "waits[waitCount++] = g_serviceBusyConfigLock.lock.mutex;"),
+            ("waits[waitCount++] = g_serviceBusyConfigLock.lock.mutex;",
+             "WaitForMultipleObjects(waitCount, waits, FALSE, INFINITE)"),
+            ("wait == WAIT_ABANDONED_0 + configLockWait", "config_lock_waiter_release(&g_serviceBusyConfigLock);"),
+            ("config_lock_waiter_release(&g_serviceBusyConfigLock);",
+             "dxgiAdapterReadinessSignal || configLockFree;")):
+        ctx.require_order_in_operation(worker_cpp, worker, first, second,
+            "the worker retries a logon attempt when the busy config lock is free")
+
+    # The service never writes a user's config.ini: its own records about the
+    # GPU live in its data folder (gpu_record_store_policy.h, 15117-15118).
+    store_h = _p(ctx, "gpu_record_store.h")
+    ctx.require_order_in_operation(store_h, "static bool gpu_record_store_path(",
+        "case GPU_RECORD_STORE_SERVICE_DATA:", "resolve_service_machine_data_dir(dir, sizeof(dir))",
+        "the service keeps its GPU records in its own data folder")
+    for name, anchors in (
+            ("main_gpu_state.cpp", ("static void persist_runtime_selective_gpu_offset_request(",
+                                    "static void clear_runtime_selective_gpu_offset_request()",
+                                    "static bool load_runtime_selective_gpu_offset_request(")),
+            ("vf_tail_floor_runtime.h", ("static VfTailFloorUpdate vf_tail_floor_record_measurement(",))):
+        for operation in anchors:
+            ctx.forbid_text_in_operation(_p(ctx, name), operation, "g_app.configPath",
+                "a GPU record is never written to the signed-in user's config.ini")
+
+    # An unelevated process shares no lock with the shared bank's writers.
+    shared_h = _p(ctx, "config_profile_shared_read.h")
+    loader = "static bool load_profile_from_config("
+    ctx.require_order_in_operation(shared_h, loader, "config_stable_read(",
+        "machine_profile_slot_is_coherent(path, slot)",
+        "a shared profile is read from one version of the bank, publication check included")
+    ctx.require_text_in_operation(shared_h, loader, "if (!result.stable) {",
+        "a bank that keeps changing is reported, never returned half read")
+
     require_text(shard, "config_storage_lock_prepare(lockErr, sizeof(lockErr));",
                  "the service prepares its config locks through the shared helper")
     require_order(_p(ctx, "main_service_host.cpp"), "service_prepare_config_lock();",

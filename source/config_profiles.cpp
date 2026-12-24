@@ -34,7 +34,7 @@ struct ConfigStorageLockGuard {
 static void infer_profile_lock_from_curve(const DesiredSettings* desired, int* lockCiOut, unsigned int* lockMHzOut);
 static void resolve_profile_gpu_offset_state_for_save(const DesiredSettings* desired, int* gpuOffsetMHzOut, int* excludeLowCountOut);
 
-static bool load_profile_from_config(const char* path, int slot, DesiredSettings* desired, char* err, size_t errSize,
+static bool load_profile_record_from_config(const char* path, int slot, DesiredSettings* desired, char* err, size_t errSize,
     ProfileReadMode mode) {
     if (!path || !desired || slot < 1 || slot > CONFIG_NUM_SLOTS) {
         set_message(err, errSize, "Invalid profile load arguments");
@@ -52,7 +52,9 @@ static bool load_profile_from_config(const char* path, int slot, DesiredSettings
     // A profile is one logical record spread across three INI sections.  Hold
     // the cross-session storage lock for the complete read so another GUI or
     // the service cannot atomically replace the file between individual field
-    // reads and produce a hybrid profile generation.
+    // reads and produce a hybrid profile generation.  An unelevated process
+    // shares no lock with the shared bank's writers; load_profile_from_config()
+    // (config_profile_shared_read.h) covers that file.
     ConfigStorageLockGuard storageLock;
     if (!storageLock.locked()) {
         set_message(err, errSize,
@@ -422,6 +424,8 @@ static bool load_profile_from_config(const char* path, int slot, DesiredSettings
 
     return true;
 }
+
+#include "config_profile_shared_read.h"
 
 static bool is_profile_slot_saved(const char* path, int slot) {
     if (!path || slot < 1 || slot > CONFIG_NUM_SLOTS) return false;

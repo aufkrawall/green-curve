@@ -43,16 +43,15 @@ static DWORD WINAPI service_lifecycle_thread_proc(void*) {
     service_runtime_lock_set_thread_role("lifecycle worker");
     SetEvent(g_serviceLifecycleReadyEvent);
     for (;;) {
-        HANDLE waits[5] = {
+        HANDLE waits[6] = {
             g_serviceStopEvent,
             g_serviceLifecycleWakeEvent,
-            nullptr,
-            nullptr,
         };
         DWORD waitCount = 2;
         DWORD userConfigWait = MAXDWORD;
         DWORD machineConfigWait = MAXDWORD;
         DWORD dxgiAdapterWait = MAXDWORD;
+        DWORD configLockWait = MAXDWORD;
         if (g_serviceDxgiAdaptersChangedEvent) {
             dxgiAdapterWait = waitCount;
             waits[waitCount++] = g_serviceDxgiAdaptersChangedEvent;
@@ -65,8 +64,22 @@ static DWORD WINAPI service_lifecycle_thread_proc(void*) {
             machineConfigWait = waitCount;
             waits[waitCount++] = g_serviceMachineConfigChange;
         }
+        // Last, so every event above wins over it: a satisfied wait on the
+        // busy config lock owns that lock.
+        if (g_serviceBusyConfigLock.lock.mutex) {
+            configLockWait = waitCount;
+            waits[waitCount++] = g_serviceBusyConfigLock.lock.mutex;
+        }
         DWORD wait = WaitForMultipleObjects(waitCount, waits, FALSE, INFINITE);
         if (wait == WAIT_OBJECT_0) break;
+        const bool configLockFree = configLockWait != MAXDWORD &&
+            (wait == WAIT_OBJECT_0 + configLockWait || wait == WAIT_ABANDONED_0 + configLockWait);
+        if (configLockFree) {
+            // Released at once: the attempt below enters it the ordinary way.
+            debug_log("lifecycle config readiness: the busy config lock is free%s\n",
+                wait == WAIT_ABANDONED_0 + configLockWait ? " (its holder exited)" : "");
+            config_lock_waiter_release(&g_serviceBusyConfigLock);
+        }
         bool lifecycleWake = wait == WAIT_OBJECT_0 + 1;
         bool configReadinessSignal = false;
         bool dxgiAdapterReadinessSignal = dxgiAdapterWait != MAXDWORD &&
@@ -77,7 +90,8 @@ static DWORD WINAPI service_lifecycle_thread_proc(void*) {
              wait == WAIT_OBJECT_0 + machineConfigWait)) {
             configReadinessSignal =
                 service_lifecycle_consume_config_change_if_signaled();
-        } else if (!dxgiAdapterReadinessSignal && wait != WAIT_OBJECT_0 + 1) {
+        } else if (!dxgiAdapterReadinessSignal && !configLockFree &&
+                   wait != WAIT_OBJECT_0 + 1) {
             debug_log("lifecycle worker: wait failed (result=%lu error=%lu)\n",
                 wait, GetLastError());
             break;
@@ -238,7 +252,7 @@ static DWORD WINAPI service_lifecycle_thread_proc(void*) {
         // activity is not a lifecycle readiness event and must not spin the
         // pending-logon resolver.
         bool shouldAttemptLifecycle = lifecycleWake || configReadinessSignal ||
-            dxgiAdapterReadinessSignal;
+            dxgiAdapterReadinessSignal || configLockFree;
         if (shouldAttemptLifecycle &&
             InterlockedExchangeAdd(&g_serviceRestartRequested, 0) == 0 &&
             InterlockedExchangeAdd(&g_serviceRestartPreparing, 0) == 0 &&
@@ -254,6 +268,7 @@ static DWORD WINAPI service_lifecycle_thread_proc(void*) {
         }
         if (!service_has_pending_logon_apply()) {
             service_lifecycle_close_config_watches();
+            config_lock_waiter_close(&g_serviceBusyConfigLock);
         }
     }
 
@@ -263,6 +278,7 @@ static DWORD WINAPI service_lifecycle_thread_proc(void*) {
     service_lifecycle_reduce_locked(&stop);
     LeaveCriticalSection(&g_appLock);
     service_lifecycle_close_config_watches();
+    config_lock_waiter_close(&g_serviceBusyConfigLock);
     return 0;
 }
 

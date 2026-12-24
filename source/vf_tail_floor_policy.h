@@ -263,8 +263,8 @@ static inline long long vf_tail_floor_effective_khz(long long rangeMinKHz,
     return rangeMinKHz;
 }
 
-// Whether a process should read the stored flatten-tail depth from config.ini:
-// only once per config path (strcmp fast path, zero steady-state I/O), and
+// Whether a process should read the stored flatten-tail depth (its place is
+// gpu_record_store_policy.h's): only once per store path (strcmp fast path, zero steady-state I/O), and
 // never in a GUI client that adopts the service's published value.
 static inline bool vf_tail_floor_should_load_from_config(bool adopted, const char* configPath,
                                                          const char* loadedFrom) {

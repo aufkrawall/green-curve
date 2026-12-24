@@ -1047,9 +1047,22 @@ struct ConfigAccountLock {
     HANDLE ns;
     HANDLE boundary;
 };
+// A config lock whose bounded wait expired: open, not owned.  Wait on `mutex`
+// from the thread that will retry; a satisfied wait owns it, so release it
+// (config_lock_waiter_release) before entering the lock again.
+struct ConfigLockWaiter {
+    ConfigAccountLock lock;
+};
+// `busyOut` (optional) is set only when the bound expired, and is empty after
+// every other result.
 bool enter_config_storage_lock_for_account(HANDLE accountToken, HANDLE cancelEvent,
-    ConfigAccountLock* lock, char* err, size_t errSize);
+    ConfigAccountLock* lock, char* err, size_t errSize, ConfigLockWaiter* busyOut = nullptr);
 void leave_config_storage_lock_for_account(ConfigAccountLock* lock);
+// The same for the ordinary lock: true, with a waiter, when this thread's last
+// enter_config_storage_lock() failed because its bound expired.
+bool config_storage_lock_busy_waiter(ConfigLockWaiter* busyOut);
+void config_lock_waiter_release(ConfigLockWaiter* waiter);  // owned by a satisfied wait
+void config_lock_waiter_close(ConfigLockWaiter* waiter);    // never owned; safe when empty
 // Opens the process's config lock handles now (the service, before any thread
 // impersonates a client).
 bool config_storage_lock_prepare(char* err, size_t errSize);

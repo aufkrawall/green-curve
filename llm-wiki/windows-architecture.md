@@ -536,14 +536,29 @@ compatible with v4 records.
   `enter_config_storage_lock_for_account()` (impersonating the session token,
   refused inside a transaction or on an impersonating thread), then the
   ordinary lock. Every wait is bounded (5 s), the service's account wait is
-  also ended by service stop; a timeout keeps the logon intent pending until
-  the next config change. The service opens its own lock handles at startup
+  also ended by service stop. A timeout keeps the logon intent pending and
+  hands the busy lock to the lifecycle worker (`ConfigLockWaiter`,
+  `g_serviceBusyConfigLock`), whose wait set then includes that mutex: when it
+  is free the worker releases it at once and retries. No timer, no poll, and no
+  dependence on a later file change. The service opens its own lock handles at startup
   (`config_storage_lock_prepare()`), before any thread impersonates a client.
   The service's other reads of the signed-in account's file (debug settings,
-  flatten-depth cache, profile-source labels) take only the machine lock and
-  `g_configLock`. Setup/wait failure is fail-closed. Whole-file profile rewrites
+  profile-source labels) take only the machine lock and
+  `g_configLock`. **The service never writes an account's `config.ini`**: it
+  shares no lock with that account's unelevated GUI, which rewrites the whole
+  file. Its two records about the GPU, `[runtime]` (last applied selective
+  offset) and `[vf_tail_floor]`, live in `gpu-records.ini` in the service data
+  folder (`gpu_record_store_policy.h`, `gpu_record_store.h`); a flatten depth an
+  earlier build kept in `config.ini` is read once and left there. A GUI served by the
+  service keeps none; a process that applies without the service uses its own
+  `config.ini`. Setup/wait failure is fail-closed. Whole-file profile rewrites
   retain the lock through atomic rename and profile-API cache flush, so they
-  cannot write back a stale logon selection. Tests `15100-15110`.
+  cannot write back a stale logon selection. An unelevated process holds no
+  lock against the shared bank's writers, so `load_profile_from_config()` reads
+  a bank slot between two equal file identities and only once its publication
+  is complete (`config_stable_read_policy.h`, `config_profile_shared_read.h`);
+  a bank that keeps changing for 16 passes is reported, never half-read. Tests
+  `15100-15118`.
 - **Shared "all users" default**: an admin shares a profile (settings, stable
   GPU binding, and default) via the **"Share with all users"** checkbox; it is
   stored in the `%ProgramData%\Green Curve\shared-profiles.ini` bank. If a

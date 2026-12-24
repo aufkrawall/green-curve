@@ -27,7 +27,10 @@
 // enter_config_storage_lock_for_account(), outside any config transaction of
 // the calling thread, before g_configLock, with a bounded wait that its stop
 // event interrupts; so no account can hold up the service's other config
-// work.
+// work. A bound that expires hands the caller the open, unowned lock
+// (ConfigLockWaiter): the lifecycle worker waits for it among its own events
+// and tries again when it is free. The service only reads an account's config
+// file; what it stores itself is in its own folder (gpu_record_store_policy.h).
 
 #ifndef GREEN_CURVE_CONFIG_STORAGE_LOCK_WIN32_H
 #define GREEN_CURVE_CONFIG_STORAGE_LOCK_WIN32_H
@@ -64,6 +67,9 @@ struct ConfigLockProcessState {
 
 static ConfigLockProcessState g_configLockState = {};
 static thread_local int t_configLockDepth = 0;
+// The process lock this thread's last enter_config_storage_lock() gave up on
+// at its bound, or null when it did not fail or failed for another reason.
+static thread_local HANDLE t_configLockTimedOut = nullptr;
 static volatile LONG g_configLockFailureLogged = 0;
 
 static void config_lock_log_once(const char* what, const char* step, DWORD error) {
@@ -213,6 +219,7 @@ static bool config_lock_process_handles(HANDLE* accountOut, HANDLE* machineOut) 
 
 static bool config_lock_wait_logged(HANDLE mutex, DWORD timeoutMs, HANDLE cancelEvent,
                                     const char* which) {
+    t_configLockTimedOut = nullptr;
     ServicePrivateLockDiag diag = {};
     ServicePrivateLockStatus status = service_private_lock_wait(mutex, timeoutMs, cancelEvent, &diag);
     if (status == SERVICE_PRIVATE_LOCK_ACQUIRED_ABANDONED) {
@@ -226,6 +233,7 @@ static bool config_lock_wait_logged(HANDLE mutex, DWORD timeoutMs, HANDLE cancel
         return true;
     }
     if (status == SERVICE_PRIVATE_LOCK_ACQUIRED) return true;
+    if (status == SERVICE_PRIVATE_LOCK_TIMEOUT) t_configLockTimedOut = mutex;
     char line[192] = {};
     StringCchPrintfA(line, ARRAY_COUNT(line),
         "[GreenCurve] ERROR: config %s lock %s after %lu ms (error %lu)\n", which,

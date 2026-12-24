@@ -34,6 +34,7 @@ Safer automatic restore after Windows or Linux stops unexpectedly, and clearer W
 ### Improved
 
 - **Service log when a read waits:** a state read that has to fall back to cached values now names what held the service up and for how long, instead of always blaming a recovery.
+- **Config file:** the background service no longer writes its own records into your `config.ini`; it keeps them in its own data folder.
 - **Service restart diagnostics:** when the service restarts itself after a driver hang, its last log lines are kept in its crash notes instead of being lost.
 - **Linux restore status:** `--status` no longer says an automatic write failed when automatic restore was paused for another safety reason.
 

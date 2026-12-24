@@ -162,6 +162,12 @@ static bool service_lifecycle_revalidate_logon_context(
             "configured target GPU changed before write");
         return false;
     }
+    if (resolved == SERVICE_LOGON_PROFILE_TRANSIENT) {
+        // Not a change: the config could not be read now.  A busy config lock
+        // has armed the worker's wait on it (main_service_sessions.cpp).
+        set_message(detail, detailSize, "configured logon profile could not be re-read before write");
+        return false;
+    }
     if (resolved != SERVICE_LOGON_PROFILE_RESOLVED ||
         currentSlot != originalSlot || currentSource != originalSource) {
         set_message(detail, detailSize, "configured logon profile changed before write");

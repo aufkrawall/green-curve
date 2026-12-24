@@ -1050,8 +1050,9 @@ Open questions / stale-risk:
 ## Measured flatten-tail depth (2026-12-08)
 
 Source anchors: `source/vf_tail_floor_policy.h` (measurement, record, config
-value), `source/vf_tail_floor_runtime.h` (Windows lifetime, `config.ini`
+value), `source/vf_tail_floor_runtime.h` (Windows lifetime,
 `[vf_tail_floor] record=`, `vf_tail_floor_plan_khz()`),
+`source/gpu_record_store_policy.h` (which file holds it),
 `source/gpu_backend_apply_tail_floor.h` (`apply_tail_floor_after_flatten()`),
 `source/service_vf_tail_floor.h` (protocol v41 record),
 `source/curve_plan_suggestion.h` (offers and the per-point hover window),
@@ -1084,8 +1085,11 @@ value), `source/vf_tail_floor_runtime.h` (Windows lifetime, `config.ini`
   non-negative median never wipes a stored limit. Persistence and protocol
   v41 share the same written-depth (`VF_TAIL_FLOOR_MIN_WRITTEN_KHZ`) and
   sample-count (`VF_TAIL_FLOOR_MAX_SAMPLES`) bounds, and config parsing
-  rejects all ASCII whitespace. Persisted as one `config.ini` value, loaded
-  once per config path: at service startup, on pipe requests, or by the first
+  rejects all ASCII whitespace. Persisted as one INI value, in the
+  service's own `gpu-records.ini` since 2026-12-24 (a value an earlier build kept
+  in the user's `config.ini` is read once; see
+  [windows-architecture.md](windows-architecture.md)), loaded once per store
+  path: at service startup, on pipe requests, or by the first
   plan (Apply). The snapshot and the hover text read memory only
   (`vf_tail_floor_current_khz()`), never the file.
 - **Use.** `apply_curve_plan_input()` sets `tailFloorKHz`, so the pre-write
@@ -1125,7 +1129,7 @@ value), `source/vf_tail_floor_runtime.h` (Windows lifetime, `config.ini`
   `s_vfTailFloorLoadedFrom`, and `g_app.vfTailFloor` synchronized under
   `g_appLock` across loads, planner reads (`vf_tail_floor_plan_khz()`), and
   measurement updates (`vf_tail_floor_record_measurement()`), while
-  `config.ini` I/O runs strictly outside `g_appLock` and re-checks
+  the file I/O runs strictly outside `g_appLock` and re-checks
   `vf_tail_floor_should_load_from_config()` on re-lock so a stale disk read
   cannot clobber a concurrently learned floor. Tests `14800-14804`,
   `14816-14819`; pinned in `tools/ui_gates.py`.

@@ -3227,7 +3227,7 @@ def run_source_regression_checks():
     require_text(secure_write_cpp, "config_section_header_matches_ascii",
                  "atomic section replacement follows case-insensitive Win32 INI semantics")
     require_text_in_operation(config_profiles_cpp,
-                              "static bool load_profile_from_config",
+                              "static bool load_profile_record_from_config",
                               "ConfigStorageLockGuard storageLock;",
                               "profile load holds one cross-session transaction across every field")
     require_text(config_profiles_cpp,

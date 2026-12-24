@@ -164,12 +164,13 @@ static bool live_selective_gpu_offset_matches_requested_shape(int gpuOffsetMHz, 
 static bool load_runtime_selective_gpu_offset_request(int* gpuOffsetMHzOut, int* excludeLowCountOut) {
     if (gpuOffsetMHzOut) *gpuOffsetMHzOut = 0;
     if (excludeLowCountOut) *excludeLowCountOut = 0;
-    if (!g_app.configPath[0]) return false;
+    char recordPath[MAX_PATH] = {};
+    if (!gpu_record_store_path(recordPath, sizeof(recordPath))) return false;
 
     char buf[32] = {};
     HANDLE configMutex = nullptr;
     if (!enter_config_storage_lock(&configMutex)) return false;
-    gc_GetPrivateProfileStringUtf8("runtime", "selective_gpu_offset_mhz", "", buf, sizeof(buf), g_app.configPath);
+    gc_GetPrivateProfileStringUtf8("runtime", "selective_gpu_offset_mhz", "", buf, sizeof(buf), recordPath);
     trim_ascii(buf);
     if (!buf[0]) {
         leave_config_storage_lock(configMutex);
@@ -193,10 +194,10 @@ static bool load_runtime_selective_gpu_offset_request(int* gpuOffsetMHzOut, int*
     // The exclude count may be stored as "selective_gpu_offset_exclude_low_count"
     // (new format) or "selective_gpu_offset_exclude_low_70" (legacy).
     char excludeBuf[32] = {};
-    gc_GetPrivateProfileStringUtf8("runtime", "selective_gpu_offset_exclude_low_count", "", excludeBuf, sizeof(excludeBuf), g_app.configPath);
+    gc_GetPrivateProfileStringUtf8("runtime", "selective_gpu_offset_exclude_low_count", "", excludeBuf, sizeof(excludeBuf), recordPath);
     bool hasExplicitLowCount = excludeBuf[0] != '\0';
     if (!hasExplicitLowCount) {
-        gc_GetPrivateProfileStringUtf8("runtime", "selective_gpu_offset_exclude_low_70", "", excludeBuf, sizeof(excludeBuf), g_app.configPath);
+        gc_GetPrivateProfileStringUtf8("runtime", "selective_gpu_offset_exclude_low_70", "", excludeBuf, sizeof(excludeBuf), recordPath);
     }
     leave_config_storage_lock(configMutex);
 
@@ -358,7 +359,6 @@ static bool should_auto_detect_locked_tail_from_live_curve() {
     return g_app.lockedCi < 0 || g_app.lockedCi >= VF_NUM_POINTS || g_app.lockedFreq == 0;
 }
 static void persist_runtime_selective_gpu_offset_request(int gpuOffsetMHz, int excludeLowCount) {
-    if (!g_app.configPath[0]) return;
     if (gpuOffsetMHz == 0 || excludeLowCount <= 0) {
         debug_log("persist_runtime_selective_gpu_offset_request: non-selective request clears runtime state (%d MHz excludeLowCount=%d)\n",
             gpuOffsetMHz,
@@ -366,8 +366,6 @@ static void persist_runtime_selective_gpu_offset_request(int gpuOffsetMHz, int e
         clear_runtime_selective_gpu_offset_request();
         return;
     }
-    HANDLE configMutex = nullptr;
-    if (!enter_config_storage_lock(&configMutex)) return;
     debug_log("persist_runtime_selective_gpu_offset_request: storing %d MHz excludeLowCount=%d\n",
         gpuOffsetMHz,
         excludeLowCount);
@@ -383,17 +381,12 @@ static void persist_runtime_selective_gpu_offset_request(int gpuOffsetMHz, int e
         countBuf,
         '\0',
         '\0');
-    gc_WritePrivateProfileSectionUtf8("runtime", section, g_app.configPath);
-    leave_config_storage_lock(configMutex);
+    (void)gpu_record_store_write("runtime", section);
 }
 
 static void clear_runtime_selective_gpu_offset_request() {
-    if (!g_app.configPath[0]) return;
-    HANDLE configMutex = nullptr;
-    if (!enter_config_storage_lock(&configMutex)) return;
     debug_log("clear_runtime_selective_gpu_offset_request: clearing runtime selective state\n");
-    gc_WritePrivateProfileStringUtf8("runtime", nullptr, nullptr, g_app.configPath);
-    leave_config_storage_lock(configMutex);
+    (void)gpu_record_store_write("runtime", nullptr);
 }
 
 static bool load_matching_runtime_selective_gpu_offset_request(int* gpuOffsetMHzOut, int* excludeLowCountOut) {

@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: MIT
 //
 // The Windows config transaction lock (source/config_storage_lock_win32.h),
-// assertion codes 15100-15119, Windows only.
+// assertion codes 15100-15119. 15114-15118 cover the two policies for files
+// that lock does not serialize and run on every platform; the rest is
+// Windows only.
 //
 // This process is an ordinary account process: every transaction takes its
 // account lock (a namespace bound to this account's SID). The service's path,
@@ -14,6 +16,74 @@
 
 #include <stdio.h>
 #include <string.h>
+
+#include "config_stable_read_policy.h"
+#include "gpu_record_store_policy.h"
+
+namespace {
+
+// A shared profile is two values read by separate calls from a file its
+// publisher replaces as a whole. `replacements` publications land between the
+// two calls, one per pass.
+struct FakeBank {
+    int version;
+    int replacements;
+    int first, second;
+};
+
+ConfigStableReadResult read_fake_bank(FakeBank* bank, int maxPasses, bool readable) {
+    return config_stable_read(maxPasses,
+        [&]() { return bank->version; },
+        [](int a, int b) { return a == b; },
+        [&]() {
+            bank->first = bank->version;
+            if (bank->replacements > 0) {
+                --bank->replacements;
+                ++bank->version;
+            }
+            bank->second = bank->version;
+            return readable;
+        });
+}
+
+int unlocked_file_policy_cases() {
+    // 15114: a replacement between the reads is noticed and the whole record
+    // read again, so what is returned is one version.
+    FakeBank once = {1, 1, 0, 0};
+    ConfigStableReadResult r = read_fake_bank(&once, CONFIG_STABLE_READ_MAX_PASSES, true);
+    if (!r.stable || !r.value || r.passes != 2 || once.first != 2 || once.second != 2)
+        return 15114;
+    // An untouched file is read once.
+    FakeBank quiet = {1, 0, 0, 0};
+    r = read_fake_bank(&quiet, CONFIG_STABLE_READ_MAX_PASSES, true);
+    if (!r.stable || !r.value || r.passes != 1) return 15114;
+    // 15115: a file that keeps changing is reported, never returned mixed; a
+    // whole publication (invalidate, settings, legacy alias, GPU, commit) fits.
+    FakeBank endless = {1, 1000, 0, 0};
+    r = read_fake_bank(&endless, 4, true);
+    if (r.stable || r.value || r.passes != 4) return 15115;
+    FakeBank publication = {1, 6, 0, 0};
+    if (!read_fake_bank(&publication, CONFIG_STABLE_READ_MAX_PASSES, true).stable) return 15115;
+    // 15116: a refused read of a stable file stays a refusal.
+    r = read_fake_bank(&quiet, CONFIG_STABLE_READ_MAX_PASSES, false);
+    if (!r.stable || r.value) return 15116;
+    // 15117: the service never keeps a record in a user's config.ini, and a
+    // window it serves keeps none at all.
+    if (gpu_record_store_select(true, false) != GPU_RECORD_STORE_SERVICE_DATA ||
+        gpu_record_store_select(true, true) != GPU_RECORD_STORE_SERVICE_DATA ||
+        gpu_record_store_select(false, true) != GPU_RECORD_STORE_NONE ||
+        gpu_record_store_select(false, false) != GPU_RECORD_STORE_OWN_CONFIG) return 15117;
+    // 15118: a record kept in config.ini is taken over only while the service
+    // has none, and not decided before a user is known.
+    if (gpu_record_load_step(GPU_RECORD_STORE_SERVICE_DATA, true, true) != GPU_RECORD_LOAD_USE_STORE ||
+        gpu_record_load_step(GPU_RECORD_STORE_SERVICE_DATA, false, true) != GPU_RECORD_LOAD_IMPORT ||
+        gpu_record_load_step(GPU_RECORD_STORE_SERVICE_DATA, false, false) != GPU_RECORD_LOAD_RETRY_LATER ||
+        gpu_record_load_step(GPU_RECORD_STORE_OWN_CONFIG, false, true) != GPU_RECORD_LOAD_USE_STORE)
+        return 15118;
+    return 0;
+}
+
+}  // namespace
 
 #if defined(_WIN32)
 
@@ -218,6 +288,93 @@ int run_cases(HANDLE processToken, PSID accountSid) {
         finish(thread, release);
     }
 
+    // 15111: an expired bound hands back the lock it gave up on, so the
+    // lifecycle worker can wait for it. It is busy while the other process
+    // holds it, satisfies a wait once that process lets go, and after the
+    // release the account path succeeds.
+    if (!failure) {
+        PeerHolder peer = {held, release, false};
+        ResetEvent(held);
+        ResetEvent(release);
+        HANDLE thread = start(peer_holder, &peer);
+        WaitForSingleObject(held, 10000);
+        config_storage_lock_set_test_timeout_ms(0);
+        ConfigAccountLock lock = {};
+        ConfigLockWaiter busy = {};
+        char err[192] = {};
+        bool entered = enter_config_storage_lock_for_account(processToken, nullptr, &lock, err,
+                                                             sizeof(err), &busy);
+        if (entered) leave_config_storage_lock_for_account(&lock);
+        config_storage_lock_set_test_timeout_ms(-1);
+        if (!thread || !peer.acquired || entered || !busy.lock.mutex ||
+            WaitForSingleObject(busy.lock.mutex, 0) != WAIT_TIMEOUT) failure = 15111;
+        finish(thread, release);
+        if (!failure) {
+            if (WaitForSingleObject(busy.lock.mutex, 0) != WAIT_OBJECT_0) failure = 15111;
+            config_lock_waiter_release(&busy);
+            if (busy.lock.mutex || busy.lock.ns || busy.lock.boundary) failure = 15111;
+            // Free for another process too: the release above gave it up.
+            HANDLE other = config_storage_lock_open_account_peer_for_test();
+            PeerHolder next = {held, release, false};
+            ResetEvent(held);
+            SetEvent(release);
+            HANDLE nextThread = start(peer_holder, &next);
+            finish(nextThread, nullptr);
+            if (!other || !next.acquired) failure = 15111;
+            if (other) CloseHandle(other);
+        } else {
+            config_lock_waiter_close(&busy);
+        }
+    }
+
+    // 15112: every other result leaves no lock to wait for: a wait ended by
+    // the cancel event (service stop) and a successful entry.
+    if (!failure) {
+        PeerHolder peer = {held, release, false};
+        ResetEvent(held);
+        ResetEvent(release);
+        HANDLE thread = start(peer_holder, &peer);
+        WaitForSingleObject(held, 10000);
+        ConfigAccountLock lock = {};
+        ConfigLockWaiter busy = {};
+        char err[192] = {};
+        bool entered = enter_config_storage_lock_for_account(processToken, cancel, &lock, err,
+                                                             sizeof(err), &busy);
+        if (entered || busy.lock.mutex || !peer.acquired) failure = 15112;
+        finish(thread, release);
+        entered = enter_config_storage_lock_for_account(processToken, nullptr, &lock, err,
+                                                        sizeof(err), &busy);
+        if (!entered || busy.lock.mutex) failure = 15112;
+        if (entered) leave_config_storage_lock_for_account(&lock);
+        config_lock_waiter_close(&busy);
+    }
+
+    // 15113: the same for the ordinary lock, per thread and only for the last
+    // entry that gave up at its bound.
+    if (!failure) {
+        PeerHolder peer = {held, release, false};
+        ResetEvent(held);
+        ResetEvent(release);
+        HANDLE thread = start(peer_holder, &peer);
+        WaitForSingleObject(held, 10000);
+        config_storage_lock_set_test_timeout_ms(0);
+        HANDLE token = nullptr;
+        bool entered = enter_config_storage_lock(&token);
+        if (entered) leave_config_storage_lock(token);
+        config_storage_lock_set_test_timeout_ms(-1);
+        ConfigLockWaiter busy = {};
+        if (!peer.acquired || entered || !config_storage_lock_busy_waiter(&busy) ||
+            WaitForSingleObject(busy.lock.mutex, 0) != WAIT_TIMEOUT) failure = 15113;
+        finish(thread, release);
+        config_lock_waiter_close(&busy);
+        if (!enter_config_storage_lock(&token)) failure = 15113;
+        else leave_config_storage_lock(token);
+        if (config_storage_lock_busy_waiter(&busy)) {
+            failure = 15113;
+            config_lock_waiter_close(&busy);
+        }
+    }
+
     // 15105: it is refused on a thread that is inside a config transaction,
     // so it can never wait while holding g_configLock.
     if (!failure) {
@@ -379,6 +536,7 @@ int run_cases(HANDLE processToken, PSID accountSid) {
 }  // namespace
 
 int run_config_lock_scope_tests() {
+    if (int failure = unlocked_file_policy_cases()) return failure;
     HANDLE processToken = nullptr;
     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY,
                           &processToken))
@@ -392,6 +550,6 @@ int run_config_lock_scope_tests() {
 
 #else
 
-int run_config_lock_scope_tests() { return 0; }
+int run_config_lock_scope_tests() { return unlocked_file_policy_cases(); }
 
 #endif
