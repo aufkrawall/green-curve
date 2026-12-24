@@ -18392,7 +18392,7 @@ static int run_all_tests_final() {
 
         // A READ now needs MEDIUM INTEGRITY.  It used to need nothing, on the
         // reasoning that "the pipe ACL is the gate" -- but the pipe ACL is
-        // GRGW for Authenticated Users, which is a strictly wider set than
+        // read/write for Authenticated Users, which is a strictly wider set than
         // medium integrity, and READ is the command that delivers the
         // authoritative state envelope (GPU model, PCI IDs, fan RPM, the
         // applied OC/UV/power state, the update posture).  A low-integrity

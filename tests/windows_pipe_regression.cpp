@@ -41,6 +41,10 @@
 #include "service_protocol.h"
 #include "service_ipc_throttle_policy.h"
 #include "service_pipe_prefix_read.h"
+#include "service_pipe_access.h"
+
+#include <sddl.h>
+#include <aclapi.h>
 
 #ifndef ARRAY_COUNT
 #define ARRAY_COUNT(a) (sizeof(a) / sizeof((a)[0]))
@@ -385,7 +389,140 @@ static DWORD WINAPI serve_one_connection(void* parameter) {
     return 0;
 }
 
+// ---- Case 8 (740-749): the production pipe ACL and client access. ----
+// A pipe created with SERVICE_PIPE_SDDL lets an ordinary account connect
+// with SERVICE_PIPE_CLIENT_ACCESS, set message mode and exchange a message,
+// but neither add a server instance nor open with GENERIC_WRITE (which on a
+// pipe includes FILE_CREATE_PIPE_INSTANCE). An elevated or SYSTEM run holds
+// the Administrators/SYSTEM grant, so the two refusals are skipped there.
+static bool fixture_token_is_privileged() {
+    BYTE admins[SECURITY_MAX_SID_SIZE] = {};
+    BYTE system[SECURITY_MAX_SID_SIZE] = {};
+    DWORD size = sizeof(admins);
+    BOOL isAdmin = FALSE;
+    BOOL isSystem = FALSE;
+    if (CreateWellKnownSid(WinBuiltinAdministratorsSid, nullptr, admins, &size))
+        CheckTokenMembership(nullptr, admins, &isAdmin);
+    size = sizeof(system);
+    if (CreateWellKnownSid(WinLocalSystemSid, nullptr, system, &size))
+        CheckTokenMembership(nullptr, system, &isSystem);
+    return isAdmin || isSystem;
+}
+
+static int run_pipe_acl_case() {
+    wchar_t name[96] = {};
+    StringCchPrintfW(name, ARRAY_COUNT(name), L"\\\\.\\pipe\\greencurve-test-acl-%lu",
+                     GetCurrentProcessId());
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(SERVICE_PIPE_SDDL,
+            SDDL_REVISION_1, &sd, nullptr)) return 740;
+    SECURITY_ATTRIBUTES sa = {};
+    sa.nLength = sizeof(sa);
+    sa.lpSecurityDescriptor = sd;
+    HANDLE server = CreateNamedPipeW(name,
+        PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+        PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+        2, 512, 512, 0, &sa);
+    if (server == INVALID_HANDLE_VALUE) {
+        LocalFree(sd);
+        return 740;
+    }
+    int failure = 0;
+
+    // 741: as applied to the pipe, no ACE outside SYSTEM/Administrators grants
+    // the instance right, and Authenticated Users hold exactly the client grant.
+    {
+        PACL dacl = nullptr;
+        PSECURITY_DESCRIPTOR applied = nullptr;
+        BYTE au[SECURITY_MAX_SID_SIZE] = {};
+        DWORD size = sizeof(au);
+        bool sawAu = false;
+        if (GetSecurityInfo(server, SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION, nullptr,
+                            nullptr, &dacl, nullptr, &applied) != ERROR_SUCCESS || !dacl ||
+            !CreateWellKnownSid(WinAuthenticatedUserSid, nullptr, au, &size)) {
+            failure = 741;
+        } else {
+            ACL_SIZE_INFORMATION info = {};
+            GetAclInformation(dacl, &info, sizeof(info), AclSizeInformation);
+            for (DWORD i = 0; i < info.AceCount && !failure; ++i) {
+                ACCESS_ALLOWED_ACE* ace = nullptr;
+                if (!GetAce(dacl, i, (LPVOID*)&ace) || ace->Header.AceType != ACCESS_ALLOWED_ACE_TYPE) {
+                    failure = 741;
+                    break;
+                }
+                PSID sid = (PSID)&ace->SidStart;
+                if (IsWellKnownSid(sid, WinLocalSystemSid) ||
+                    IsWellKnownSid(sid, WinBuiltinAdministratorsSid)) continue;
+                if (!EqualSid(sid, (PSID)au) ||
+                    ace->Mask != SERVICE_PIPE_AUTHENTICATED_USERS_GRANT ||
+                    (ace->Mask & FILE_CREATE_PIPE_INSTANCE) != 0) failure = 741;
+                sawAu = true;
+            }
+            if (!sawAu) failure = 741;
+        }
+        if (applied) LocalFree(applied);
+    }
+
+    const bool privileged = fixture_token_is_privileged();
+    // 742: an ordinary account cannot add a server instance of the pipe.
+    if (!failure && !privileged) {
+        HANDLE second = CreateNamedPipeW(name, PIPE_ACCESS_DUPLEX,
+            PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+            2, 512, 512, 0, nullptr);
+        DWORD error = second == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
+        if (second != INVALID_HANDLE_VALUE) CloseHandle(second);
+        if (error != ERROR_ACCESS_DENIED) failure = 742;
+    }
+    // 743: nor open it with GENERIC_WRITE, while an instance is free.
+    if (!failure && !privileged) {
+        HANDLE wide = CreateFileW(name, GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+                                  OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        DWORD error = wide == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
+        if (wide != INVALID_HANDLE_VALUE) CloseHandle(wide);
+        if (error != ERROR_ACCESS_DENIED) failure = 743;
+    }
+    // 744-746: the production client access connects, sets message mode and
+    // round-trips one message each way.
+    HANDLE client = INVALID_HANDLE_VALUE;
+    if (!failure) {
+        client = CreateFileW(name, SERVICE_PIPE_CLIENT_ACCESS, 0, nullptr, OPEN_EXISTING,
+                             FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (client == INVALID_HANDLE_VALUE) failure = 744;
+    }
+    if (!failure) {
+        DWORD mode = PIPE_READMODE_MESSAGE;
+        if (!SetNamedPipeHandleState(client, &mode, nullptr, nullptr)) failure = 745;
+    }
+    if (!failure) {
+        if (!ConnectNamedPipe(server, nullptr) && GetLastError() != ERROR_PIPE_CONNECTED)
+            failure = 746;
+        const char request[] = "ping";
+        const char reply[] = "pong";
+        char buffer[16] = {};
+        DWORD transferred = 0;
+        if (!failure &&
+            (!WriteFile(client, request, sizeof(request), &transferred, nullptr) ||
+             transferred != sizeof(request) ||
+             !ReadFile(server, buffer, sizeof(buffer), &transferred, nullptr) ||
+             transferred != sizeof(request) || memcmp(buffer, request, sizeof(request)) != 0))
+            failure = 746;
+        if (!failure &&
+            (!WriteFile(server, reply, sizeof(reply), &transferred, nullptr) ||
+             !ReadFile(client, buffer, sizeof(buffer), &transferred, nullptr) ||
+             transferred != sizeof(reply) || memcmp(buffer, reply, sizeof(reply)) != 0))
+            failure = 746;
+    }
+    if (client != INVALID_HANDLE_VALUE) CloseHandle(client);
+    CloseHandle(server);
+    LocalFree(sd);
+    return failure;
+}
+
 int main() {
+    if (int aclFailure = run_pipe_acl_case()) {
+        fprintf(stderr, "pipe ACL case failed: %d\n", aclFailure);
+        return aclFailure;
+    }
     // ---- Cases 1-4: full v20 round trip through the probe pipeline. ----
     {
         ServerOutcome outcome = {};

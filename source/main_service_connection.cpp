@@ -4,6 +4,7 @@
 // Service discovery, authenticated pipe transport, and request framing.
 
 #include "service_acl.h"
+#include "service_pipe_access.h"
 
 static bool background_service_pipe_name(WCHAR* out, size_t outCount) {
     // Fixed pipe name without session ID. Using the session ID in the pipe name
@@ -555,9 +556,11 @@ static bool service_send_request_deadlines(const ServiceRequest* request,
             return false;
         }
 
+        // Exactly the client grant: GENERIC_WRITE would also ask for the
+        // pipe-instance right the service does not give clients.
         HANDLE pipe = CreateFileW(
             pipeName,
-            GENERIC_READ | GENERIC_WRITE,
+            SERVICE_PIPE_CLIENT_ACCESS,
             0,
             nullptr,
             OPEN_EXISTING,

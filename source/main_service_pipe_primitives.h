@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 aufkrawall
 // SPDX-License-Identifier: MIT
 
+#include "service_pipe_access.h"
+
 static ServiceOperationTracker g_serviceOperationTracker = {};
 static bool g_serviceOperationTrackerLoaded = false;
 
@@ -101,13 +103,15 @@ private:
 
 static bool create_restricted_pipe_security_descriptor(PSECURITY_DESCRIPTOR* outSd) {
     *outSd = nullptr;
-    // SYSTEM/Administrators have full access and authenticated local users may
-    // connect.  Authorization remains server-side after reading the request:
-    // session/PID/integrity checks own the security decision.  A transition-
-    // scoped or rate-limited listener must not depend on resolving an SID
-    // before this point; the 2026-08-22 live regression showed that turning
-    // availability into a prerequisite makes every GUI request unreliable.
-    const WCHAR* sddl = L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)";
+    // SYSTEM/Administrators have full access; authenticated local users may
+    // connect, exchange messages and set the read mode, but not create pipe
+    // instances (service_pipe_access.h).  Authorization remains server-side
+    // after reading the request: session/PID/integrity checks own the
+    // security decision.  A transition-scoped or rate-limited listener must
+    // not depend on resolving an SID before this point; the 2026-08-22 live
+    // regression showed that turning availability into a prerequisite makes
+    // every GUI request unreliable.
+    const WCHAR* sddl = SERVICE_PIPE_SDDL;
     if (ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, outSd, nullptr) == FALSE) {
         debug_log("pipe_server: failed building pipe security descriptor (error %lu)\n", GetLastError());
         *outSd = nullptr;

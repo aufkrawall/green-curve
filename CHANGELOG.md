@@ -47,7 +47,7 @@ Safer automatic restore after Windows stops unexpectedly, and clearer Windows se
 
 ### Security
 
-- **Background service:** hardened the service's internal synchronization objects.
+- **Background service:** hardened the service's internal synchronization objects and the permissions of its connection to the app.
 
 ## 0.34.0
 
