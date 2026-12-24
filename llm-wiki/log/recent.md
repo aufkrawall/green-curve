@@ -5,6 +5,10 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2026-12-24: Service-owned locks moved into a LocalSystem-bound namespace
+
+- The lockout and recovery-ledger locks now follow the rule in windows-architecture.md, "Security" (protected DACL, owner/DACL check before any wait, bounded wait, fail closed); tests 15010-15019, gate `_check_service_private_locks()`.
+
 ## 2026-12-24: Service behaviour during a driver stall before a bugcheck
 
 - Field log (Windows, RTX 5070, driver 621.47, HAGS on): a GPU stress load

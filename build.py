@@ -4259,8 +4259,8 @@ def run_source_regression_checks():
         "TDR recovery ledger window exists")
     require_text(main_service_recovery_ledger_cpp, "MAX_RECOVERIES_BEFORE_BACKOFF",
         "TDR recovery ledger threshold exists")
-    require_text(main_service_recovery_ledger_cpp, "Global\\\\GreenCurve-RecoveryLedger-v1",
-        "recovery ledger is serialized across service/helper processes")
+    require_text(main_service_recovery_ledger_cpp, "service_acquire_private_lock(SERVICE_RECOVERY_LEDGER_LOCK_NAME,",
+        "recovery ledger is serialized across service/helper processes by the LocalSystem-only lock")
     require_text(main_service_recovery_ledger_cpp, "service_recovery_evidence_already_recorded",
         "corroborating recovery observations are deduplicated")
     require_text(main_service_logon_coordinator_cpp, "service_lifecycle_attempt_driver_restore",

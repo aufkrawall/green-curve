@@ -40,22 +40,18 @@ struct ServiceRecoveryLedger {
 static ServiceRecoveryEvidenceKey g_serviceCurrentRecoveryEvidence = {};
 static volatile LONG g_serviceRecoveryLedgerWriteFailed = 0;
 
+static volatile LONG g_serviceRecoveryLedgerLockFailures = 0;
+
+// Serializes the ledger across the service and its restart helper. Every
+// caller fails closed on a null result (refused, failed or timed out): the
+// spam check reports the threshold and latches the lockout.
 static HANDLE service_acquire_recovery_ledger_mutex() {
-    HANDLE mutex = CreateMutexW(nullptr, FALSE,
-        L"Global\\GreenCurve-RecoveryLedger-v1");
-    if (!mutex) return nullptr;
-    DWORD wait = WaitForSingleObject(mutex, INFINITE);
-    if (wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED) {
-        CloseHandle(mutex);
-        return nullptr;
-    }
-    return mutex;
+    return service_acquire_private_lock(SERVICE_RECOVERY_LEDGER_LOCK_NAME,
+        "recovery ledger", &g_serviceRecoveryLedgerLockFailures);
 }
 
 static void service_release_recovery_ledger_mutex(HANDLE mutex) {
-    if (!mutex) return;
-    ReleaseMutex(mutex);
-    CloseHandle(mutex);
+    service_private_lock_release(mutex);
 }
 
 static bool service_generate_random_bytes(void* buffer, ULONG size) {

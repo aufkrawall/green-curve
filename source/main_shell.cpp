@@ -337,6 +337,7 @@ static void unlock_all() {
 #include "main_service_live_sensors.cpp"
 #include "main_state_sync.cpp"
 #include "main_service_recovery_clock.cpp"
+#include "main_service_private_lock.cpp"
 #include "main_service_recovery_ledger.cpp"
 #include "main_service_persist.cpp"
 #include "main_service_recovery.cpp"

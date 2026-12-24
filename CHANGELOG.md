@@ -45,6 +45,10 @@ Safer automatic restore after Windows stops unexpectedly, and clearer Windows se
 
 - **Automatic restore after an unexpected shutdown:** if Windows crashed, lost power or was reset while your settings were applied, they are no longer applied again at the next logon until you press Apply.
 
+### Security
+
+- **Background service:** hardened the service's internal synchronization objects.
+
 ## 0.34.0
 
 Flat-tail locks now say which clocks work instead of leaving you to guess, and Linux TUI profile switching is explicit: select, load, apply, down to very small terminals.

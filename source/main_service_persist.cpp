@@ -413,22 +413,17 @@ static bool service_select_restart_reapply_gpu(const GpuAdapterInfo* target, cha
 static volatile LONG g_serviceAutoRestoreCachedLockoutReason =
     SERVICE_AUTO_RESTORE_LOCKOUT_NONE;
 
+static volatile LONG g_serviceAutoRestoreLockoutLockFailures = 0;
+
+// A null result (refused, failed or timed out) makes every caller below fail
+// closed: the read reports a lockout, the latch keeps the in-process one.
 static HANDLE service_acquire_auto_restore_lockout_mutex() {
-    HANDLE mutex = CreateMutexW(nullptr, FALSE,
-        L"Global\\GreenCurve-AutoRestoreLockout-v1");
-    if (!mutex) return nullptr;
-    DWORD wait = WaitForSingleObject(mutex, INFINITE);
-    if (wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED) {
-        CloseHandle(mutex);
-        return nullptr;
-    }
-    return mutex;
+    return service_acquire_private_lock(SERVICE_AUTO_RESTORE_LOCKOUT_LOCK_NAME,
+        "auto-restore lockout", &g_serviceAutoRestoreLockoutLockFailures);
 }
 
 static void service_release_auto_restore_lockout_mutex(HANDLE mutex) {
-    if (!mutex) return;
-    ReleaseMutex(mutex);
-    CloseHandle(mutex);
+    service_private_lock_release(mutex);
 }
 
 static const char* service_auto_restore_lockout_reason_name(DWORD reason) {
