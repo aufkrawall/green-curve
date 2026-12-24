@@ -1538,7 +1538,7 @@ nothing about how the boot ends: after `systemctl stop` the settings stay
 applied and the boot can still end in a hang. The record therefore tracks the
 **boot**, in `/var/lib/greencurve/boot-end.bin` (`linux_boot_end_policy.h`;
 same `store_record_atomic()` protection as the guard, checksummed,
-`{state, boot_id}`), and its clean end is written by the boot's own orderly
+`{state, boot_id, guard boot_id}`), and its clean end is written by the boot's own orderly
 shutdown:
 
 | Event | Record |
@@ -1549,6 +1549,7 @@ shutdown:
 | Committed Reset | `RELEASED` |
 | Start finds `APPLIED` from another boot (or one of the two boot ids is unknown, or the record is unreadable) | lockout latched and **persisted first**, then the record is consumed to `RELEASED` for this boot |
 | Start finds `SHUTDOWN` of this same boot (the unit was stopped while the boot went on) | re-armed to `APPLIED` at once |
+| Start finds `APPLIED` from another boot, but the guard names a third boot (an older build ran since) | the record counts as absent (verdict `record-superseded-by-an-older-build`): the next two rows decide, and it is replaced |
 | Start finds no record: an older build's guard shows a start-time restore in another boot whose daemon never stopped in order | pause as above (verdict `no-record-but-guard-shows-an-unclean-boot`) |
 | Start finds no record and the active-settings record exists (or its presence cannot be established) | armed to `APPLIED` at once |
 | Start finds `SHUTDOWN`/`RELEASED` from another boot, `APPLIED`/`RELEASED` of this boot, or nothing at all | no pause |
@@ -1603,6 +1604,24 @@ shutdown:
   so a count for another boot means a replay ran there and its daemon never
   stopped in order. The guard load captures that (`ctl.bootEndGuardShowsUncleanBoot`)
   before `linux_auto_restore_guard_adopt_boot()` resets it.
+- **Going back to an older build:** such a build neither settles nor consumes
+  the record, so an `APPLIED` left behind would name a boot long gone. Two rules:
+  - A failed `--service-install` whose previous installation had no boot-end unit
+    (`LinuxServiceRollbackPlan::retireBootEnd`) stops `greencurve-boot-end.service`
+    after the daemon, then removes `boot-end.bin`
+    (`linux_boot_end_record_remove()`), both before the old files return. With a
+    unit in the previous installation, the old daemon owns the record again.
+  - A package downgrade runs no such step, so the start recognises the record
+    (`linux_boot_end_record_superseded()`). Every build stores the guard with the
+    boot it was written in, and the record keeps the boot the guard named when
+    the recording daemon started (`ctl.bootEndGuardBootId`, captured before the
+    adopt). A guard that names neither that boot nor the recorded one was
+    written since, and only by a build that does not know the record: this one
+    consumes an `APPLIED` record of another boot at its start, and until then
+    stores only the guard that carries the pause's lockout.
+  - An unknown id proves nothing and keeps the pause. An older build that never
+    stored its guard (no start-time restore) leaves no evidence, so the next
+    update can still pause once.
 - **Fail closed:** an unreadable record, or an `APPLIED` record whose boot
   cannot be told apart from this one (an empty or unreadable `boot_id`),
   pauses; the shutdown never claims a record either id leaves unidentified. If
@@ -1619,16 +1638,18 @@ shutdown:
   no daemon runs records an end mid-boot; the next daemon start in that boot
   re-arms it. An older build's explicit Apply (no start-time replay) followed by
   a crash, with the upgrade's first start in the next boot, leaves no evidence.
-- Debug lines: `daemon boot end: verdict=... recorded=<state>/<boot> current=... pause= arm= guardUncleanBoot= activeSettings=`,
+- Debug lines: `daemon boot end: verdict=... recorded=<state>/<boot> current=... pause= arm= guardUncleanBoot= guardBoot= activeSettings=`,
+  `service-install: rollback to a build without the boot-end record; record removed`,
   `daemon boot end: record stored (<origin>) state=...`, on a pause
   `... automatic restore paused until an explicit Apply or Reset (lockout reason=3 persisted=1)`,
   and in the journal at shutdown `greencurve boot end: <detail> (<outcome>, boot=<id>)`
   with outcome `recorded`, `nothing-applied`, `record-of-another-boot-kept`,
   `record-unreadable`, `daemon-still-running` or `failed` (exit 1).
-- Tests `tests/linux_boot_end_tests.cpp` (15040-15079, 15084-15097), the
+- Tests `tests/linux_boot_end_tests.cpp` (15040-15079, 15084-15097,
+  15120-15125), the rollback plan in `tests/regression_main.cpp` (1276-1279), the
   request-level cases in `tests/linux_daemon_commit_rollback_tests.cpp`
   (15080-15083), the native store round trip and the shutdown verb over the real
-  lock and store in `tests/linux_daemon_state_regression.cpp` (25-37), gate
+  lock and store in `tests/linux_daemon_state_regression.cpp` (25-38), gate
   `check_boot_end_record()` in `tools/linux_gates.py`. Software-verified only
   (the Linux fixtures ran under WSL); no daemon was run on a Linux machine.
 

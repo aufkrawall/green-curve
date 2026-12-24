@@ -1664,7 +1664,7 @@ def check_boot_end_record(ctx, require_text, forbid_text, require_order):
     shutdown_plan = "static inline LinuxBootEndShutdownOutcome linux_boot_end_plan_shutdown("
     ctx.require_order_in_operation(policy_h, shutdown_plan,
         "if (!linux_boot_end_same_boot(record->bootId, currentBootId))",
-        "linux_boot_end_record_initialize(out, currentBootId, LINUX_BOOT_END_SHUTDOWN);",
+        "linux_boot_end_record_initialize(out, currentBootId, LINUX_BOOT_END_SHUTDOWN,",
         "the shutdown marks only this boot's record, never another boot's evidence")
     ctx.require_order_in_operation(policy_h, shutdown_plan,
         "if (record->state != LINUX_BOOT_END_APPLIED) return LINUX_BOOT_END_SHUTDOWN_NOTHING_APPLIED;",
@@ -1685,6 +1685,21 @@ def check_boot_end_record(ctx, require_text, forbid_text, require_order):
         "linux_boot_end_guard_shows_unclean_boot(&ctl.autoRestoreGuard, bootId);",
         "linux_auto_restore_guard_adopt_boot(&ctl.autoRestoreGuard,",
         "the older build's guard evidence is read before the adopt resets it")
+    ctx.require_order_in_operation(_p(ctx, "linux_auto_restore_runtime.h"),
+        "static void load_auto_restore_guard_at_boot(",
+        "gc_strlcpy(ctl.bootEndGuardBootId, sizeof(ctl.bootEndGuardBootId), ctl.autoRestoreGuard.bootId);",
+        "linux_auto_restore_guard_adopt_boot(&ctl.autoRestoreGuard,",
+        "the boot the guard named is captured before the adopt replaces it")
+    ctx.require_text_in_operation(policy_h, start_plan,
+        "linux_boot_end_record_superseded(record, history ? history->guardBootId : nullptr)",
+        "a record an older build ran past is judged like an absent one")
+    for needle, label in (
+            ("record->state == LINUX_BOOT_END_APPLIED && record->bootId[0]", "a record of an unknown boot"),
+            ("guardBootId && guardBootId[0]", "a guard that names no boot"),
+            ("!linux_boot_end_same_boot(record->bootId, guardBootId)", "the recorded boot's own guard"),
+            ("!linux_boot_end_same_boot(record->guardBootId, guardBootId)", "the guard the recording daemon found")):
+        ctx.require_text_in_operation(policy_h, "static inline bool linux_boot_end_record_superseded(",
+            needle, f"{label} never proves that an older build ran since")
     ctx.require_text_in_operation(policy_h, "static inline gc_u32 linux_boot_end_pause_lockout_reason(",
         "return SERVICE_AUTO_RESTORE_LOCKOUT_AUTOMATIC_APPLY_FAILED;",
         "the pause latches the lockout Windows latches for the same event")
@@ -1828,6 +1843,18 @@ def check_boot_end_record(ctx, require_text, forbid_text, require_order):
     ctx.require_order_in_operation(install_cpp, "int linux_service_remove(",
         '(char*)"greencurve.service", nullptr};', "(char*)GC_BOOT_END_UNIT_NAME, nullptr};",
         "--service-remove stops the boot-end unit after the daemon")
+    install = "int linux_service_install("
+    ctx.require_order_in_operation(install_cpp, install,
+        "bootEnd.had_previous();", "file->publish()",
+        "whether the previous build had the boot-end unit is read before it is replaced")
+    ctx.require_order_in_operation(install_cpp, install,
+        'service_install_unit_command("stop", "greencurve.service")',
+        'service_install_unit_command("stop", GC_BOOT_END_UNIT_NAME)',
+        "a rollback stops the boot-end unit after the daemon")
+    ctx.require_order_in_operation(install_cpp, install,
+        "linux_boot_end_record_remove(GC_DAEMON_BOOT_END_FILE,",
+        "const bool filesRestored = service_install_restore_files(",
+        "a rollback to a build without the boot-end record removes it before restoring that build")
     require_text(install_cpp, "unlink(GC_BOOT_END_UNIT_PATH);",
                  "--service-remove removes the boot-end unit")
     require_order(os.path.join(arch_dir, "greencurve.install"),

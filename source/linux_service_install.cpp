@@ -586,6 +586,7 @@ int linux_service_install(char* err, size_t errSize,
             return 1;
         }
     }
+    const bool bootEndWasInstalled = bootEnd.had_previous();
     for (auto* file : files) {
         if (file->publish()) continue;
         const int error = errno;
@@ -615,10 +616,20 @@ int linux_service_install(char* err, size_t errSize,
             ? err : linux_service_activation_step_name(activationResult.failedStep));
         const auto step = activationResult.failedStep;
         const LinuxServiceRollbackPlan rollback = linux_service_rollback_plan(
-            step, wasActive, wasEnabled, resumeWasEnabled);
+            step, wasActive, wasEnabled, resumeWasEnabled, bootEndWasInstalled);
         bool restored = true;
         if (rollback.stopService)
             restored &= service_install_unit_command("stop", "greencurve.service") == 0;
+        // After the daemon, and while the unit's own binary is still in place.
+        if (rollback.retireBootEnd) {
+            restored &= service_install_unit_command("stop", GC_BOOT_END_UNIT_NAME) == 0;
+            char recordError[192] = {};
+            const bool removed = linux_boot_end_record_remove(GC_DAEMON_BOOT_END_FILE,
+                recordError, sizeof(recordError));
+            dlog("service-install: rollback to a build without the boot-end record; record %s%s%s\n",
+                 removed ? "removed" : "NOT removed", recordError[0] ? ": " : "", recordError);
+            restored &= removed;
+        }
         if (rollback.disableResume)
             restored &= service_install_unit_command("disable", GC_RESUME_UNIT_NAME) == 0;
         if (rollback.disableService)
@@ -634,9 +645,9 @@ int linux_service_install(char* err, size_t errSize,
             if (rollback.startService)
                 restored &= service_install_unit_command("start", "greencurve.service") == 0;
         }
-        dlog("service-install: activation failed at %s; rollback=%d oldDaemonActive=%d oldEnabled=%d oldResumeEnabled=%d\n",
+        dlog("service-install: activation failed at %s; rollback=%d oldDaemonActive=%d oldEnabled=%d oldResumeEnabled=%d oldBootEndUnit=%d\n",
             linux_service_activation_step_name(step), restored ? 1 : 0, wasActive ? 1 : 0,
-            wasEnabled ? 1 : 0, resumeWasEnabled ? 1 : 0);
+            wasEnabled ? 1 : 0, resumeWasEnabled ? 1 : 0, bootEndWasInstalled ? 1 : 0);
         gc_snprintf(err, errSize, "%s; installation rollback %s",
             activationError, restored ? "completed" : "incomplete");
         return 1;

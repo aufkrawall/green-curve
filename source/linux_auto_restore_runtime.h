@@ -193,6 +193,9 @@ static void load_auto_restore_guard_at_boot(LinuxGpuController& ctl) {
             dlog("daemon auto-restore: no guard on disk; starting a fresh boot\n");
         }
     }
+    // Before the adopt replaces it: which boot last wrote the guard, the
+    // boot-end start check's evidence that an older build ran since its record.
+    gc_strlcpy(ctl.bootEndGuardBootId, sizeof(ctl.bootEndGuardBootId), ctl.autoRestoreGuard.bootId);
     if (!haveBootId) {
         // Without a boot identity a per-boot counter cannot be trusted not to
         // be a cross-boot one.  Keep counting rather than resetting: over-

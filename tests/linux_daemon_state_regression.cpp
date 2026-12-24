@@ -84,7 +84,8 @@ static int run_install_files_fixture(const char* path) {
     LinuxInstallFile existing(path, geteuid(), getegid());
     LinuxInstallFile fresh(newPath.c_str(), geteuid(), getegid());
     if (!stage_installer_fixture(existing, 'u') || !stage_installer_fixture(fresh, 'n') ||
-        !existing.save_previous() || !fresh.save_previous()) return 14;
+        !existing.save_previous() || !fresh.save_previous() ||
+        !existing.had_previous() || fresh.had_previous()) return 14;
     char observed = 0;
     if (!read_fixture(path, observed) || observed != 'o' || access(newPath.c_str(), F_OK) == 0)
         return 15;
@@ -198,6 +199,13 @@ static int run_boot_end_record_fixture() {
         record.checksum ^= 1;
         if (chmod(path, 0600) != 0 || !write_fixture(path, record) ||
             linux_boot_end_record_load(path, &loaded, why, sizeof(why)) != -1) failure = 31;
+        // An install rollback removes the record, readable or not; one that is
+        // already gone is fine, a directory in its place is not.
+        else if (!linux_boot_end_record_remove(path, why, sizeof(why)) || access(path, F_OK) == 0 ||
+                 !linux_boot_end_record_remove(path, why, sizeof(why)) || why[0] ||
+                 mkdir(path, 0700) != 0 ||
+                 linux_boot_end_record_remove(path, why, sizeof(why)) || !why[0]) failure = 38;
+        rmdir(path);
     }
     unlink(path);
     return failure;

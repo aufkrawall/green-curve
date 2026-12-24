@@ -41,6 +41,15 @@
 // GPU the reboot reset, and if the replayed settings end that boot too, its
 // record still says APPLIED.
 //
+// A build without this record can run in between: a rolled-back update or a
+// package downgrade. It neither ends nor consumes the record, which then still
+// names a boot long gone. The restore guard tells: every build writes it, with
+// the boot it was written in. A record therefore also keeps the boot the guard
+// named when the recording daemon started. If the guard names a third boot at
+// the next start, a daemon that does not know the record ran after the recorded
+// boot; the record is then treated like an absent one
+// (linux_boot_end_record_superseded).
+//
 // Pure and host-neutral, so both hosts' regression harness drives it.  The
 // on-disk record lives here too, field by field: it is small, and keeping its
 // validator next to the decision that trusts it keeps the two in step.  The
@@ -56,7 +65,7 @@
 
 enum {
     LINUX_BOOT_END_MAGIC = 0x45425247u,  // "GRBE"
-    LINUX_BOOT_END_VERSION = 1,
+    LINUX_BOOT_END_VERSION = 2,  // 2 added guardBootId, before any release
 };
 
 // The stored state.  NONE is in memory only (the tracker has no record for the
@@ -78,7 +87,7 @@ enum LinuxBootEndState : gc_u32 {
     LINUX_BOOT_END_STATE_MAX = LINUX_BOOT_END_RELEASED,
 };
 
-// Persisted byte for byte (no pointers, no padding: 4 x u32, 40 chars, u32).
+// Persisted byte for byte (no pointers, no padding: 4 x u32, 2 x 40 chars, u32).
 struct LinuxBootEndRecord {
     gc_u32 magic;
     gc_u32 version;
@@ -86,6 +95,9 @@ struct LinuxBootEndRecord {
     gc_u32 state;
     // /proc/sys/kernel/random/boot_id, or empty when it was unreadable.
     char bootId[LINUX_BOOT_ID_MAX];
+    // The boot the restore guard on disk named when the recording daemon
+    // started, or empty (no guard, or an unreadable one).
+    char guardBootId[LINUX_BOOT_ID_MAX];
     gc_u32 checksum;
 };
 
@@ -93,6 +105,9 @@ struct LinuxBootEndRecord {
 struct LinuxBootEndTracker {
     // This process's boot; empty when the kernel's boot_id was unreadable.
     char currentBootId[LINUX_BOOT_ID_MAX];
+    // The boot the restore guard named before this start adopted it; goes into
+    // every record this process stores.
+    char guardBootId[LINUX_BOOT_ID_MAX];
     // What the record on disk says about THIS boot.  NONE while the record on
     // disk is absent, unreadable, or belongs to another boot.
     gc_u32 state;
@@ -127,10 +142,14 @@ enum LinuxBootEndVerdict : gc_u32 {
     // order (linux_boot_end_guard_shows_unclean_boot).  The upgrade's first
     // start after such a boot.
     LINUX_BOOT_END_VERDICT_GUARD_SHOWS_UNCLEAN_BOOT = 6,
+    // An APPLIED record of another boot, but a build that does not know the
+    // record ran in a boot since.  Judged like an absent record.
+    LINUX_BOOT_END_VERDICT_RECORD_SUPERSEDED = 7,
 };
 
 // What the start knows besides the record, for the case the record cannot
-// answer: it is absent (the first start of a build that writes it).
+// answer: it is absent (the first start of a build that writes it) or
+// superseded.
 struct LinuxBootEndHistory {
     // The daemon's active-settings record exists, or its presence cannot be
     // established: settings were committed and not Reset since.
@@ -138,6 +157,8 @@ struct LinuxBootEndHistory {
     // linux_boot_end_guard_shows_unclean_boot() of the guard as loaded, before
     // the start adopted it for this boot.
     bool guardShowsUncleanBoot;
+    // The boot the guard names, as loaded; null or empty when it names none.
+    const char* guardBootId;
 };
 
 struct LinuxBootEndStartPlan {
@@ -205,6 +226,8 @@ static inline const char* linux_boot_end_verdict_name(LinuxBootEndVerdict verdic
         case LINUX_BOOT_END_VERDICT_RECORD_UNREADABLE:    return "record-unreadable";
         case LINUX_BOOT_END_VERDICT_GUARD_SHOWS_UNCLEAN_BOOT:
             return "no-record-but-guard-shows-an-unclean-boot";
+        case LINUX_BOOT_END_VERDICT_RECORD_SUPERSEDED:
+            return "record-superseded-by-an-older-build";
         default:                                          return "unknown";
     }
 }
@@ -236,22 +259,24 @@ static inline bool linux_boot_end_id_terminated(const char* id) {
     return id && memchr(id, '\0', LINUX_BOOT_ID_MAX) != nullptr;
 }
 
+static inline void linux_boot_end_copy_id(char (&out)[LINUX_BOOT_ID_MAX], const char* id) {
+    memset(out, 0, sizeof(out));
+    if (id) memcpy(out, id, strnlen(id, sizeof(out) - 1));
+}
+
 // `bootId` may be null or empty (unknown boot); longer ids are truncated the
 // way linux_auto_restore_guard_adopt_boot() truncates them.
 static inline void linux_boot_end_record_initialize(LinuxBootEndRecord* record,
-                                                    const char* bootId,
-                                                    gc_u32 state) {
+                                                    const char* bootId, gc_u32 state,
+                                                    const char* guardBootId = nullptr) {
     if (!record) return;
     memset(record, 0, sizeof(*record));
     record->magic = LINUX_BOOT_END_MAGIC;
     record->version = LINUX_BOOT_END_VERSION;
     record->size = (gc_u32)sizeof(*record);
     record->state = state;
-    if (bootId) {
-        size_t length = strnlen(bootId, sizeof(record->bootId) - 1);
-        memcpy(record->bootId, bootId, length);
-        record->bootId[length] = '\0';
-    }
+    linux_boot_end_copy_id(record->bootId, bootId);
+    linux_boot_end_copy_id(record->guardBootId, guardBootId);
     record->checksum = linux_boot_end_record_checksum(record);
 }
 
@@ -262,6 +287,7 @@ static inline bool linux_boot_end_record_valid(const LinuxBootEndRecord* record)
            record->state >= LINUX_BOOT_END_APPLIED &&
            record->state <= LINUX_BOOT_END_STATE_MAX &&
            linux_boot_end_id_terminated(record->bootId) &&
+           linux_boot_end_id_terminated(record->guardBootId) &&
            record->checksum == linux_boot_end_record_checksum(record);
 }
 
@@ -274,14 +300,27 @@ static inline bool linux_boot_end_same_boot(const char* recorded, const char* cu
 }
 
 static inline void linux_boot_end_tracker_begin(LinuxBootEndTracker* tracker,
-                                                const char* currentBootId) {
+                                                const char* currentBootId,
+                                                const char* guardBootId = nullptr) {
     if (!tracker) return;
     memset(tracker, 0, sizeof(*tracker));
-    if (currentBootId) {
-        size_t length = strnlen(currentBootId, sizeof(tracker->currentBootId) - 1);
-        memcpy(tracker->currentBootId, currentBootId, length);
-        tracker->currentBootId[length] = '\0';
-    }
+    linux_boot_end_copy_id(tracker->currentBootId, currentBootId);
+    linux_boot_end_copy_id(tracker->guardBootId, guardBootId);
+}
+
+// Whether a daemon that does not know the record ran after the recorded boot.
+// The guard on disk names the boot it was last written in.  While the
+// recording daemon ran it named record->guardBootId or that daemon's own boot;
+// any other name was written since.  This build's start consumes an APPLIED
+// record of another boot, and until it has, the only guard it stores is the one
+// carrying the pause's lockout.  So an older build wrote it, or the pause is
+// already durable.  An unknown id proves nothing.
+static inline bool linux_boot_end_record_superseded(const LinuxBootEndRecord* record,
+                                                    const char* guardBootId) {
+    return record && record->state == LINUX_BOOT_END_APPLIED && record->bootId[0] &&
+           guardBootId && guardBootId[0] &&
+           !linux_boot_end_same_boot(record->bootId, guardBootId) &&
+           !linux_boot_end_same_boot(record->guardBootId, guardBootId);
 }
 
 // The evidence an older build leaves for the first start of this one.  Its
@@ -300,6 +339,8 @@ static inline bool linux_boot_end_guard_shows_unclean_boot(const LinuxAutoRestor
 // APPLIED record whose boot cannot be told apart from this one, pauses.
 // Over-pausing costs one Apply; under-pausing replays a setting that may have
 // just ended a boot.  `history` may be null (nothing known besides the record).
+// A record is superseded only while this start knows its own boot: otherwise
+// the record could be this boot's.
 static inline LinuxBootEndStartPlan linux_boot_end_start_plan(
     LinuxBootEndLoad load, const LinuxBootEndRecord* record,
     const char* currentBootId, const LinuxBootEndHistory* history) {
@@ -308,7 +349,12 @@ static inline LinuxBootEndStartPlan linux_boot_end_start_plan(
     plan.pauseAutoRestore = false;
     plan.adoptedState = LINUX_BOOT_END_NONE;
     plan.armNow = false;
-    if (load == LINUX_BOOT_END_LOAD_ABSENT) {
+    const bool superseded = load == LINUX_BOOT_END_LOAD_VALID &&
+        linux_boot_end_record_valid(record) && currentBootId && currentBootId[0] &&
+        !linux_boot_end_same_boot(record->bootId, currentBootId) &&
+        linux_boot_end_record_superseded(record, history ? history->guardBootId : nullptr);
+    if (load == LINUX_BOOT_END_LOAD_ABSENT || superseded) {
+        if (superseded) plan.verdict = LINUX_BOOT_END_VERDICT_RECORD_SUPERSEDED;
         if (history && history->guardShowsUncleanBoot) {
             plan.verdict = LINUX_BOOT_END_VERDICT_GUARD_SHOWS_UNCLEAN_BOOT;
             plan.pauseAutoRestore = true;
@@ -357,7 +403,8 @@ static inline bool linux_boot_end_plan_write(const LinuxBootEndTracker* tracker,
                                              LinuxBootEndRecord* out) {
     if (!tracker || !out) return false;
     if (tracker->state == LINUX_BOOT_END_APPLIED) return false;
-    linux_boot_end_record_initialize(out, tracker->currentBootId, LINUX_BOOT_END_APPLIED);
+    linux_boot_end_record_initialize(out, tracker->currentBootId, LINUX_BOOT_END_APPLIED,
+                                     tracker->guardBootId);
     return true;
 }
 
@@ -385,7 +432,8 @@ static inline LinuxBootEndShutdownOutcome linux_boot_end_plan_shutdown(
                                                        : LINUX_BOOT_END_SHUTDOWN_NOTHING_APPLIED;
     if (record->state != LINUX_BOOT_END_APPLIED) return LINUX_BOOT_END_SHUTDOWN_NOTHING_APPLIED;
     if (!out) return LINUX_BOOT_END_SHUTDOWN_FAILED;
-    linux_boot_end_record_initialize(out, currentBootId, LINUX_BOOT_END_SHUTDOWN);
+    linux_boot_end_record_initialize(out, currentBootId, LINUX_BOOT_END_SHUTDOWN,
+                                     record->guardBootId);
     return LINUX_BOOT_END_SHUTDOWN_RECORDED;
 }
 
@@ -395,7 +443,8 @@ static inline bool linux_boot_end_plan_release(const LinuxBootEndTracker* tracke
                                                LinuxBootEndRecord* out) {
     if (!tracker || !out) return false;
     if (tracker->state == LINUX_BOOT_END_RELEASED) return false;
-    linux_boot_end_record_initialize(out, tracker->currentBootId, LINUX_BOOT_END_RELEASED);
+    linux_boot_end_record_initialize(out, tracker->currentBootId, LINUX_BOOT_END_RELEASED,
+                                     tracker->guardBootId);
     return true;
 }
 

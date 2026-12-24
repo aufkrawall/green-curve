@@ -77,8 +77,12 @@ static inline LinuxServiceActivationResult linux_service_run_activation(
 // Previously enabled units are re-enabled after their prior unit files are
 // restored and daemon-reload completes so any [Install] changes from the
 // failed upgrade are undone; newly enabled units are disabled before restore.
+// A build without the boot-end unit does not know the boot-end record either:
+// going back to one stops the unit the failed daemon pulled in and removes the
+// record it wrote, which nothing would settle any more.
 struct LinuxServiceRollbackPlan {
     bool stopService;
+    bool retireBootEnd;
     bool disableResume;
     bool disableService;
     bool reenableService;
@@ -88,9 +92,10 @@ struct LinuxServiceRollbackPlan {
 
 static inline LinuxServiceRollbackPlan linux_service_rollback_plan(
     LinuxServiceActivationStep failedStep,
-    bool wasActive, bool wasEnabled, bool resumeWasEnabled) {
+    bool wasActive, bool wasEnabled, bool resumeWasEnabled, bool bootEndWasInstalled) {
     LinuxServiceRollbackPlan plan = {};
     plan.stopService = failedStep >= LINUX_SERVICE_STEP_RESTART;
+    plan.retireBootEnd = plan.stopService && !bootEndWasInstalled;
     plan.disableResume = failedStep >= LINUX_SERVICE_STEP_ENABLE_RESUME && !resumeWasEnabled;
     plan.disableService = failedStep >= LINUX_SERVICE_STEP_ENABLE && !wasEnabled;
     plan.reenableService = failedStep >= LINUX_SERVICE_STEP_ENABLE && wasEnabled;

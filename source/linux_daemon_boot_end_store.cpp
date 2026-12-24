@@ -59,6 +59,21 @@ int linux_boot_end_record_load(const char* path, LinuxBootEndRecord* record,
     return 1;
 }
 
+bool linux_boot_end_record_remove(const char* path, char* err, size_t errSize) {
+    if (err && errSize) err[0] = 0;
+    char name[256] = {};
+    int dirfd = open_state_directory(path, name, sizeof(name), err, errSize);
+    if (dirfd < 0) return false;
+    // unlinkat never follows a link, so only the entry itself can go.
+    const bool present = unlinkat(dirfd, name, 0) == 0;
+    const int removeError = present ? 0 : errno;
+    const bool ok = present ? fsync(dirfd) == 0 : removeError == ENOENT;
+    if (!ok) gc_snprintf(err, errSize, "cannot remove boot-end record: %s",
+                         strerror(present ? errno : removeError));
+    close(dirfd);
+    return ok;
+}
+
 bool linux_boot_end_active_settings_recorded(const char* activePath) {
     // Presence only: the start must not run the active record's loader twice,
     // and that loader removes records it cannot use.  Anything but "no such

@@ -753,6 +753,8 @@ bool linux_boot_end_record_store(const char* path, const LinuxBootEndRecord* rec
                                  char* err, size_t errSize);
 int linux_boot_end_record_load(const char* path, LinuxBootEndRecord* record,
                                char* err, size_t errSize);
+// Removes the record durably; true when none is left.
+bool linux_boot_end_record_remove(const char* path, char* err, size_t errSize);
 // Whether the daemon's active-settings record exists (true also when that
 // cannot be established).  Presence only; the record itself is not read.
 bool linux_boot_end_active_settings_recorded(const char* activePath);

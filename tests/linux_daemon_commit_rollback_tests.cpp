@@ -196,6 +196,8 @@ int linux_boot_end_record_load(const char*, LinuxBootEndRecord*, char*, size_t) 
 // the request handlers' own boot-end stores.  The shutdown verb is its own
 // process and never runs here (linux_daemon_state_regression.cpp drives it).
 bool linux_boot_end_active_settings_recorded(const char*) { return false; }
+// Only an install rollback calls it.
+bool linux_boot_end_record_remove(const char*, char*, size_t) { return true; }
 LinuxBootEndShutdownOutcome linux_boot_end_mark_shutdown(const char*, const char*, const char*,
                                                          char*, size_t) {
     return LINUX_BOOT_END_SHUTDOWN_FAILED;

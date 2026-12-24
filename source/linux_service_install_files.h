@@ -75,6 +75,8 @@ public:
     bool commit() { return discard_backup(); }
     const char* path() const { return path_.c_str(); }
     const char* backup() const { return backup_.c_str(); }
+    // After save_previous(): this path held a file before the installation.
+    bool had_previous() const { return !backup_.empty(); }
 
 private:
     bool sync_parent() const {

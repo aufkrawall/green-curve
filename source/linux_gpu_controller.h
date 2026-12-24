@@ -78,6 +78,8 @@ struct LinuxGpuController {
     // Captured by the guard load before it adopts this boot: the guard an
     // older build left shows an unclean boot (linux_boot_end_guard_shows_unclean_boot).
     bool bootEndGuardShowsUncleanBoot = false;
+    // Captured with it: the boot that guard names, or empty.
+    char bootEndGuardBootId[LINUX_BOOT_ID_MAX] = {};
 
     // Fan ownership (linux_fan_ownership.h) and the worker's failure count.
     bool fanOwnershipMarkerCommitted = false;

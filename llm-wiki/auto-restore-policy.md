@@ -691,8 +691,9 @@ boot (an unstable undervolt at idle would loop until Safe Mode).
   `systemctl stop` therefore leaves APPLIED. An APPLIED record from another
   boot latches the same `AUTOMATIC_APPLY_FAILED` lockout before the boot
   replay; an upgrade's first start without a record arms it or pauses on the
-  older guard's evidence. See [linux-scaffold.md](linux-scaffold.md), "A boot
-  that ended with settings applied" (tests 15040-15079 and 15084-15097, gate
+  older guard's evidence, and a record an older build ran past counts as
+  absent. See [linux-scaffold.md](linux-scaffold.md), "A boot that ended with
+  settings applied" (tests 15040-15079, 15084-15097 and 15120-15125, gate
   `check_boot_end_record()`).
 
 ## Invariants

@@ -5,6 +5,30 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2026-12-24: Follow-ups to the config lock scopes and the cross-boot pause
+
+- Config lock: the service shares no lock with an account's unelevated GUI, so
+  it no longer writes that account's `config.ini`. `[runtime]` and
+  `[vf_tail_floor]` moved to `gpu-records.ini` in the service data folder.
+  Rejected: taking the account lock around those writes, which would let any
+  process of the account delay an Apply or Reset.
+- Config lock: a timeout during the logon transaction hands the busy mutex to
+  the lifecycle worker, which waits on it and retries. Before, only a change of
+  the file woke it.
+- Shared bank: an unelevated reader takes one slot between two equal file
+  identities instead of relying on a lock it does not hold.
+- Windows pause: a marker can outlive an orderly end (pending handback at
+  shutdown, a stop cut short, a suspended or Fast Startup session never
+  resumed). The service notes that end beforehand, bound to the boot token.
+- Linux pause: a build that does not know `boot-end.bin` can run in between. An
+  install rollback removes the record; after a downgrade the start recognises it
+  by the boot the restore guard names. The record gained that boot (version 2;
+  version 1 was never released and reads as unreadable, one pause).
+- Release tooling: the lock tool compares binary SIDs and refuses an unbounded
+  wait before it looks at the platform, so its self-tests run on Linux too.
+- Verified by tests only: no power event, shutdown, install rollback or
+  downgrade was run on a real machine.
+
 ## 2026-12-24: Linux boot-end record closed against a manual stop and upgrades
 
 - Follow-up to the entry below, which accepted three limits; two are closed

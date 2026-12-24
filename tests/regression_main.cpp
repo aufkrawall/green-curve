@@ -5536,23 +5536,23 @@ static int run_all_tests(int argc, char** argv) {
         // that were newly enabled by the failed install.
         {
             LinuxServiceRollbackPlan upgrade = linux_service_rollback_plan(
-                LINUX_SERVICE_STEP_VERIFY_PROTOCOL, true, true, true);
-            if (!upgrade.stopService || upgrade.disableService || upgrade.disableResume ||
+                LINUX_SERVICE_STEP_VERIFY_PROTOCOL, true, true, true, true);
+            if (!upgrade.stopService || upgrade.retireBootEnd || upgrade.disableService || upgrade.disableResume ||
                 !upgrade.reenableService || !upgrade.reenableResume || !upgrade.startService)
                 return 1276;
             LinuxServiceRollbackPlan fresh = linux_service_rollback_plan(
-                LINUX_SERVICE_STEP_VERIFY_PROTOCOL, false, false, false);
-            if (!fresh.stopService || !fresh.disableService || !fresh.disableResume ||
+                LINUX_SERVICE_STEP_VERIFY_PROTOCOL, false, false, false, false);
+            if (!fresh.stopService || !fresh.retireBootEnd || !fresh.disableService || !fresh.disableResume ||
                 fresh.reenableService || fresh.reenableResume || fresh.startService)
                 return 1277;
             LinuxServiceRollbackPlan early = linux_service_rollback_plan(
-                LINUX_SERVICE_STEP_DAEMON_RELOAD, true, true, true);
-            if (early.stopService || early.disableService || early.disableResume ||
+                LINUX_SERVICE_STEP_DAEMON_RELOAD, true, true, true, false);
+            if (early.stopService || early.retireBootEnd || early.disableService || early.disableResume ||
                 early.reenableService || early.reenableResume || early.startService)
                 return 1278;
             LinuxServiceRollbackPlan midEnable = linux_service_rollback_plan(
-                LINUX_SERVICE_STEP_ENABLE_RESUME, true, true, false);
-            if (midEnable.stopService || midEnable.disableService || !midEnable.disableResume ||
+                LINUX_SERVICE_STEP_ENABLE_RESUME, true, true, false, false);
+            if (midEnable.stopService || midEnable.retireBootEnd || midEnable.disableService || !midEnable.disableResume ||
                 !midEnable.reenableService || midEnable.reenableResume || midEnable.startService)
                 return 1279;
         }

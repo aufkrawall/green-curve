@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 //
 // The Linux cross-boot pause (linux_boot_end_policy.h) and its daemon hooks
-// (linux_boot_end_runtime.h), assertion codes 15040-15079 and 15084-15097.
+// (linux_boot_end_runtime.h), assertion codes 15040-15079, 15084-15097 and
+// 15120-15125.
 //
 // The per-boot crash-loop guard reset its attempt counter at every new
 // boot_id, so a setting that ended a boot soon after the start-time replay was
@@ -14,8 +15,9 @@
 // sequences over a pure in-memory disk (a normal reboot must never pause; a
 // manual daemon stop, a mid-boot unit stop and an upgrade's first start must
 // not hide a boot that ended with settings applied), 15062-15064 the lockout
-// and the notice clients already show, and 15065-15079 and 15091-15097 the
-// production hooks over fixture I/O.
+// and the notice clients already show, 15065-15079 and 15091-15097 the
+// production hooks over fixture I/O, and 15120-15125 a record an older build
+// ran past (a rolled-back update, a package downgrade).
 
 #include <initializer_list>
 #include <stdio.h>
@@ -422,6 +424,55 @@ int run_pure() {
         if (!disk.present || !pure_start(&disk, &t, "boot-2").pauseAutoRestore) return 15090;
     }
 
+    // --- a record an older build ran past -----------------------------------
+    {
+        // Recorded in boot-1, whose daemon started with a guard from boot-0.
+        LinuxBootEndTracker t = {};
+        LinuxBootEndRecord stale = {};
+        linux_boot_end_tracker_begin(&t, "boot-1", "boot-0");
+        if (!linux_boot_end_plan_write(&t, &stale) || strcmp(stale.guardBootId, "boot-0") ||
+            !linux_boot_end_record_valid(&stale)) return 15120;
+        LinuxBootEndRecord damaged = stale;
+        memset(damaged.guardBootId, 'x', sizeof(damaged.guardBootId));
+        damaged.checksum = linux_boot_end_record_checksum(&damaged);
+        if (linux_boot_end_record_valid(&damaged)) return 15120;
+
+        // Only a guard written in a third boot proves a build that does not
+        // consume the record ran since; an unknown id proves nothing.
+        LinuxBootEndRecord anonymous = stale, released = stale;
+        anonymous.bootId[0] = 0;
+        released.state = LINUX_BOOT_END_RELEASED;
+        if (!linux_boot_end_record_superseded(&stale, "boot-4") ||
+            linux_boot_end_record_superseded(&stale, "boot-0") ||
+            linux_boot_end_record_superseded(&stale, "boot-1") ||
+            linux_boot_end_record_superseded(&stale, "") ||
+            linux_boot_end_record_superseded(&stale, nullptr) ||
+            linux_boot_end_record_superseded(&anonymous, "boot-4") ||
+            linux_boot_end_record_superseded(&released, "boot-4") ||
+            linux_boot_end_record_superseded(nullptr, "boot-4")) return 15121;
+
+        struct Case { const char* boot; const char* guardBoot; bool active, unclean, pause, arm; };
+        for (const Case& c : {
+                 Case{"boot-9", "boot-4", true,  false, false, true},   // older build ran, settings kept
+                 Case{"boot-9", "boot-4", false, false, false, false},  // and nothing active
+                 Case{"boot-9", "boot-4", true,  true,  true,  false},  // but its last boot ended badly
+                 Case{"boot-2", "boot-1", true,  true,  true,  false},  // the boot after a real crash
+                 Case{"boot-2", "boot-0", true,  false, true,  false},  // crash before any guard write
+                 Case{"boot-2", "",       true,  false, true,  false},  // no guard at all
+                 Case{"",       "boot-4", true,  false, true,  false}}) {  // own boot unknown
+            LinuxBootEndHistory h = history_of(c.active, c.unclean);
+            h.guardBootId = c.guardBoot;
+            const LinuxBootEndStartPlan p = linux_boot_end_start_plan(
+                LINUX_BOOT_END_LOAD_VALID, &stale, c.boot, &h);
+            if (p.pauseAutoRestore != c.pause || p.armNow != c.arm) return 15122;
+        }
+        // The same boot stays the same boot, whatever the guard names.
+        LinuxBootEndHistory h = history_of(true, false);
+        h.guardBootId = "boot-4";
+        if (linux_boot_end_start_plan(LINUX_BOOT_END_LOAD_VALID, &stale, "boot-1", &h).verdict !=
+            LINUX_BOOT_END_VERDICT_SAME_BOOT) return 15123;
+    }
+
     // --- the lockout and its notice ------------------------------------------
     if (linux_boot_end_pause_lockout_reason() !=
         (gc_u32)SERVICE_AUTO_RESTORE_LOCKOUT_AUTOMATIC_APPLY_FAILED)
@@ -520,10 +571,12 @@ static bool linux_boot_end_active_settings_recorded(const char*) {
 // A new daemon process in `boot` (empty: boot_id unreadable).  The guard is
 // the one the previous process persisted, as load_auto_restore_guard_at_boot
 // would read it; `guardUnclean` is what that load would have captured.
-static void start_process(const char* boot, bool guardUnclean = false) {
+static void start_process(const char* boot, bool guardUnclean = false,
+                          const char* guardBoot = "") {
     linux_gpu_controller_init(&ctl);
     ctl.autoRestoreGuard = persistedGuard;
     ctl.bootEndGuardShowsUncleanBoot = guardUnclean;
+    gc_strlcpy(ctl.bootEndGuardBootId, sizeof(ctl.bootEndGuardBootId), guardBoot);
     bootIdKnown = boot && boot[0];
     gc_strlcpy(bootId, sizeof(bootId), boot ? boot : "");
     recordStoreFails = guardStoreFails = false;
@@ -762,6 +815,32 @@ static int run() {
     start_process("boot-b");
     daemon_boot_end_check_at_start(ctl);
     if (!ctl.autoRestoreGuard.lockedOut) return 15097;
+
+    // A build that does not know the record ran since: no pause, and the start
+    // leaves a record of its own boot whether or not settings are active.
+    for (bool active : {true, false}) {
+        reset_disk();
+        start_process("boot-a", false, "boot-0");
+        daemon_boot_end_check_at_start(ctl);
+        daemon_boot_end_note_write(ctl, "boot restore-last", err, sizeof(err));
+        if (strcmp(disk.guardBootId, "boot-0")) return 15124;
+        activeSettings = active;
+        start_process("boot-n", false, "boot-m");
+        daemon_boot_end_check_at_start(ctl);
+        if (ctl.autoRestoreGuard.lockedOut || guardStores || recordStores != 1 ||
+            presenceQueries != 1 || strcmp(disk.bootId, "boot-n") ||
+            strcmp(disk.guardBootId, "boot-m") ||
+            disk.state != (gc_u32)(active ? LINUX_BOOT_END_APPLIED : LINUX_BOOT_END_RELEASED))
+            return 15124;
+    }
+    // Without that evidence the same record still pauses, and is consumed.
+    reset_disk();
+    start_process("boot-a", false, "boot-0");
+    daemon_boot_end_check_at_start(ctl);
+    daemon_boot_end_note_write(ctl, "boot restore-last", err, sizeof(err));
+    start_process("boot-b", false, "boot-a");
+    daemon_boot_end_check_at_start(ctl);
+    if (!ctl.autoRestoreGuard.lockedOut || disk.state != LINUX_BOOT_END_RELEASED) return 15125;
     return 0;
 }
 } // namespace linux_boot_end_fixture

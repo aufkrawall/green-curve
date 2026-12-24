@@ -51,7 +51,7 @@ static bool daemon_boot_end_store(LinuxGpuController& ctl, const LinuxBootEndRec
 static void daemon_boot_end_check_at_start(LinuxGpuController& ctl) {
     char bootId[LINUX_BOOT_ID_MAX] = {};
     if (!linux_read_boot_id(bootId, sizeof(bootId))) bootId[0] = 0;
-    linux_boot_end_tracker_begin(&ctl.bootEnd, bootId);
+    linux_boot_end_tracker_begin(&ctl.bootEnd, bootId, ctl.bootEndGuardBootId);
     LinuxBootEndRecord record = {};
     char err[256] = {};
     const int loaded = linux_boot_end_record_load(GC_DAEMON_BOOT_END_FILE, &record,
@@ -60,21 +60,26 @@ static void daemon_boot_end_check_at_start(LinuxGpuController& ctl) {
         : loaded == 0 ? LINUX_BOOT_END_LOAD_ABSENT : LINUX_BOOT_END_LOAD_UNREADABLE;
     LinuxBootEndHistory history = {};
     history.guardShowsUncleanBoot = ctl.bootEndGuardShowsUncleanBoot;
-    // Only asked when the record cannot answer: it is absent.
-    history.activeSettingsRecorded = load == LINUX_BOOT_END_LOAD_ABSENT &&
+    history.guardBootId = ctl.bootEndGuardBootId;
+    // Only asked when the record cannot answer: it is absent or superseded.
+    history.activeSettingsRecorded = (load == LINUX_BOOT_END_LOAD_ABSENT ||
+        (load == LINUX_BOOT_END_LOAD_VALID &&
+         linux_boot_end_record_superseded(&record, history.guardBootId))) &&
         linux_boot_end_active_settings_recorded(GC_DAEMON_STATE_FILE);
     const LinuxBootEndStartPlan plan = linux_boot_end_start_plan(load, &record,
         ctl.bootEnd.currentBootId, &history);
     ctl.bootEnd.state = plan.adoptedState;
     dlog("daemon boot end: verdict=%s recorded=%s/%s current=%s pause=%d arm=%d "
-         "guardUncleanBoot=%d activeSettings=%d%s%s\n",
+         "guardUncleanBoot=%d guardBoot=%s activeSettings=%d%s%s\n",
          linux_boot_end_verdict_name(plan.verdict),
          load == LINUX_BOOT_END_LOAD_VALID ? linux_boot_end_state_name(record.state)
              : load == LINUX_BOOT_END_LOAD_ABSENT ? "absent" : "unreadable",
          load == LINUX_BOOT_END_LOAD_VALID && record.bootId[0] ? record.bootId : "-",
          ctl.bootEnd.currentBootId[0] ? ctl.bootEnd.currentBootId : "<unknown>",
          plan.pauseAutoRestore ? 1 : 0, plan.armNow ? 1 : 0,
-         history.guardShowsUncleanBoot ? 1 : 0, history.activeSettingsRecorded ? 1 : 0,
+         history.guardShowsUncleanBoot ? 1 : 0,
+         ctl.bootEndGuardBootId[0] ? ctl.bootEndGuardBootId : "-",
+         history.activeSettingsRecorded ? 1 : 0,
          err[0] ? " detail=" : "", err);
     LinuxBootEndRecord armed = {};
     if (linux_boot_end_plan_arm(&ctl.bootEnd, &plan, &armed)) {
@@ -82,8 +87,14 @@ static void daemon_boot_end_check_at_start(LinuxGpuController& ctl) {
         // next write tries again and is refused if it cannot record either.
         daemon_boot_end_store(ctl, armed, plan.verdict == LINUX_BOOT_END_VERDICT_SAME_BOOT
             ? "the shutdown unit stopped while this boot went on; settings may still be applied"
+            : plan.verdict == LINUX_BOOT_END_VERDICT_RECORD_SUPERSEDED
+            ? "an older build ran since the recorded boot; settings it applied may still be applied"
             : "no record yet; settings an older build applied may still be applied",
             nullptr, 0);
+    } else if (plan.verdict == LINUX_BOOT_END_VERDICT_RECORD_SUPERSEDED &&
+               linux_boot_end_plan_release(&ctl.bootEnd, &armed)) {
+        daemon_boot_end_store(ctl, armed, "an older build ran since the recorded boot and "
+                              "no settings are active", nullptr, 0);
     }
     if (!plan.pauseAutoRestore) return;
     // Latched through the policy, so the first cause of an earlier lockout
