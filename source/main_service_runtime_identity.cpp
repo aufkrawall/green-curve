@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "log_redaction_policy.h"
+#include "service_runtime_lock_holder.h"
 
 // Driver-recovery monitoring, runtime serialization, and caller/session identity.
 
@@ -123,6 +124,65 @@ static bool ensure_service_runtime_lock() {
     return g_serviceRuntimeLock != nullptr;
 }
 
+// Who holds the runtime lock (service_runtime_lock_holder.h). Written only by
+// the owning thread while it holds the mutex; read without a lock by a state
+// read whose wait expired and by the wedge watchdog.
+static ServiceRuntimeLockHolderRecord g_serviceRuntimeLockHolder = {};
+// What this thread is, published as the holder when it takes the lock. Thread
+// entry points name themselves; a call site that knows more names a single
+// acquisition with lock_service_runtime_as(). A string literal, always.
+static thread_local const char* t_serviceRuntimeLockRole = nullptr;
+
+struct ServiceRuntimeLockRoleScope {
+    explicit ServiceRuntimeLockRoleScope(const char* role)
+        : previous(t_serviceRuntimeLockRole) {
+        t_serviceRuntimeLockRole = role;
+    }
+    ~ServiceRuntimeLockRoleScope() { t_serviceRuntimeLockRole = previous; }
+    ServiceRuntimeLockRoleScope(const ServiceRuntimeLockRoleScope&) = delete;
+    ServiceRuntimeLockRoleScope& operator=(const ServiceRuntimeLockRoleScope&) = delete;
+    const char* previous;
+};
+
+static void service_runtime_lock_set_thread_role(const char* role) {
+    t_serviceRuntimeLockRole = role;
+}
+
+// The one place an acquisition is recorded; the caller owns the mutex. Only
+// the outermost acquisition publishes, so a nested lock keeps the original
+// holder and its start time.
+static void service_runtime_lock_note_acquired() {
+    DWORD currentThreadId = GetCurrentThreadId();
+    if (g_serviceRuntimeLockOwnerThreadId == currentThreadId) {
+        g_serviceRuntimeLockDepth++;
+        return;
+    }
+    g_serviceRuntimeLockOwnerThreadId = currentThreadId;
+    g_serviceRuntimeLockDepth = 1;
+    service_runtime_lock_holder_publish(&g_serviceRuntimeLockHolder,
+        t_serviceRuntimeLockRole, (uint32_t)currentThreadId, GetTickCount64());
+}
+
+static ServiceRuntimeLockHolderView service_runtime_lock_holder_now() {
+    return service_runtime_lock_holder_read(&g_serviceRuntimeLockHolder);
+}
+
+static void service_runtime_lock_describe_holder(char* out, size_t outSize) {
+    service_runtime_lock_holder_describe(out, outSize,
+        service_runtime_lock_holder_now(), GetTickCount64());
+}
+
+// The holder as a printf argument: `service_runtime_lock_holder_text().text`
+// lives until the end of the full expression, i.e. the debug_log() call. The
+// wedge watchdog uses it so a stuck fan pulse and a pulse queued behind some
+// other holder that stopped moving can be told apart in the log.
+struct ServiceRuntimeLockHolderText { char text[128]; };
+static ServiceRuntimeLockHolderText service_runtime_lock_holder_text() {
+    ServiceRuntimeLockHolderText out = {};
+    service_runtime_lock_describe_holder(out.text, sizeof(out.text));
+    return out;
+}
+
 [[noreturn]] static void service_runtime_lock_fail_closed(
     const char* operation, DWORD error) {
     InterlockedExchange(&g_serviceClientRequestsReady, 0);
@@ -150,12 +210,17 @@ static bool ensure_service_runtime_lock() {
         service_log_vectored_driver_fault_once();
     }
     InterlockedExchange(&g_serviceClientRequestsReady, 0);
+    // The record still names the thread that died owning the mutex: the one
+    // fact this line can add. Read and clear it while this thread owns it.
+    char lastHolder[128] = {};
+    service_runtime_lock_describe_holder(lastHolder, sizeof(lastHolder));
+    service_runtime_lock_holder_clear(&g_serviceRuntimeLockHolder);
     ReleaseMutex(g_serviceRuntimeLock);
     g_serviceRuntimeLockOwnerThreadId = 0;
     g_serviceRuntimeLockDepth = 0;
-    debug_log("service runtime serialization: %s observed abandoned mutex (VEH-corroborated=%d); hardware gate is permanently closed for this process\n",
+    debug_log("service runtime serialization: %s observed abandoned mutex (VEH-corroborated=%d, last holder: %s); hardware gate is permanently closed for this process\n",
         operation && operation[0] ? operation : "wait",
-        corroborated ? 1 : 0);
+        corroborated ? 1 : 0, lastHolder);
 
     if (GetCurrentThreadId() == g_serviceMainThreadId) {
         service_emergency_restart_from_poisoned_runtime(
@@ -214,19 +279,22 @@ static void lock_service_runtime() {
         service_runtime_reject_poisoned_acquisition(
             "blocking acquisition", true);
     }
-    DWORD currentThreadId = GetCurrentThreadId();
-    if (g_serviceRuntimeLockOwnerThreadId == currentThreadId) {
-        g_serviceRuntimeLockDepth++;
-    } else {
-        g_serviceRuntimeLockOwnerThreadId = currentThreadId;
-        g_serviceRuntimeLockDepth = 1;
-    }
+    service_runtime_lock_note_acquired();
+}
+
+// One acquisition under a name more specific than the thread's own, e.g. the
+// lifecycle worker's "logon apply". The name is captured when the lock is
+// taken, so the scope only has to span the acquisition.
+static void lock_service_runtime_as(const char* role) {
+    ServiceRuntimeLockRoleScope scope(role);
+    lock_service_runtime();
 }
 
 // Timed variant: returns true if the lock was acquired, false on timeout.
 // Same recursive ownership tracking as lock_service_runtime().  Used by the
-// pipe server to avoid blocking the single-instance pipe during recovery
-// reapply, so PING and other lightweight commands are not starved.
+// pipe server's state reads so a long holder -- an Apply, a lifecycle write, a
+// fan pulse stuck in the driver -- cannot stall them; on a timeout the record
+// above says who that holder is.
 static bool try_lock_service_runtime(DWORD timeoutMs) {
     if (InterlockedExchangeAdd(&g_serviceRuntimeLockPoisoned, 0) != 0) {
         service_runtime_reject_poisoned_acquisition("timed acquisition", false);
@@ -241,13 +309,7 @@ static bool try_lock_service_runtime(DWORD timeoutMs) {
             service_runtime_reject_poisoned_acquisition(
                 "timed acquisition", true);
         }
-        DWORD currentThreadId = GetCurrentThreadId();
-        if (g_serviceRuntimeLockOwnerThreadId == currentThreadId) {
-            g_serviceRuntimeLockDepth++;
-        } else {
-            g_serviceRuntimeLockOwnerThreadId = currentThreadId;
-            g_serviceRuntimeLockDepth = 1;
-        }
+        service_runtime_lock_note_acquired();
         return true;
     }
     return false;
@@ -264,6 +326,8 @@ static void unlock_service_runtime() {
     g_serviceRuntimeLockDepth--;
     if (g_serviceRuntimeLockDepth == 0) {
         g_serviceRuntimeLockOwnerThreadId = 0;
+        // Still the owner here, so the next owner's publish comes after this.
+        service_runtime_lock_holder_clear(&g_serviceRuntimeLockHolder);
     }
     if (!ReleaseMutex(g_serviceRuntimeLock)) {
         service_runtime_lock_fail_closed("mutex release", GetLastError());

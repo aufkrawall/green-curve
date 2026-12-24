@@ -439,7 +439,7 @@ static bool service_ownership_handback_before_write_locked(const char* origin,
 // Lifecycle worker entry: run as soon as the GPU is ready.
 static void service_lifecycle_attempt_ownership_handback() {
     if (InterlockedExchangeAdd(&g_serviceHandbackPending, 0) == 0) return;
-    lock_service_runtime();
+    lock_service_runtime_as("ownership handback");
     if (service_update_install_release_and_block()) return;
     char detail[512] = {};
     bool attempted = false;

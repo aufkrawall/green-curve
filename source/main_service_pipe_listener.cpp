@@ -132,6 +132,7 @@ HANDLE create_pipe_instance(const WCHAR* pipeName) {
 // (then the thread exits and the watchdog respawns it).
 static DWORD WINAPI service_pipe_worker_thread_proc(void* parameter) {
     const int index = (int)(intptr_t)parameter;
+    service_runtime_lock_set_thread_role("pipe worker");
     WCHAR pipeName[128] = {};
     if (!background_service_pipe_name(pipeName, ARRAY_COUNT(pipeName))) return 1;
 

@@ -141,6 +141,7 @@ static void service_report_stop_progress(const char* stage) {
 static void WINAPI service_main(DWORD argc, LPWSTR* argv) {
     g_app.isServiceProcess = true;
     g_serviceMainThreadId = GetCurrentThreadId();
+    service_runtime_lock_set_thread_role("service main");
     InterlockedExchange(&g_serviceRuntimeLockPoisoned, 0);
     InterlockedExchange(&g_serviceRuntimePoisonCorroborated, 0);
     InterlockedExchange(&g_serviceClientRequestsReady, 0);
@@ -506,10 +507,10 @@ service_watchdog_loop:
                 if (service_hardware_work_is_wedged(true, workProgressAgeMs)) {
                     const char* label = g_serviceHardwareWorkLabel;
                     debug_log("service_main: hardware work '%s' made no progress for %llu ms"
-                              " (limit %llu ms, phase=%s) -- treating it as wedged inside the"
-                              " driver and restarting into a fresh process\n",
+                              " (limit %llu ms, phase=%s, runtime lock holder: %s) -- treating it"
+                              " as wedged inside the driver and restarting into a fresh process\n",
                         label ? label : "unknown", workProgressAgeMs,
-                        SERVICE_HARDWARE_WORK_WEDGE_TIMEOUT_MS, g_lastApplyPhase);
+                        SERVICE_HARDWARE_WORK_WEDGE_TIMEOUT_MS, g_lastApplyPhase, service_runtime_lock_holder_text().text);
                     service_emergency_restart_from_poisoned_runtime(
                         "hardware work wedged inside the driver", true);
                 }
@@ -529,13 +530,13 @@ service_watchdog_loop:
                     : stuckMs;
                 if (stuckMs > SERVICE_FAN_PULSE_WEDGE_TIMEOUT_MS &&
                     progressAgeMs > SERVICE_FAN_PULSE_WEDGE_TIMEOUT_MS) {
-                    debug_log("service_main: fan pulse wedged for %llu ms and the hardware gate has not moved for %llu ms — closing the hardware gate and using durable controlled recovery\n",
-                        stuckMs, progressAgeMs);
+                    debug_log("service_main: fan pulse wedged for %llu ms and the hardware gate has not moved for %llu ms (runtime lock holder: %s) — closing the hardware gate and using durable controlled recovery\n",
+                        stuckMs, progressAgeMs, service_runtime_lock_holder_text().text);
                     service_emergency_restart_from_poisoned_runtime(
                         "fan pulse wedged inside nvml.dll", true);
                 } else if (stuckMs > SERVICE_FAN_PULSE_WEDGE_TIMEOUT_MS) {
-                    debug_log("service_main: fan pulse waiting %llu ms, but the hardware gate moved %llu ms ago — the gate holder is working, not wedged; not recovering\n",
-                        stuckMs, progressAgeMs);
+                    debug_log("service_main: fan pulse waiting %llu ms, but the hardware gate moved %llu ms ago (runtime lock holder: %s) — the gate holder is working, not wedged; not recovering\n",
+                        stuckMs, progressAgeMs, service_runtime_lock_holder_text().text);
                 }
             }
 

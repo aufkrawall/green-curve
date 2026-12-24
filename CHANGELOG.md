@@ -27,6 +27,14 @@
 
 # Changelog
 
+## Unreleased
+
+Clearer Windows service logs when the GPU driver stalls.
+
+### Improved
+
+- **Service log when a read waits:** a state read that has to fall back to cached values now names what held the service up and for how long, instead of always blaming a recovery.
+
 ## 0.34.0
 
 Flat-tail locks now say which clocks work instead of leaving you to guess, and Linux TUI profile switching is explicit: select, load, apply, down to very small terminals.

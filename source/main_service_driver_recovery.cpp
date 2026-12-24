@@ -52,7 +52,7 @@ struct ServiceDriverRecoveryRuntime {
     }
     void signal_worker() { service_lifecycle_signal(); }
     bool controlled_recovery_validated() { return g_serviceControlledRecoveryValidated; }
-    void lock_runtime() { lock_service_runtime(); }
+    void lock_runtime() { lock_service_runtime_as("driver recovery reapply"); }
     void unlock_runtime() { unlock_service_runtime(); }
     void publish_provisional_intent() {
         g_serviceActiveDesired = g_serviceControlledRecoveryDesired;

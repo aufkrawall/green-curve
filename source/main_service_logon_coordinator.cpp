@@ -40,6 +40,7 @@ static void service_lifecycle_process_unresolved_logon(
 }
 
 static DWORD WINAPI service_lifecycle_thread_proc(void*) {
+    service_runtime_lock_set_thread_role("lifecycle worker");
     SetEvent(g_serviceLifecycleReadyEvent);
     for (;;) {
         HANDLE waits[5] = {

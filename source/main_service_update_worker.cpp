@@ -538,7 +538,7 @@ static bool service_update_run_install(char* err, size_t errSize) {
         return false;
     }
 
-    lock_service_runtime();
+    lock_service_runtime_as("update install");
     if (service_update_install_reserved()) {
         unlock_service_runtime();
         service_update_launch_dir_discard(&launch, "an install is already reserved");

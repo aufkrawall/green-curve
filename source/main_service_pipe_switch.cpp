@@ -9,6 +9,10 @@
 // Split out of main_service_pipe.cpp only to keep both shards within the
 // project's source-size guideline; it is not an include boundary for reuse.
 
+// Names this request as the runtime-lock holder for any handler below that
+// takes it (service_runtime_lock_holder.h); ends with the enclosing block.
+ServiceRuntimeLockRoleScope pipeRequestLockRole(
+    service_runtime_lock_role_for_command((unsigned int)request->command));
 switch (request->command) {
     case SERVICE_CMD_CAPTURE_CURRENT:
         service_handle_capture_request(request, response);

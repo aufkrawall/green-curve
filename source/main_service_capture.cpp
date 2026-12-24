@@ -79,7 +79,8 @@ static bool service_control_preconditions_match_locked(const ServiceRequest* req
 static void service_handle_capture_request(const ServiceRequest* request, ServiceResponse* response) {
     ULONGLONG waitMs = 0;
     response->status = SERVICE_STATUS_ERROR;
-    if (!service_state_read_lock_runtime("capture", &waitMs)) {
+    if (!service_state_read_lock_runtime("capture", "service capture",
+            "refusing the capture", &waitMs)) {
         StringCchCopyA(response->message, ARRAY_COUNT(response->message), "capture: GPU runtime is busy");
         return;
     }

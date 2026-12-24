@@ -1,5 +1,10 @@
 # Testing
 
+## Windows service runtime lock holder (2026-12-24)
+
+- **`tests/service_runtime_lock_holder_tests.cpp` (`14940-14952`):** the holder record behind the service's busy-lock and watchdog lines (`service_runtime_lock_holder.h`). Empty record reads `none` (`14940`); a published holder reads back whole as `fan pulse tid=5232 for 1950 ms` (`14941`); a read during a write is `changing hands` and is trusted again after it (`14942`); release clears, a new owner replaces every field (`14943-14944`); a stamp newer than the reader's clock or zero is `0 ms` (`14945`); an unnamed thread keeps its id (`14946`); the 2026-12-24 telemetry miss formats exactly, with no recovery/reapply wording (`14947`); a holder released after the timeout and a read meeting a write (`14948-14949`); defaults, truncation and short buffers (`14950`, `14952`); every pipe command's holder name (`14951`). Mutation-checked: dropping the odd-sequence test fails `14942`, restoring the old busy wording fails `14947`.
+- **Source gate (`check_runtime_lock_holder()` in `tools/log_gates.py`):** no "recovery reapply in progress" in the state-read shard and one shared busy formatter (snapshot, telemetry and capture reads all go through `service_state_read_lock_runtime()`); the outermost acquisition publishes and the final release clears before `ReleaseMutex`; all three acquisition paths (blocking, timed, the fan worker's cancellable one) record through `service_runtime_lock_note_acquired()`; the fan, lifecycle, pipe, update and main threads name themselves; pipe requests name their command; the three watchdog lines print the holder.
+
 ## Linux TUI slot selection, Save question and mini view (2026-12-11)
 
 - **`tests/profile_slot_switch_tests.cpp` (`14550-14569`, `14830-14839`, `14854-14855`):** stepping a slot changes neither the draft nor the slot it came from and asks nothing (`14830-14833`), the editor's slot survives Apply and ends with a rewrite or Reset (`14834-14838`), `L LOAD` and `G APPLY` are on the footer at every size and tab (`14839`), and the key hint neither overlaps the status nor is cut (`14854-14855`).

@@ -1026,6 +1026,9 @@ int run_service_reset_lock_tests();
 // reducer and recovery policies (tests/driver_recovery_sequence_tests.cpp,
 // 7210-7239).
 int run_driver_recovery_sequence_tests();
+// Who holds the service runtime lock, and the busy line a state read logs
+// (tests/service_runtime_lock_holder_tests.cpp, 14940-14959).
+int run_service_runtime_lock_holder_tests();
 // Linux serve-loop stall rationing (tests/peer_stall_tests.cpp, 7240-7279).
 int run_peer_stall_tests();
 // Durable GPU selection across PCI bus renumbering
@@ -2034,6 +2037,10 @@ int main(int argc, char** argv) {
     if (int sequenceFailure = run_driver_recovery_sequence_tests()) {
         fprintf(stderr, "regression assertion failed: code %d\n", sequenceFailure);
         return sequenceFailure;
+    }
+    if (int lockHolderFailure = run_service_runtime_lock_holder_tests()) {
+        fprintf(stderr, "regression assertion failed: code %d\n", lockHolderFailure);
+        return lockHolderFailure;
     }
     if (int stallFailure = run_peer_stall_tests()) {
         fprintf(stderr, "regression assertion failed: code %d\n", stallFailure);

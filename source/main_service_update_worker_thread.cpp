@@ -33,6 +33,7 @@ static void service_update_record_check_result(bool succeeded) {
 }
 
 static DWORD WINAPI service_update_worker_thread(LPVOID param) {
+    service_runtime_lock_set_thread_role("update worker");
     GcUpdateWorkKind kind = (GcUpdateWorkKind)(uintptr_t)param;
     char err[256] = {};
 

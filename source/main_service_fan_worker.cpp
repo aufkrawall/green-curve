@@ -303,18 +303,13 @@ static bool lock_service_runtime_unless_signaled(HANDLE cancelEvent) {
         service_runtime_reject_poisoned_acquisition(
             "cancellable acquisition", true);
     }
-    DWORD currentThreadId = GetCurrentThreadId();
-    if (g_serviceRuntimeLockOwnerThreadId == currentThreadId) {
-        g_serviceRuntimeLockDepth++;
-    } else {
-        g_serviceRuntimeLockOwnerThreadId = currentThreadId;
-        g_serviceRuntimeLockDepth = 1;
-    }
+    service_runtime_lock_note_acquired();
     return true;
 }
 
 static DWORD WINAPI service_fan_runtime_thread_proc(void*) {
     HANDLE waitHandles[1] = { g_serviceFanStopEvent };
+    service_runtime_lock_set_thread_role("fan pulse");
     debug_log("service_fan_runtime_thread: started\n");
     while (true) {
         DWORD waitMs = INFINITE;

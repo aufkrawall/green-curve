@@ -278,8 +278,30 @@ connection to the service" that recovers on its own, these lines answer whether
 the service failed or the client merely gave up early:
 
 ```powershell
-Select-String -Path $log -Pattern 'Timed out during reading service response','response write failed','OVERRAN its handler budget','waited .* ms for the runtime lock','on the serialized dispatch queue','connection epoch advanced'
+Select-String -Path $log -Pattern 'Timed out during reading service response','response write failed','OVERRAN its handler budget','waited .* ms for the runtime lock','runtime lock not acquired','runtime lock holder','on the serialized dispatch queue','connection epoch advanced'
 ```
+
+Runtime lock holder (2026-12-24). The lock records who took it
+(`service_runtime_lock_holder.h`), so a state read that gives up says who it
+gave up behind instead of guessing: `service telemetry: runtime lock not
+acquired after <ms> ms (budget 250 ms; holder: <name> tid=<id> for <ms> ms),
+serving cached telemetry` (same shape with `service snapshot:` ... `serving
+cached globals`, and `service capture:` ... `refusing the capture`). A read that did get the lock after 5 ms or more names who held it
+when its wait began (`holder at wait start:`). The wedge watchdog lines
+(`fan pulse wedged ...`, `fan pulse waiting ...`, `hardware work '...' made no
+progress ...`) and the abandoned-mutex line (`last holder:`) carry the same
+field. Names: `fan pulse`, `lifecycle worker`, `logon apply`, `standby restore`,
+`ownership handback`, `driver recovery reapply`, `update worker`, `update
+install`, `service main`, `pipe worker`, and `pipe <command>` for a request
+(`pipe apply`, `pipe snapshot read`, ...); `unnamed thread` is a thread no entry
+point named (a PnP callback, for one). `none, released after the wait ended`
+means the holder let go between the timeout and the read; `changing hands`
+means the read met a write. Before this, every miss logged `runtime lock busy
+(recovery reapply in progress)`, which named a cause nobody checked: in the
+first field case the holder was a fan pulse stuck in the driver during a GPU
+reset and no recovery was running. A `waited` value far above the 250 ms
+budget (1125 ms in that case) means the reading thread itself was not
+scheduled: the whole system stalled, not just the lock.
 
 The pre-0.26 signature is a `read kind=2 reason=telemetry cadence
 durationMs=500 success=0 ... Timed out during reading service response`

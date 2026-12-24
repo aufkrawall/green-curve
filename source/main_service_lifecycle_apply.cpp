@@ -414,7 +414,7 @@ static void service_lifecycle_attempt_logon() {
         LeaveCriticalSection(&g_appLock);
         return;
     }
-    lock_service_runtime();
+    lock_service_runtime_as("logon apply");
     if (service_update_install_release_and_block()) return;
     lockoutReason = SERVICE_AUTO_RESTORE_LOCKOUT_NONE;
     if (service_auto_restore_is_locked_out(&lockoutReason)) {
@@ -577,7 +577,7 @@ static void service_lifecycle_attempt_standby_restore() {
     }
     DesiredSettings desired = {};
     GpuAdapterInfo target = {};
-    lock_service_runtime();
+    lock_service_runtime_as("standby restore");
     if (service_update_install_release_and_block()) return;
     lockoutReason = SERVICE_AUTO_RESTORE_LOCKOUT_NONE;
     if (service_auto_restore_is_locked_out(&lockoutReason)) {

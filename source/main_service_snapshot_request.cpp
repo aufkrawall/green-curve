@@ -4,23 +4,46 @@
 // Measure the runtime-lock wait the read handlers pay. It is the one component
 // of their turnaround that nothing used to record, so a client-side deadline
 // expiry could not be attributed to lock contention versus hardware I/O.
+//
+// A read that gives up falls back (cached state, or a refused capture) and
+// logs who still holds the lock
+// (service_runtime_lock_holder.h). It used to log "recovery reapply in
+// progress" for every miss, a cause nobody had checked: on 2026-12-24 the
+// holder was a fan pulse stuck in the driver and no recovery was running.
 static bool service_state_read_lock_runtime(const char* command,
+        const char* logPrefix, const char* fallback,
         ULONGLONG* waitMsOut) {
+    // Who held it when the wait began; once the lock is ours, that is the
+    // only way left to name what this read waited behind.
+    const ServiceRuntimeLockHolderView holderAtStart =
+        service_runtime_lock_holder_now();
     ULONGLONG started = GetTickCount64();
     bool acquired = try_lock_service_runtime(
         SERVICE_STATE_READ_RUNTIME_LOCK_WAIT_MS);
-    ULONGLONG waited = GetTickCount64() - started;
+    ULONGLONG now = GetTickCount64();
+    ULONGLONG waited = now - started;
     if (waitMsOut) *waitMsOut = waited;
-    // Anything past a few milliseconds means the fan runtime thread or a
-    // lifecycle write held the lock; that is what pushes a read toward its
-    // deadline, so record it rather than inferring it later from a gap.
-    if (waited >= 5) {
-        debug_log("service state read: %s waited %llu ms for the runtime lock (budget %u ms, acquired=%d)\n",
-            command, (unsigned long long)waited,
+    if (!acquired) {
+        char line[384] = {};
+        service_state_read_format_lock_busy(line, sizeof(line), logPrefix,
+            (unsigned long long)waited,
             (unsigned int)SERVICE_STATE_READ_RUNTIME_LOCK_WAIT_MS,
-            acquired ? 1 : 0);
+            service_runtime_lock_holder_now(), now, fallback);
+        debug_log("%s", line);
+        return false;
     }
-    return acquired;
+    // Anything past a few milliseconds means another holder had the lock;
+    // that is what pushes a read toward its deadline, so record it rather
+    // than inferring it later from a gap.
+    if (waited >= 5) {
+        char holder[128] = {};
+        service_runtime_lock_holder_describe(holder, sizeof(holder),
+            holderAtStart, started);
+        debug_log("service state read: %s waited %llu ms for the runtime lock (budget %u ms, acquired=1, holder at wait start: %s)\n",
+            command, (unsigned long long)waited,
+            (unsigned int)SERVICE_STATE_READ_RUNTIME_LOCK_WAIT_MS, holder);
+    }
+    return true;
 }
 
 // A read that overruns its own budget is the condition that makes a client
@@ -108,8 +131,8 @@ static void service_handle_snapshot_request(const ServiceRequest* request,
     char detail[256] = {};
     ULONGLONG lockWaitMs = 0;
     ULONGLONG handlerStartMs = GetTickCount64();
-    if (!service_state_read_lock_runtime("snapshot", &lockWaitMs)) {
-        debug_log("service snapshot: runtime lock busy (recovery reapply in progress), serving cached globals\n");
+    if (!service_state_read_lock_runtime("snapshot", "service snapshot",
+            "serving cached globals", &lockWaitMs)) {
         response->status = SERVICE_STATUS_OK;
         StringCchCopyA(response->message, ARRAY_COUNT(response->message),
             request && request->targetGpu.valid
@@ -199,14 +222,14 @@ static void service_handle_snapshot_request(const ServiceRequest* request,
 // commands arrived and that file was already at its size ratchet.  It sits
 // beside service_handle_snapshot_request() because the two are the same shape:
 // take the runtime lock briefly, refresh, publish, and fall back to the cached
-// snapshot rather than blocking when a recovery reapply holds the lock.
+// snapshot rather than blocking while another holder keeps the lock.
 static void service_handle_telemetry_request(ServiceResponse* response) {
     char detail[256] = {};
     ULONGLONG lockWaitMs = 0;
     ULONGLONG handlerStartMs = GetTickCount64();
-    bool lockAcquired = service_state_read_lock_runtime("telemetry", &lockWaitMs);
+    bool lockAcquired = service_state_read_lock_runtime("telemetry",
+        "service telemetry", "serving cached telemetry", &lockWaitMs);
     if (!lockAcquired) {
-        debug_log("service telemetry: runtime lock busy (recovery reapply in progress), serving cached telemetry\n");
         response->status = SERVICE_STATUS_OK;
         StringCchCopyA(response->message, ARRAY_COUNT(response->message), "telemetry cached");
         populate_service_snapshot(&response->snapshot);

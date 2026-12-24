@@ -110,6 +110,7 @@ def check_all(ctx, require_text, require_text_in_operation,
     check_steady_state_lines(ctx, require_text)
     check_cli_log_appends(ctx, require_text)
     check_auto_apply_failure_notice(ctx, require_text)
+    check_runtime_lock_holder(ctx, require_text, require_order_in_operation)
 
 
 # The per-tick lines measured at ~97% of the 0.28 field log.  Each must route
@@ -349,3 +350,57 @@ def check_auto_apply_failure_notice(ctx, require_text):
     require_text(_p(ctx, "main_service_driver_recovery.cpp"),
                  "service_drop_provisional_recovery_intent(",
                  "a refused controlled recovery leaves no REAPPLYING state behind")
+
+
+def check_runtime_lock_holder(ctx, require_text, require_order_in_operation):
+    # A state read that could not take the runtime lock logged "recovery
+    # reapply in progress" for every miss. On 2026-12-24 no recovery had run:
+    # a fan pulse was stuck in the driver. The miss now names the holder the
+    # lock itself records (service_runtime_lock_holder.h, tests 14940-14959).
+    # The shards are not compiled by the harness, so the wiring is pinned here.
+    # (Operation anchors stop before the opening brace: the region starts at
+    # the first brace AFTER the anchor.)
+    snapshot = _p(ctx, "main_service_snapshot_request.cpp")
+    if "recovery reapply in progress" in _read(snapshot):
+        _fail("main_service_snapshot_request.cpp: a busy runtime lock must not "
+              "be attributed to a recovery reapply nobody checked")
+    if _read(snapshot).count("service_state_read_format_lock_busy(") != 1:
+        _fail("main_service_snapshot_request.cpp: both state reads log a busy "
+              "lock through the one holder-naming formatter")
+    identity = _p(ctx, "main_service_runtime_identity.cpp")
+    require_text(identity, '#include "service_runtime_lock_holder.h"',
+                 "the runtime lock shard records its holder")
+    require_text_in = ctx.require_text_in_operation
+    require_text_in(identity, "static void service_runtime_lock_note_acquired()",
+                    "service_runtime_lock_holder_publish(&g_serviceRuntimeLockHolder,",
+                    "the outermost acquisition publishes the holder")
+    require_order_in_operation(identity, "static void unlock_service_runtime()",
+                               "service_runtime_lock_holder_clear(&g_serviceRuntimeLockHolder);",
+                               "if (!ReleaseMutex(g_serviceRuntimeLock)) {",
+                               "the final release clears the holder while it still owns the mutex")
+    for anchor in ("static void lock_service_runtime()",
+                   "static bool try_lock_service_runtime(DWORD timeoutMs)"):
+        require_text_in(identity, anchor, "service_runtime_lock_note_acquired();",
+                        "every runtime lock acquisition records its holder")
+    worker = _p(ctx, "main_service_fan_worker.cpp")
+    require_text_in(worker,
+                    "static bool lock_service_runtime_unless_signaled(HANDLE cancelEvent)",
+                    "service_runtime_lock_note_acquired();",
+                    "the fan worker's cancellable acquisition records its holder")
+    if "g_serviceRuntimeLockDepth = 1;" in _read(worker):
+        _fail("main_service_fan_worker.cpp: ownership is recorded only through "
+              "service_runtime_lock_note_acquired(), never by hand")
+    for path, role in (("main_service_fan_worker.cpp", '"fan pulse"'),
+                       ("main_service_logon_coordinator.cpp", '"lifecycle worker"'),
+                       ("main_service_pipe_listener.cpp", '"pipe worker"'),
+                       ("main_service_update_worker_thread.cpp", '"update worker"'),
+                       ("main_service_host.cpp", '"service main"')):
+        require_text(_p(ctx, path), "service_runtime_lock_set_thread_role(" + role + ")",
+                     f"{path}: its thread names itself as a runtime lock holder")
+    require_text(_p(ctx, "main_service_pipe_switch.cpp"),
+                 "service_runtime_lock_role_for_command((unsigned int)request->command)",
+                 "a pipe request names its command as the runtime lock holder")
+    host = _read(_p(ctx, "main_service_host.cpp"))
+    if host.count("(runtime lock holder: %s)") != 2 or host.count("runtime lock holder: %s)") < 3:
+        _fail("main_service_host.cpp: the wedge watchdog lines name the runtime lock holder")
+
