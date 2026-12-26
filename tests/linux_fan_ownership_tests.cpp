@@ -379,6 +379,23 @@ static int run() {
     daemon_enter_uncertain_state(fixture, "fixture: first GPU owns its fan");
     if (!fixture.stateUncertain || writes != 1 || writtenAdapter != 1 ||
         !other.fanOwnershipMarkerCommitted || !other.stateUncertain) return 14233;
+
+    // 14234: if storing the in-flight handback marker fails, fail closed by
+    // latching HANDBACK_INCOMPLETE without attempting an unguarded fan write.
+    initialize();
+    storeFails = true;
+    daemon_fan_ownership_handback_at_start(fixture);
+    if (writes != 0 || !lockedOut ||
+        fixture.autoRestoreGuard.lockoutReason !=
+            SERVICE_AUTO_RESTORE_LOCKOUT_HANDBACK_INCOMPLETE) return 14234;
+
+    // 14235: when startup driver-Auto fails and the attempt counter is reset on
+    // disk, the in-memory fanOwnershipRecord stays in sync (handbackAttempts=0).
+    initialize();
+    autoFails = true;
+    daemon_fan_ownership_handback_at_start(fixture);
+    if (!lockedOut || saved.handbackAttempts != 0u ||
+        fixture.fanOwnershipRecord.handbackAttempts != 0u) return 14235;
     return 0;
 }
 } // namespace linux_fan_ownership_fixture

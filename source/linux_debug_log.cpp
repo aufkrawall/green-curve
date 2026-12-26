@@ -12,6 +12,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -27,19 +28,23 @@
 #define APP_BUILD_NUMBER 0
 #endif
 
+#include "linux_crash_breadcrumb.h"
+
 namespace {
 
-pl_mutex g_logLock;
-bool g_lockReady = false;
+pthread_mutex_t g_logLock = PTHREAD_MUTEX_INITIALIZER;
 bool g_enabled = false;
 bool g_stderrMirror = false;
 int g_fd = -1;
 char g_path[4096] = {};
 
-void ensure_lock() {
-    if (g_lockReady) return;
-    pl_mutex_init(&g_logLock);
-    g_lockReady = true;
+void close_fd_locked() {
+    if (g_fd < 0) return;
+    // Detach BEFORE closing so a fatal signal can never write /proc/self/maps
+    // into an unrelated socket or file descriptor that reuses this fd number.
+    linux_set_crash_log_fd(-1);
+    close(g_fd);
+    g_fd = -1;
 }
 
 bool write_all(int fd, const char* data, size_t length) {
@@ -57,9 +62,10 @@ bool write_all(int fd, const char* data, size_t length) {
 // clears must not fill the partition the daemon writes its state to.
 //
 // The descriptor *number* is deliberately preserved across a rotation with
-// dup2(): linux_crash_breadcrumb.h publishes it once and writes to it from a
-// signal handler, so a closed-and-reallocated fd could later point at the
-// daemon's control socket. Reusing the number keeps that impossible.
+// dup3(..., O_CLOEXEC): linux_crash_breadcrumb.h publishes it and writes to it
+// from a signal handler, so a closed-and-reallocated fd could later point at
+// the daemon's control socket. Reusing the number with O_CLOEXEC keeps both
+// the descriptor slot and close-on-exec intact.
 void rotate_if_oversized_locked() {
     if (g_fd < 0) return;
     struct stat status = {};
@@ -84,7 +90,7 @@ void rotate_if_oversized_locked() {
     }
     // On failure the original descriptor still points at the rotated file,
     // which remains a safe logging destination.
-    (void)dup2(fresh, g_fd);
+    (void)dup3(fresh, g_fd, O_CLOEXEC);
     close(fresh);
 }
 
@@ -98,18 +104,19 @@ void open_locked() {
     if (fchmod(g_fd, LINUX_DEBUG_LOG_FILE_MODE) != 0) {
         close(g_fd);
         g_fd = -1;
+        return;
     }
     rotate_if_oversized_locked();
+    if (g_fd >= 0) linux_set_crash_log_fd(g_fd);
 }
 
 }  // namespace
 
 void linux_debug_log_set_enabled(bool enabled) {
-    ensure_lock();
-    pl_mutex_lock(&g_logLock);
+    pthread_mutex_lock(&g_logLock);
     g_enabled = enabled;
-    if (!enabled && g_fd >= 0) { close(g_fd); g_fd = -1; }
-    pl_mutex_unlock(&g_logLock);
+    if (!enabled) close_fd_locked();
+    pthread_mutex_unlock(&g_logLock);
 }
 
 bool linux_debug_log_is_enabled() { return g_enabled; }
@@ -122,29 +129,27 @@ int linux_debug_log_raw_fd() { return g_fd; }
 
 void linux_debug_log_configure(const char* configPath, bool daemonRole,
                                const char* role) {
-    ensure_lock();
     char resolved[sizeof(g_path)] = {};
     if (!linux_debug_log_resolve_path(configPath, daemonRole,
                                       GC_DAEMON_STATE_DIR,
                                       resolved, sizeof(resolved))) {
         return;
     }
-    pl_mutex_lock(&g_logLock);
+    pthread_mutex_lock(&g_logLock);
     if (strcmp(resolved, g_path) != 0) {
-        if (g_fd >= 0) { close(g_fd); g_fd = -1; }
+        close_fd_locked();
         gc_strlcpy(g_path, sizeof(g_path), resolved);
     }
     // Opened eagerly rather than on first write: the fatal-signal breadcrumb can
     // only write to a descriptor that already exists, and a crash during
     // startup is exactly the case that most needs recording.
     if (g_enabled) open_locked();
-    pl_mutex_unlock(&g_logLock);
+    pthread_mutex_unlock(&g_logLock);
     if (g_enabled) linux_debug_log_session(role, configPath, nullptr);
 }
 
 void linux_debug_logf(const char* fmt, ...) {
     if (!g_enabled || !fmt) return;
-    ensure_lock();
 
     char line[2048] = {};
     struct timespec now = {};
@@ -182,17 +187,16 @@ void linux_debug_logf(const char* fmt, ...) {
         (void)write_all(STDERR_FILENO, line + prefix, length - (size_t)prefix);
     }
 
-    pl_mutex_lock(&g_logLock);
+    pthread_mutex_lock(&g_logLock);
     open_locked();
     if (g_fd >= 0) {
         if (!write_all(g_fd, line, length)) {
-            close(g_fd);
-            g_fd = -1;
+            close_fd_locked();
         } else {
             rotate_if_oversized_locked();
         }
     }
-    pl_mutex_unlock(&g_logLock);
+    pthread_mutex_unlock(&g_logLock);
 }
 
 void linux_debug_log_session(const char* role, const char* configPath,
@@ -218,8 +222,7 @@ void linux_debug_log_session(const char* role, const char* configPath,
 }
 
 void linux_debug_log_close() {
-    if (!g_lockReady) return;
-    pl_mutex_lock(&g_logLock);
-    if (g_fd >= 0) { close(g_fd); g_fd = -1; }
-    pl_mutex_unlock(&g_logLock);
+    pthread_mutex_lock(&g_logLock);
+    close_fd_locked();
+    pthread_mutex_unlock(&g_logLock);
 }

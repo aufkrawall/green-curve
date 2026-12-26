@@ -171,6 +171,10 @@ static void format_io_failure(char* error, size_t errorSize,
 
 static bool process_has_supplementary_group(gid_t groupId, bool* known) {
     if (known) *known = false;
+    if (getegid() == groupId) {
+        if (known) *known = true;
+        return true;
+    }
     gid_t stackGroups[64];
     int count = getgroups(0, nullptr);
     if (count < 0 || count > 1024) return false;
@@ -692,7 +696,11 @@ bool linux_daemon_refresh_startup_profile(int profileSlot,
     req.profileSlot = (gc_u32)profileSlot;
     if (reviewed) {
         if (!reviewed->startupTopologyBound || reviewed->snapshot.selectedAdapterIndex >= reviewed->snapshot.adapterCount ||
-            reviewed->snapshot.selectedAdapterIndex >= MAX_GPU_ADAPTERS) return false;
+            reviewed->snapshot.selectedAdapterIndex >= MAX_GPU_ADAPTERS) {
+            if (result && resultSize > 0)
+                gc_strlcpy(result, resultSize, "Reviewed startup topology snapshot is incomplete");
+            return false;
+        }
         req.targetGpu = reviewed->snapshot.adapters[reviewed->snapshot.selectedAdapterIndex];
         req.expectedServiceInstanceId = reviewed->state.serviceInstanceId;
         req.expectedGpuGeneration = reviewed->state.gpuGeneration;

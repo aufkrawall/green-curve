@@ -105,7 +105,13 @@ static bool apply_curve_offsets_verified(LinuxGpuState* g, const int* targetOffs
                 if (!pendingMask[i]) continue;
                 int cur = 0;
                 unsigned int off = b->controlEntryBaseOffset + (unsigned int)i * b->controlEntryStride + b->controlEntryDeltaOffset;
-                if (off + sizeof(cur) > b->controlBufferSize) { anyPendingWrite = false; break; }
+                if (off + sizeof(cur) > b->controlBufferSize) {
+                    lb_log("curve: point %d control offset %u exceeds buffer size %u\n",
+                           i, off, b->controlBufferSize);
+                    free(baseControl);
+                    free(batchBuf);
+                    return false;
+                }
                 memcpy(&cur, batchBuf + off, sizeof(cur));
                 const bool precise = exactMask && exactMask[i];
                 if (precise ? cur == desiredRaw[i] : vf_graphics_offset_khz(b, cur) == desiredOffsets[i]) {

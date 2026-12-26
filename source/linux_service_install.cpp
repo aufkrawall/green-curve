@@ -6,6 +6,7 @@
 #include "linux_service_install_files.h"
 #include "linux_service_sandbox.h"
 #include "linux_socket_path_permissions.h"
+#include "log_redaction_policy.h"
 
 // ===========================================================================
 // systemd install / remove  (requires root)
@@ -717,8 +718,10 @@ void linux_describe_group_enrollment(char* out, size_t outSize) {
         }
     }
 
-    dlog("service-install: group advice account='%s' groupExists=%d member=%d\n",
-         account[0] ? account : "(unresolved)", (int)groupExists, (int)member);
+    char accountToken[32] = {};
+    if (account[0]) gc_log_identifier_token(account, accountToken, sizeof(accountToken));
+    dlog("service-install: group advice account=%s groupExists=%d member=%d\n",
+         account[0] ? accountToken : "(unresolved)", (int)groupExists, (int)member);
     linux_format_group_enrollment_advice(
         linux_group_enrollment_advice(account, groupExists, member),
         account, out, outSize);
@@ -728,6 +731,16 @@ int linux_service_remove(char* err, size_t errSize) {
     if (err && errSize) err[0] = 0;
     if (geteuid() != 0) {
         gc_strlcpy(err, errSize, "--service-remove requires root (use sudo)");
+        return 1;
+    }
+    // Serialize with concurrent --service-install when the install directory exists.
+    LinuxServiceInstallLock installLock(GC_INSTALL_DIR);
+    if (!installLock.locked() && errno != ENOENT) {
+        gc_snprintf(err, errSize,
+            errno == EWOULDBLOCK || errno == EAGAIN
+                ? "another Green Curve service install or removal is already in progress"
+                : "cannot lock %s for service removal: %s",
+            GC_INSTALL_DIR, strerror(errno));
         return 1;
     }
     // The resume unit goes first: leaving it enabled after the daemon unit is

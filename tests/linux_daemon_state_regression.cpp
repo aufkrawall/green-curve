@@ -331,6 +331,33 @@ int main() {
         access(scratch.path, F_OK) == 0) return 11;
     if (const int bootEnd = run_boot_end_record_fixture()) return bootEnd;
     if (const int shutdown = run_boot_end_shutdown_fixture(scratch.path)) return shutdown;
+
+    // 39: linux_daemon_operation_load() accepts an exact-size record and
+    // rejects a record with trailing bytes appended.
+    {
+        char opPath[4200] = {};
+        snprintf(opPath, sizeof(opPath), "%s.op", scratch.path);
+        LinuxDaemonOperationRecord op = {};
+        linux_daemon_operation_initialize(&op, 99, SERVICE_OPERATION_SUCCEEDED,
+                                          SERVICE_STATUS_OK, SERVICE_OUTCOME_SEVERITY_OK,
+                                          "ok");
+        LinuxDaemonOperationRecord loadedOp = {};
+        if (!linux_daemon_operation_store(opPath, &op, why, sizeof(why)) ||
+            !linux_daemon_operation_load(opPath, &loadedOp, why, sizeof(why)) ||
+            loadedOp.operationId != 99) {
+            unlink(opPath);
+            return 39;
+        }
+        int appendFd = open(opPath, O_WRONLY | O_APPEND | O_CLOEXEC);
+        const unsigned char extraByte = 0x5A;
+        bool appended = appendFd >= 0 && write(appendFd, &extraByte, 1) == 1;
+        if (appendFd >= 0) close(appendFd);
+        const bool rejectedTrailing = appended &&
+            !linux_daemon_operation_load(opPath, &loadedOp, why, sizeof(why));
+        unlink(opPath);
+        if (!rejectedTrailing) return 39;
+    }
+
     puts("Linux daemon state files: instance lock, frozen migration, durable coverage, "
          "boot-end record, shutdown verb and invalid-record rejection passed");
     return run_install_files_fixture(scratch.path);

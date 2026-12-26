@@ -297,9 +297,13 @@ static pl_thread_ret fan_reassert_thread(void* arg) {
         }
         int waitResult = 0;
         while (g_running && observedGeneration == ctl.fanWakeGeneration &&
-               waitResult != ETIMEDOUT) {
+               waitResult == 0) {
             waitResult = pthread_cond_timedwait(&g_fanWakeCondition,
                 &g_fanWakeMutex, &deadline);
+        }
+        if (waitResult != 0 && waitResult != ETIMEDOUT) {
+            dlog("daemon: fan worker timed wait failed (%s); re-evaluating loop\n",
+                 strerror(waitResult));
         }
         bool pollDue = waitResult == ETIMEDOUT && g_running &&
             observedGeneration == ctl.fanWakeGeneration;

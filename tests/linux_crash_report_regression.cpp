@@ -423,6 +423,26 @@ void test_clean_exit_and_exec_leave_nothing() {
     expect(count_reports(nullptr) == 0, "a SIGKILLed process leaves no report behind");
 }
 
+void test_crash_log_fd_detach_prevents_stale_writes() {
+    int pipeFds[2] = {-1, -1};
+    expect(pipe(pipeFds) == 0, "creating pipe for crash log fd detach test");
+    if (pipeFds[0] < 0 || pipeFds[1] < 0) return;
+    linux_set_crash_log_fd(pipeFds[1]);
+    expect((int)gc_crash_log_fd_slot() == pipeFds[1],
+           "crash log fd publishes into the process-wide slot");
+    linux_set_crash_log_fd(-1);
+    expect((int)gc_crash_log_fd_slot() == -1,
+           "detaching clears the process-wide crash log fd slot");
+    mute_stderr();
+    gc_signal_safe_write("must not reach detached pipe\n");
+    unmute_stderr();
+    close(pipeFds[1]);
+    char buf[64] = {};
+    ssize_t got = read(pipeFds[0], buf, sizeof(buf));
+    close(pipeFds[0]);
+    expect(got == 0, "detached crash log fd receives zero bytes on fatal emit");
+}
+
 } // namespace
 
 int main() {
@@ -436,6 +456,7 @@ int main() {
     test_rotation_keeps_newest();
     test_real_crash_writes_report();
     test_clean_exit_and_exec_leave_nothing();
+    test_crash_log_fd_detach_prevents_stale_writes();
     remove_root();
     if (g_failures != 0) {
         fprintf(stderr, "Linux crash report regression FAILED (%d)\n", g_failures);

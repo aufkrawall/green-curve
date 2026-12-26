@@ -369,8 +369,8 @@ def check_debug_log(ctx, require_text, forbid_text):
                  "the debug log path rule is pure and covered by the harness")
     require_text(log_h, "static inline bool linux_debug_log_enabled_for",
                  "the debug enable rule is pure and covered by the harness")
-    require_text(log_cpp, "dup2(fresh, g_fd)",
-                 "log rotation preserves the descriptor the crash handler writes to")
+    require_text(log_cpp, "dup3(fresh, g_fd, O_CLOEXEC)",
+                 "log rotation preserves the descriptor and O_CLOEXEC for the crash handler")
     require_text(log_h, "#define LINUX_DEBUG_LOG_FILE_MODE 0600",
                  "debug logs containing settings and identifiers are owner-only")
     require_text(log_cpp, "if (fchmod(",
@@ -1530,7 +1530,7 @@ _DAEMON_PROCESS_STATICS = frozenset((
     "g_fanWakeMutex", "g_fanWakeCondition", "g_shutdownPipe", "g_daemonServiceInstanceId",
     "g_daemonStateRevision", "g_daemonFanFaultSerial", "g_notifyAddress",
     "g_notifyAddressLength", "g_notifyResolved", "g_watchdogIntervalMs",
-    "g_daemonAdmissionTable"))
+    "g_watchdogPingFailed", "g_daemonAdmissionTable"))
 
 
 _NOT_A_VARIABLE = re.compile(

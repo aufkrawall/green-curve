@@ -109,15 +109,23 @@ static unsigned int linux_systemd_watchdog_interval_ms() {
     return g_watchdogIntervalMs;
 }
 
+static bool g_watchdogPingFailed = false;
+
 static bool linux_systemd_notify_watchdog() {
     if (g_watchdogIntervalMs == 0) return true;
     char error[160] = {};
-    if (linux_systemd_send("WATCHDOG=1", error, sizeof(error))) return true;
-    // Logged deduplicated by dlog's caller-side change detection upstream; a
-    // permanently failing ping is a real fault (the manager will restart us),
-    // and a transient one must not bury the journal at twice per interval.
-    dlog("daemon: watchdog ping failed: %s\n",
-         error[0] ? error : "unknown error");
+    if (linux_systemd_send("WATCHDOG=1", error, sizeof(error))) {
+        if (g_watchdogPingFailed) {
+            g_watchdogPingFailed = false;
+            dlog("daemon: watchdog ping recovered\n");
+        }
+        return true;
+    }
+    if (!g_watchdogPingFailed) {
+        g_watchdogPingFailed = true;
+        dlog("daemon: watchdog ping failed: %s\n",
+             error[0] ? error : "unknown error");
+    }
     return false;
 }
 

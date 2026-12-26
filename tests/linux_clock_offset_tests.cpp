@@ -82,9 +82,13 @@ static int reset_memory_and_boot_cases() {
     gpu.nvml.setClockOffsets = [](nvmlDevice_t, nvmlClockOffset_t*) -> nvmlReturn_t {
         return NVML_ERROR_NOT_SUPPORTED;
     };
-    // Apply reaches the global control even though P0 can be read.
+    // Apply reaches the global control even though P0 can be read (MEM and GPC).
     if (!nvml_set_clock_offset(&gpu, NVML_CLOCK_MEM, 800) ||
         driverState.globalValue != 800 || driverState.p0Value != 0) return 9200;
+    if (!nvml_set_clock_offset(&gpu, NVML_CLOCK_GRAPHICS, 120) ||
+        driverState.globalValue != 120 || driverState.p0Value != 0) return 9209;
+    // Restore globalValue to 800 so the subsequent memory preimage checks match.
+    if (!nvml_set_clock_offset(&gpu, NVML_CLOCK_MEM, 800)) return 9209;
     gpu.nvml.setClockOffsets = set_p0;
     LinuxResetMemoryPreimage before{};
     if (!linux_capture_reset_memory(&gpu, 0, &before) ||

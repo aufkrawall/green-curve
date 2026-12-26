@@ -518,6 +518,9 @@ static void handle_request(LinuxGpuController& ctl, const ServiceRequest* wireRe
                 bool recordOk = restore_committed_record(ctl, wasUncertain, hadPrevious,
                                                          &previousTarget, &previousDesired,
                                                          capturedUncertain ? &uncertainRecord : nullptr);
+                if (!rollbackOk || !recordOk)
+                    store_daemon_record(ctl, LINUX_DAEMON_RECORD_UNCERTAIN, &ctl.gpu.selectedGpu,
+                                        &empty, stateErr, sizeof(stateErr));
                 // The rollback put back the pre-Reset fan, possibly a manual duty.
                 if (linux_failed_operation_leaves_uncertain(wasUncertain, rollbackOk, recordOk))
                     daemon_enter_uncertain_state(ctl, "reset persistence failed");

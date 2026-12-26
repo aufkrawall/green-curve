@@ -577,7 +577,9 @@ static LinuxAutoRestoreOutcome daemon_automatic_restore_write(LinuxGpuController
     ctl.hasActiveDesired = true;
     ctl.stateUncertain = false;
     ctl.fanFailureCount = 0;
-    if (committed.hasFan && committed.fanMode == FAN_MODE_AUTO)
+    if (ctl.fanOwnershipMarkerCommitted &&
+        ((committed.hasFan && committed.fanMode == FAN_MODE_AUTO) ||
+         (request.applicationScope != DESIRED_SCOPE_LEGACY && !committed.hasFan)))
         daemon_fan_ownership_retire(ctl, "automatic restore returned the fan");
     wake_fan_runtime(ctl);
     dlog("daemon auto-restore: %s committed -> %s\n",

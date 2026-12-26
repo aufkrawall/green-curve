@@ -46,7 +46,9 @@ struct DaemonFixture {
     // Persistence: which commit fails.
     bool failActiveStore;
     bool failStateRemove;
+    bool failRestoreSnapshot;
     int stateStores;
+    gc_u32 lastStoredState;
     // The boot-end record (linux_boot_end_runtime.h): stores, the last state,
     // how many hardware applies preceded the first store, and a failing store.
     int bootEndStores;
@@ -104,7 +106,7 @@ bool linux_backend_restore_snapshot(LinuxGpuState*, LinuxApplyCeilingTransaction
     ++fixture.restoreCalls;
     fixture.restored = &ceiling;
     fixture.restoredValues = ceiling;
-    return true;
+    return !fixture.failRestoreSnapshot;
 }
 bool linux_backend_capture_apply_snapshot(LinuxGpuState*, const DesiredSettings*,
     LinuxHardwareSnapshot* snapshot, char*, size_t, const DesiredSettings*, const DesiredSettings*) {
@@ -164,6 +166,7 @@ bool linux_daemon_state_store(const char*, const LinuxDaemonStateRecord* record,
         gc_strlcpy(err, errSize, "fixture: active record not stored");
         return false;
     }
+    fixture.lastStoredState = record->state;
     return true;
 }
 bool linux_daemon_state_remove(const char*, char* err, size_t errSize) {
@@ -595,6 +598,29 @@ int run_linux_daemon_commit_rollback_tests() {
         std::fprintf(stderr, "daemon fixture boot-end refusal: status=%u %s\n",
                      (unsigned int)resp.status, resp.message);
         return 15083;
+    }
+
+    // 15084: SERVICE_CMD_RESET persistence failure whose hardware rollback also
+    // fails MUST persist LINUX_DAEMON_RECORD_UNCERTAIN on disk even when
+    // restore_committed_record() succeeded, so the next start never replays.
+    fixture = DaemonFixture{};
+    fixture_controller(ctl);
+    fixture_request(req, ctl, SERVICE_CMD_APPLY, 23, fixture_observe(ctl));
+    resp = ServiceResponse{};
+    handle_request(ctl, &req, &resp);
+    if (resp.status != SERVICE_STATUS_OK || !ctl.hasActiveDesired) return 15084;
+    fixture = DaemonFixture{};
+    fixture.failStateRemove = true;
+    fixture.failRestoreSnapshot = true;
+    fixture_request(req, ctl, SERVICE_CMD_RESET, 24, fixture_observe(ctl));
+    resp = ServiceResponse{};
+    handle_request(ctl, &req, &resp);
+    if (resp.status != SERVICE_STATUS_ERROR || !ctl.stateUncertain ||
+        fixture.lastStoredState != LINUX_DAEMON_RECORD_UNCERTAIN) {
+        std::fprintf(stderr, "daemon fixture reset uncertain persist: status=%u uncertain=%d lastStored=%u\n",
+                     (unsigned int)resp.status, ctl.stateUncertain ? 1 : 0,
+                     (unsigned int)fixture.lastStoredState);
+        return 15084;
     }
     return 0;
 }

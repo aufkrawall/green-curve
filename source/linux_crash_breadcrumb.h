@@ -72,23 +72,31 @@
 #include <ucontext.h>
 #include <unistd.h>
 
-// Points at a string literal with static storage duration.  Never allocates,
-// never copies, so it stays readable from a signal handler.
-static volatile sig_atomic_t g_crashBreadcrumbInstalled = 0;
-static volatile sig_atomic_t g_crashLogFd = -1;
-static const char* volatile g_crashPhase = "startup";
-static const char* volatile g_crashRole = "greencurve";
+// Process-wide crash-breadcrumb slots.  Every translation unit (linux_main,
+// linux_daemon, linux_debug_log, linux_crash_report) shares ONE instance via
+// non-static inline functions so detaching a closed debug-log descriptor in
+// linux_debug_log.cpp immediately updates every installed fatal handler.
+// `volatile sig_atomic_t` / pointer with a constant initialiser is
+// constant-initialised (no guard emitted), staying async-signal-safe.
+inline volatile sig_atomic_t& gc_crash_breadcrumb_installed_slot() {
+    static volatile sig_atomic_t installed = 0;
+    return installed;
+}
 
-// The crash-report state is deliberately NOT one of the per-TU statics above.
-// Those force every translation unit that installs handlers to re-arm its own
-// copy — the reason linux_main.cpp and linux_daemon.cpp each call
-// linux_set_crash_log_fd() — and a TU that forgets simply writes nothing on a
-// crash, which is invisible until the day it matters.
-//
-// A non-static inline function's local static has exactly one instance across
-// the whole program, so arming it once is enough.  `volatile sig_atomic_t` with
-// a constant initialiser is constant-initialised, so no thread-safe-statics
-// guard is emitted and reading it from a signal handler stays safe.
+inline volatile sig_atomic_t& gc_crash_log_fd_slot() {
+    static volatile sig_atomic_t logFd = -1;
+    return logFd;
+}
+
+inline const char* volatile& gc_crash_phase_slot() {
+    static const char* volatile phase = "startup";
+    return phase;
+}
+
+inline const char* volatile& gc_crash_role_slot() {
+    static const char* volatile role = "greencurve";
+    return role;
+}
 
 // Descriptor for the report file, populated on the first fatal write.  Three
 // states, because "we tried and it failed" has to be distinguishable from "we
@@ -123,13 +131,13 @@ inline volatile sig_atomic_t& gc_crash_report_reserve_slot() {
 }
 
 static inline void linux_set_crash_phase(const char* phase) {
-    if (phase) g_crashPhase = phase;
+    if (phase) gc_crash_phase_slot() = phase;
 }
 
 // Publish the debug-log descriptor so a fatal signal leaves a record in the
 // file too.  Pass -1 to detach before the log is closed.
 static inline void linux_set_crash_log_fd(int fd) {
-    g_crashLogFd = (sig_atomic_t)fd;
+    gc_crash_log_fd_slot() = (sig_atomic_t)fd;
 }
 
 // Publish the dedicated crash-report path (linux_crash_report.cpp formats it at
@@ -195,7 +203,7 @@ static inline void gc_signal_safe_write_fd(int fd, const char* text, size_t leng
 static inline void gc_signal_safe_emit(const char* data, size_t length) {
     if (!data || length == 0) return;
     gc_signal_safe_write_fd(STDERR_FILENO, data, length);
-    gc_signal_safe_write_fd((int)g_crashLogFd, data, length);
+    gc_signal_safe_write_fd((int)gc_crash_log_fd_slot(), data, length);
     gc_signal_safe_write_fd(gc_crash_report_open_on_demand(), data, length);
 }
 
@@ -283,7 +291,7 @@ static inline void gc_signal_safe_write_maps() {
 
 static inline void gc_write_crash_breadcrumb(const char* kind, long detail) {
     gc_signal_safe_write("greencurve FATAL [");
-    gc_signal_safe_write((const char*)g_crashRole);
+    gc_signal_safe_write((const char*)gc_crash_role_slot());
     gc_signal_safe_write("] ");
     gc_signal_safe_write(kind);
     gc_signal_safe_write("=");
@@ -291,7 +299,7 @@ static inline void gc_write_crash_breadcrumb(const char* kind, long detail) {
     gc_signal_safe_write(" pid=");
     gc_signal_safe_write_int((long)getpid());
     gc_signal_safe_write(" phase=");
-    gc_signal_safe_write((const char*)g_crashPhase);
+    gc_signal_safe_write((const char*)gc_crash_phase_slot());
     gc_signal_safe_write(" version=" APP_VERSION "\n");
 }
 
@@ -337,9 +345,9 @@ static void gc_terminate_handler() {
 }
 
 static inline void linux_install_crash_breadcrumbs(const char* role) {
-    if (role) g_crashRole = role;
-    if (g_crashBreadcrumbInstalled) return;
-    g_crashBreadcrumbInstalled = 1;
+    if (role) gc_crash_role_slot() = role;
+    if (gc_crash_breadcrumb_installed_slot()) return;
+    gc_crash_breadcrumb_installed_slot() = 1;
 
     struct sigaction fatalAction = {};
     fatalAction.sa_sigaction = gc_fatal_signal_handler;

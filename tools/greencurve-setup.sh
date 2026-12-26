@@ -27,6 +27,8 @@ BINARY="${GREENCURVE_BINARY:-$SCRIPT_DIR/greencurve}"
 GROUP_NAME="greencurve"
 UNIT_NAME="greencurve.service"
 UNIT_PATH="/etc/systemd/system/$UNIT_NAME"
+RESUME_UNIT_PATH="/etc/systemd/system/greencurve-resume.service"
+BOOT_END_UNIT_PATH="/etc/systemd/system/greencurve-boot-end.service"
 INSTALL_DIR="/usr/local/libexec/greencurve"
 BIN_DIR="/usr/local/bin"
 BIN_PATH="$BIN_DIR/greencurve"
@@ -239,9 +241,9 @@ cmd_uninstall() {
     say "Removing the Green Curve daemon..."
     "$BINARY" --service-remove || warn "--service-remove reported a failure; continuing with cleanup"
 
-    # The binary removes the unit; these are the leftovers it deliberately keeps
-    # so that an upgrade does not lose anything.
-    rm -f "$UNIT_PATH"
+    # The binary removes all units; fall back to removing all three unit files
+    # in case --service-remove could not finish.
+    rm -f "$UNIT_PATH" "$RESUME_UNIT_PATH" "$BOOT_END_UNIT_PATH"
     systemctl daemon-reload 2>/dev/null || true
     if [ -L "$BIN_PATH" ] || [ -f "$BIN_PATH" ]; then
         rm -f "$BIN_PATH"

@@ -18,6 +18,8 @@ def run_self_tests(root):
     helper = match.group()
     if 'runuser -u "$user" -- rm -f --' not in helper or re.search(r"^\s*rm\b", helper, re.M):
         raise RuntimeError("Linux desktop cleanup must use the account's privileges")
+    if 'rm -f "$UNIT_PATH" "$RESUME_UNIT_PATH" "$BOOT_END_UNIT_PATH"' not in source:
+        raise RuntimeError("Linux setup uninstall fallback must remove daemon, resume, and boot-end units")
     if not sys.platform.startswith("linux"):
         print("Linux desktop cleanup: source checks passed; shell execution requires Linux")
         return
