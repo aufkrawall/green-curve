@@ -14,7 +14,7 @@ static void cleanup_gui_process_runtime(bool coordinatorStarted) {
         FreeLibrary(g_app.hNvApi);
         g_app.hNvApi = nullptr;
     }
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < (int)ARRAY_COUNT(g_app.trayIcons); ++i) {
         if (!g_app.trayIcons[i]) continue;
         DestroyIcon(g_app.trayIcons[i]);
         g_app.trayIcons[i] = nullptr;

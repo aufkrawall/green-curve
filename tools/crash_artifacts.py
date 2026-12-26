@@ -181,7 +181,7 @@ def _check_session_note(ctx, require_order, handback_cpp, startup):
         "if (dwControl == SERVICE_CONTROL_SHUTDOWN) service_session_note_shutdown_from_handler();",
         "only a Windows shutdown, never a manual stop, notes the end of the session")
     require_order(host_cpp, 'service_session_note_sync("service stop");',
-        "// Serialize the final helper claim/abort with explicit Apply/Reset.",
+        "service_decide_stop_locked(lifecycleWorkerFailed);",
         "the shutdown note is written before the stop waits for anything")
     note_cpp = _p(ctx, "main_service_session_note.cpp")
     for operation in ("static void service_session_note_suspend_from_handler()",

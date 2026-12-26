@@ -473,7 +473,11 @@ static void stop_fan_curve_runtime(bool restoreFanAutoOnExit) {
     if (HWND mainWnd = app_main_window()) {
         KillTimer(mainWnd, FAN_CURVE_TIMER_ID);
     }
-    bool hadRuntime = g_app.fanCurveRuntimeActive || g_app.fanFixedRuntimeActive;
+    bool hadRuntime = false;
+    int previousFanMode = FAN_MODE_AUTO;
+    bool wasManualWithoutRestore = false;
+    EnterCriticalSection(&g_appLock);
+    hadRuntime = g_app.fanCurveRuntimeActive || g_app.fanFixedRuntimeActive;
     g_app.fanCurveRuntimeActive = false;
     g_app.fanFixedRuntimeActive = false;
     g_app.fanCurveDriverAutoActive = false;
@@ -481,15 +485,18 @@ static void stop_fan_curve_runtime(bool restoreFanAutoOnExit) {
     g_app.fanRuntimeConsecutiveFailures = 0;
     g_app.fanRuntimeLastApplyTickMs = 0;
     if (hadRuntime && (g_app.activeFanMode == FAN_MODE_CURVE || g_app.activeFanMode == FAN_MODE_FIXED)) {
-        if (!restoreFanAutoOnExit && !g_app.fanIsAuto) {
-            // The manual policy is this runtime's own write, not another
-            // controller's: every caller follows with its own fan write (driver
-            // auto in Reset/rollback/handback, a new runtime, or the failure path).
-            debug_log("fan intent: runtime stopped (previous mode=%s) with the driver fan still manual from Green Curve's own runtime; intent returns to Auto until the caller's next fan write\n",
-                fan_mode_label(g_app.activeFanMode));
-        }
+        previousFanMode = g_app.activeFanMode;
+        wasManualWithoutRestore = !restoreFanAutoOnExit && !g_app.fanIsAuto;
         g_app.activeFanMode = FAN_MODE_AUTO;
         g_app.activeFanFixedPercent = 0;
+    }
+    LeaveCriticalSection(&g_appLock);
+    if (wasManualWithoutRestore) {
+        // The manual policy is this runtime's own write, not another
+        // controller's: every caller follows with its own fan write (driver
+        // auto in Reset/rollback/handback, a new runtime, or the failure path).
+        debug_log("fan intent: runtime stopped (previous mode=%s) with the driver fan still manual from Green Curve's own runtime; intent returns to Auto until the caller's next fan write\n",
+            fan_mode_label(previousFanMode));
     }
     if (app_is_service_process() && hadRuntime) {
         stop_service_fan_runtime_thread();
@@ -535,6 +542,7 @@ static void apply_fan_curve_tick_once() {
     bool curveActive = false;
     ULONGLONG backoffMs = FAN_RUNTIME_REAPPLY_INTERVAL_MS;
     ULONGLONG now = 0;
+    ULONGLONG fixedLastApplyTickMs = 0;
     int fixedTargetPercent = 0;
     EnterCriticalSection(&g_appLock);
     fixedActive = g_app.fanFixedRuntimeActive;
@@ -542,6 +550,7 @@ static void apply_fan_curve_tick_once() {
     now = GetTickCount64();
     if (fixedActive) {
         fixedTargetPercent = clamp_percent(g_app.activeFanFixedPercent);
+        fixedLastApplyTickMs = g_app.fanRuntimeLastApplyTickMs;
         if (g_app.fanRuntimeConsecutiveFailures > 0) {
             unsigned int factor = 1u << (g_app.fanRuntimeConsecutiveFailures > 4 ? 4 : g_app.fanRuntimeConsecutiveFailures);
             backoffMs *= factor;
@@ -553,8 +562,8 @@ static void apply_fan_curve_tick_once() {
 
     // Phase 2a: fixed-fan mode — NVML calls are made WITHOUT holding g_appLock.
     if (fixedActive) {
-        bool needsReapply = (g_app.fanRuntimeLastApplyTickMs == 0) ||
-            ((now - g_app.fanRuntimeLastApplyTickMs) >= backoffMs);
+        bool needsReapply = (fixedLastApplyTickMs == 0) ||
+            ((now - fixedLastApplyTickMs) >= backoffMs);
         bool matches = false;
         char detail[128] = {};
         // nvml_manual_fan_matches_target can crash in nvml.dll — NO CS held.
@@ -638,20 +647,12 @@ static void apply_fan_curve_tick_once() {
             driverAutoActive, lastApplyTickMs, consecutiveFailures, now,
             detail, sizeof(detail))) return;
 
-    int targetPercent = fan_curve_interpolate_percent(&activeCurve, currentTempC);
-    if (driverAutoActive || !hasLastAppliedTemp || targetPercent > lastAppliedPercent) {
-        shouldApply = true;
-    } else if (targetPercent < lastAppliedPercent) {
-        int minDrop = activeCurve.hysteresisC;
-        if (minDrop < 0) minDrop = 0;
-        if (currentTempC <= lastAppliedTempC - minDrop) {
-            shouldApply = true;
-        }
-        // If hysteresis blocked the drop, do not let the timed re-apply override it.
-        // The fan will adjust naturally when the temperature drops past the hysteresis
-        // threshold. This prevents the re-apply timer from defeating user-configured
-        // hysteresis smoothing.
-    }
+    const FanCurveTickTarget tickTarget = fan_curve_windows_tick_target(
+        &activeCurve, currentTempC, driverAutoActive,
+        hasLastAppliedTemp, lastAppliedTempC, lastAppliedPercent);
+    const int targetPercent = tickTarget.targetPercent;
+    const int nextAppliedTempC = tickTarget.nextAppliedTempC;
+    shouldApply = tickTarget.shouldApplyImmediately;
     if (!shouldApply) {
         backoffMs = FAN_RUNTIME_REAPPLY_INTERVAL_MS;
         if (consecutiveFailures > 0) {
@@ -664,20 +665,26 @@ static void apply_fan_curve_tick_once() {
         if (timerExpired) {
             bool matches = false;
             // nvml_manual_fan_matches_target can crash — NO CS held.
+            // Verify against the effective targetPercent (which stays at
+            // lastAppliedPercent while hysteresis holds) and preserve
+            // nextAppliedTempC so 15 s checks neither drop speed early nor
+            // walk the hysteresis anchor downward.
             if (nvml_manual_fan_matches_target(targetPercent, &matches, detail, sizeof(detail))) {
                 if (matches) {
                     EnterCriticalSection(&g_appLock);
                     g_app.fanCurveLastAppliedPercent = targetPercent;
-                    g_app.fanCurveLastAppliedTempC = currentTempC;
+                    g_app.fanCurveLastAppliedTempC = nextAppliedTempC;
                     g_app.fanCurveHasLastAppliedTemp = true;
                     mark_fan_runtime_success(now);
                     LeaveCriticalSection(&g_appLock);
                     return;
                 }
-                debug_log("fan curve tick: timed re-apply needed (speed drifted from %d%%, temp=%d)\n", targetPercent, currentTempC);
+                debug_log("fan curve tick: timed re-apply needed (speed drifted from %d%%, temp=%d, hysteresisHeld=%d)\n",
+                    targetPercent, currentTempC, tickTarget.hysteresisHeld ? 1 : 0);
                 shouldApply = true;
             } else {
-                debug_log("fan curve tick: timed re-apply forced (verify read failed)\n");
+                debug_log("fan curve tick: timed re-apply forced (verify read failed, target=%d%%, hysteresisHeld=%d)\n",
+                    targetPercent, tickTarget.hysteresisHeld ? 1 : 0);
                 shouldApply = true;
             }
         }
@@ -699,7 +706,7 @@ static void apply_fan_curve_tick_once() {
     g_app.activeFanMode = FAN_MODE_CURVE;
     g_app.activeFanFixedPercent = targetPercent;
     g_app.fanCurveLastAppliedPercent = targetPercent;
-    g_app.fanCurveLastAppliedTempC = currentTempC;
+    g_app.fanCurveLastAppliedTempC = nextAppliedTempC;
     g_app.fanCurveHasLastAppliedTemp = true;
     bool transitionedFromDriverAuto = g_app.fanCurveDriverAutoActive;
     g_app.fanCurveDriverAutoActive = false;

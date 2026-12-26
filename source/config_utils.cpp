@@ -119,9 +119,11 @@ bool enter_config_storage_lock_for_account(HANDLE accountToken, HANDLE cancelEve
             (unsigned long)GetLastError());
         return false;
     }
+    static volatile LONG64 s_accountAliasSeq = 0;
+    const LONG64 aliasSeq = InterlockedIncrement64(&s_accountAliasSeq);
     wchar_t alias[64] = {};
-    StringCchPrintfW(alias, ARRAY_COUNT(alias), L"GreenCurveConfigAccount-%lu",
-        (unsigned long)GetCurrentThreadId());
+    StringCchPrintfW(alias, ARRAY_COUNT(alias), L"GreenCurveConfigAccount-%lu-%llu",
+        (unsigned long)GetCurrentThreadId(), (unsigned long long)aliasSeq);
     ServicePrivateLockNamespace ns = SERVICE_PRIVATE_LOCK_NAMESPACE_INIT_EX(
         CONFIG_ACCOUNT_LOCK_BOUNDARY, alias, (PSID)accountSid, (PSID)systemSid,
         CONFIG_ACCOUNT_LOCK_LABEL);

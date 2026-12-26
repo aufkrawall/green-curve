@@ -5,6 +5,101 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2026-12-26: Correction pass on the audit fixes after an independent review
+
+All seven review findings were confirmed against the code and fixed at their
+cause. The entry below describes the first pass; where the two differ, this one
+is current, and so are the topic pages.
+
+- Linux Apply/Reset: the rollback result now picks the durable record before
+  anything is written. The first pass wrote UNCERTAIN over an ACTIVE record it
+  had just restored, which left a window and ignored a failing write.
+- Windows restart: a restart request wakes only the main thread. It used to
+  raise the workers' stop event, so a restart taken back by an Apply had already
+  ended the lifecycle worker. The stop decision moved under the runtime lock:
+  taken before it, a restart withdrawn meanwhile became a full stop.
+- Windows helper preparation: one lock and condition variable replace the flag
+  plus event. The updater captures its settings under the config lock, and the
+  load now uses the same lock order.
+- Linux setup: script and binary share one lock file held to the end of the
+  script; a refused removal cleans up nothing.
+- Linux crash log: the handler's descriptor number stays open for the process.
+- TUI: a malformed escape sequence is discarded as a unit. X10 mouse reports and
+  console function keys were found to leak their payload the same way.
+- Tests: the pipe, uninstall, end-of-input and crash-descriptor cases did not
+  run the code they were named for; each was replaced by one that does and that
+  fails against the first pass.
+
+## 2026-12-26: Comprehensive codebase audit fixes across Windows and Linux
+
+- Windows service pipe, impersonation, and locking (`4dd35e5`): worker 0 now
+  claims `FILE_FLAG_FIRST_PIPE_INSTANCE` exclusively before secondary workers
+  start and before readiness is signalled, with watchdog respawn for missing
+  workers; `ScopedPipeClientImpersonation` terminates the service process fail-
+  closed if `RevertToSelf()` fails; `debug_log`, `record_ui_action`, and
+  `debug_log_on_change` now carry compile-time printf format checks (11 format
+  mismatches resolved, plus an auth-pointer format bug in runtime identity);
+  the debug-log file lock initializes via `INIT_ONCE`; account config locks use
+  a per-acquisition atomic suffix on their private namespace alias; and
+  `g_app.configPath` reads plus service user-path publication are synchronized
+  and staged cleanly.
+- Windows service lifecycle, recovery, and state locking (`b42a484`): the
+  watchdog re-checks stop/restart flags at loop top and after clearing
+  `g_serviceStopEvent` on a superseded wake; poisoned-runtime emergency restart
+  coordinates with in-flight or already-prepared helpers via `INIT_ONCE`-backed
+  `g_serviceRestartPrepareDoneEvent` and clears terminal SCM checkpoint/wait-
+  hint fields; `service_lifecycle_inbox_cancel_automatic_work()` preserves PnP,
+  suspend/resume, and logoff events; session-note persistence distinguishes
+  `UNKNOWN_OR_FOREIGN` disk state and retries failed syncs on watchdog ticks;
+  the recovery ledger fails closed on outer mutex acquisition failure; operation
+  record loads reject trailing bytes; and `g_serviceActiveDesired*`, profile
+  metadata, `stop_fan_curve_runtime()` resets, fixed-fan apply timestamps, and
+  pipe response copies synchronize under `g_appLock`.
+- Windows fan hysteresis, NVML/DXGI probes, and SYS/VIDEO sync (`e3ef24b`):
+  `fan_curve_windows_tick_target()` holds the applied duty and anchor
+  temperature across 15 s re-verify ticks while hysteresis blocks a drop;
+  `main_runtime_nvml.cpp` releases its NVML init reference on selection failure;
+  DXGI adapter enumeration loops on `SUCCEEDED(...)`; `nvapi_enum_gpu()` rejects
+  `count > 64`; and `control_state_merge_policy.h` preserves `hasSysClkOffset` /
+  `hasVideoClkOffset` and readback validity into `g_app`.
+- Windows config, profiles, updater, installer, and GUI (`0a75d76`):
+  `config_sections_merge_text()` inserts `\r\n` when preserved INI text lacks a
+  trailing newline and splits parent directories on either `\` or `/`;
+  `copy_preserved_ini_section_keys()` grows dynamically up to 256 KB, fails
+  closed on overflow, and strips `\r`/`\n`; machine slot copies load source
+  slots with `PROFILE_READ_FOR_OWNERSHIP`; updater worker startup captures
+  `requestingSessionId` and snapshots `highestSeenVersion` under
+  `GcUpdateStateLock`; installer scratch DACLs include `OICI`; post-update GUI
+  relaunch drops elevated `TokenElevationTypeFull` tokens to their linked
+  token; logon task names and paths are redacted in diagnostics; and GUI/XBAR/
+  startup-task edge cases are resolved.
+- Linux daemon, crash-log fd safety, fan handback, service removal, and TUI
+  (`64e6ec5`, `aaf3b89`): `SERVICE_CMD_RESET` persists
+  `LINUX_DAEMON_RECORD_UNCERTAIN` on persistence + rollback failure; crash
+  breadcrumbs use process-wide inline slots, `dup3(..., O_CLOEXEC)`, and
+  detach-before-close fd synchronization; `EMFILE`/`ENFILE` without a reserve fd
+  exits cleanly non-zero; `getrandom()` retries `EINTR`; operation loads require
+  exact size; scoped auto-restore retires an unowned fan marker; fan worker
+  timed-waits check `waitResult == 0`; fan ownership latches
+  `HANDBACK_INCOMPLETE` if the in-flight marker store fails and syncs in-memory
+  `handbackAttempts`; VF table bounds overflow fails closed and
+  `setGpcClkVfOffset` verifies via global readback; `linux_service_remove()`
+  acquires `LinuxServiceInstallLock` and `greencurve-setup.sh` removes all three
+  systemd units in its uninstall fallback; `linux_tui_input_policy.h` exits on
+  stdin EOF/fatal read errors and bounds escape/Alt-key/SGR decoding; TUI fan-
+  curve edits refuse invalid temperature bounds and dropping below 2 enabled
+  points; and `export_live()` checks `ferror()` before flushing.
+- Test-fixture fix (`1b2a2b5`): RAII-initialized `g_appLock` ahead of
+  `run_reset_handoff_cases()` in `tests/fan_handback_runtime_tests.cpp` and
+  corrected `SERVICE_OUTCOME_SEVERITY_SUCCESS` in
+  `tests/linux_daemon_state_regression.cpp`.
+- Verification: `python build.py --test`, `python build.py --test --asan`,
+  `python build.py --tidy` (0 new findings), WSL native Linux execution of
+  `linux_setup_tests`, all four Linux fixtures, and the `libstdc++` Linux pure
+  regression harness, plus full plain `python build.py` deliverable build all
+  passed. Hardware GPU, live SCM service, and live installer/updater runs remain
+  software-verified only.
+
 ## 2026-12-24: Follow-ups to the config lock scopes and the cross-boot pause
 
 - Config lock: the service shares no lock with an account's unelevated GUI, so

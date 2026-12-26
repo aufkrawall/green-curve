@@ -328,12 +328,17 @@ int first_generation_roles_reread() {
 // A failed Apply/Reset that started uncertain keeps that state in memory and
 // on disk; before this, a clean rollback cleared it and rewrote ACTIVE intent.
 int failed_operation_keeps_uncertainty() {
-    if (linux_failed_operation_record(true, true) != LINUX_FAILED_OPERATION_KEEP_UNCERTAIN ||
-        linux_failed_operation_record(true, false) != LINUX_FAILED_OPERATION_KEEP_UNCERTAIN)
+    if (linux_failed_operation_record(true, true, true) != LINUX_FAILED_OPERATION_KEEP_UNCERTAIN ||
+        linux_failed_operation_record(true, false, true) != LINUX_FAILED_OPERATION_KEEP_UNCERTAIN)
         return 7590;
-    if (linux_failed_operation_record(false, true) != LINUX_FAILED_OPERATION_RESTORE_ACTIVE ||
-        linux_failed_operation_record(false, false) != LINUX_FAILED_OPERATION_REMOVE_RECORD)
+    if (linux_failed_operation_record(false, true, true) != LINUX_FAILED_OPERATION_RESTORE_ACTIVE ||
+        linux_failed_operation_record(false, false, true) != LINUX_FAILED_OPERATION_REMOVE_RECORD)
         return 7591;
+    // A failed rollback outranks every earlier record.
+    for (bool wasUncertain : {false, true})
+        for (bool hadPrevious : {false, true})
+            if (linux_failed_operation_record(wasUncertain, hadPrevious, false) !=
+                LINUX_FAILED_OPERATION_MARK_UNCERTAIN) return 15139;
     if (!linux_failed_operation_leaves_uncertain(true, true, true)) return 7592;
     if (linux_failed_operation_leaves_uncertain(false, true, true)) return 7593;
     if (!linux_failed_operation_leaves_uncertain(false, false, true) ||

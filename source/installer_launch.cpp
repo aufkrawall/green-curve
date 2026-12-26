@@ -30,8 +30,24 @@ static HANDLE gc_active_user_primary_token(DWORD preferredSessionId) {
         return nullptr;
     }
     GcScopedHandle scopedUser(userToken);
+    HANDLE tokenSource = userToken;
+    GcScopedHandle scopedLinked;
+    TOKEN_ELEVATION_TYPE elevationType = TokenElevationTypeDefault;
+    DWORD infoBytes = 0;
+    if (GetTokenInformation(userToken, TokenElevationType, &elevationType,
+                            sizeof(elevationType), &infoBytes) &&
+        elevationType == TokenElevationTypeFull && !IsTokenRestricted(userToken)) {
+        TOKEN_LINKED_TOKEN linked = {};
+        if (GetTokenInformation(userToken, TokenLinkedToken, &linked,
+                                sizeof(linked), &infoBytes) && linked.LinkedToken) {
+            scopedLinked.reset(linked.LinkedToken);
+            tokenSource = scopedLinked.get();
+            gc_log_step("launch: dropped elevated interactive token to standard linked token for session %lu",
+                        sessionId);
+        }
+    }
     HANDLE primaryToken = nullptr;
-    if (!DuplicateTokenEx(userToken,
+    if (!DuplicateTokenEx(tokenSource,
                           TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY |
                               TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID,
                           nullptr, SecurityImpersonation, TokenPrimary,

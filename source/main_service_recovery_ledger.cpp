@@ -316,7 +316,13 @@ static bool service_record_current_recovery_evidence(
     ServiceRecoveryEvidenceKind kind, ServiceRecoveryEvidenceKey* keyOut = nullptr) {
     if (keyOut) memset(keyOut, 0, sizeof(*keyOut));
     HANDLE mutex = service_acquire_recovery_ledger_mutex();
-    if (!mutex) return false;
+    if (!mutex) {
+        debug_log("recovery ledger: mutex acquisition failed; automatic recovery must fail closed\n");
+        InterlockedExchange(&g_serviceRecoveryLedgerWriteFailed, 1);
+        service_latch_auto_restore_lockout(SERVICE_AUTO_RESTORE_LOCKOUT_TDR_SPAM,
+            "recovery evidence lock acquisition failed");
+        return false;
+    }
     if (!service_recovery_evidence_key_valid(g_serviceCurrentRecoveryEvidence) &&
         !service_new_recovery_evidence_key(&g_serviceCurrentRecoveryEvidence)) {
         debug_log("recovery ledger: random evidence-key generation failed\n");

@@ -42,6 +42,13 @@ Safer automatic restore after Windows or Linux stops unexpectedly, and clearer W
 
 - **Driver hang recovery:** the service could stop with automatic restore switched off, instead of restarting itself, when a stuck driver call returned during its recovery.
 - **Restart detection:** the background service could treat a new Windows boot as the previous one; recovery and crash-handback records now expire with every restart.
+- **Windows fan curve hysteresis:** periodic 15-second fan checks no longer override hysteresis and drop fan speed before temperature passes the threshold.
+- **Auxiliary clock display:** SYS and VIDEO clock offsets now sync into the Windows app and appear in the Auxiliary Clocks dialog alongside XBAR.
+- **Windows driver recovery:** an Apply or Reset during a recovery restart no longer stops the service or switches automatic restore off.
+- **Windows profile saves:** large profiles and configs without a final line break are preserved.
+- **Linux Apply and Reset:** a failure that could not be rolled back no longer reapplies settings at the next start.
+- **Linux setup:** install and uninstall no longer overlap, and uninstall removes all three systemd units. Needs `flock`.
+- **Linux TUI:** broken mouse or escape input can no longer block the keyboard or trigger Apply, a closed terminal exits cleanly, and invalid fan-curve edits are refused.
 
 ### Changed
 
@@ -51,6 +58,7 @@ Safer automatic restore after Windows or Linux stops unexpectedly, and clearer W
 ### Security
 
 - **Background service:** hardened the service's internal synchronization objects and the permissions of its connection to the app.
+- **Windows service and installer:** pipe startup rejects squatted names, failed impersonation revert exits immediately, installer temp folders inherit admin-only ACLs, and post-update relaunch drops elevated tokens.
 
 ## 0.34.0
 

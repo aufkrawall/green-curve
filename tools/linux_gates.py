@@ -358,8 +358,8 @@ def check_debug_log(ctx, require_text, forbid_text):
 
     The daemon cannot log next to its own binary: systemd mounts /usr read-only
     for the unit (ProtectSystem=full), so its log goes to the state directory
-    instead.  The fatal-signal breadcrumb reuses the already-open descriptor,
-    which is why rotation must preserve the descriptor number."""
+    instead.  The fatal-signal breadcrumb writes through one descriptor number the
+    log opens once and never closes."""
     log_h = _p(ctx, "linux_debug_log.h")
     log_cpp = _p(ctx, "linux_debug_log.cpp")
     main_cpp = _p(ctx, "linux_main.cpp")
@@ -369,18 +369,26 @@ def check_debug_log(ctx, require_text, forbid_text):
                  "the debug log path rule is pure and covered by the harness")
     require_text(log_h, "static inline bool linux_debug_log_enabled_for",
                  "the debug enable rule is pure and covered by the harness")
-    require_text(log_cpp, "dup2(fresh, g_fd)",
-                 "log rotation preserves the descriptor the crash handler writes to")
+    require_text(log_cpp, "dup3(fresh, g_fd, O_CLOEXEC)",
+                 "log rotation preserves the descriptor and O_CLOEXEC for the crash handler")
     require_text(log_h, "#define LINUX_DEBUG_LOG_FILE_MODE 0600",
                  "debug logs containing settings and identifiers are owner-only")
     require_text(log_cpp, "if (fchmod(",
                  "pre-existing permissive debug logs are tightened on open")
     require_text(main_cpp, "linux_debug_log_enabled_for(",
                  "debug logging honours [debug] enabled and GREEN_CURVE_DEBUG")
-    require_text(main_cpp, "linux_set_crash_log_fd(linux_debug_log_raw_fd())",
-                 "a fatal signal leaves a breadcrumb in the log file too")
-    require_text(daemon_cpp, "linux_set_crash_log_fd(linux_debug_log_raw_fd())",
-                 "the daemon publishes the log descriptor to its own breadcrumb copy")
+    # The published number is opened once and never closed: a handler on another
+    # thread may already hold it, so nothing may publish the log's own number.
+    ctx.require_text_in_operation(log_cpp, "bool crash_sink_ready_locked(",
+        "linux_set_crash_log_fd(slot);",
+        "a fatal signal leaves a breadcrumb in the log file too, through the lifetime descriptor")
+    ctx.require_order_in_operation(log_cpp, "void close_fd_locked(",
+        "point_crash_sink_locked(-1);", "close(g_fd);",
+        "the crash descriptor leaves the log before the log closes")
+    forbid_text(log_cpp, "close(g_crashFd)", "the crash descriptor is never closed")
+    for path in (main_cpp, daemon_cpp):
+        forbid_text(path, "linux_set_crash_log_fd(",
+                    "only the debug log publishes a crash descriptor")
     require_text(daemon_cpp, "if (!linux_debug_log_is_enabled()) return;",
                  "daemon diagnostics route through the shared debug sink")
     # Per-request lines are summarized, not repeated once per client poll.
@@ -685,6 +693,23 @@ def check_release_packaging(ctx, require_text, forbid_text):
                  "the Linux archive manifest includes the setup script")
     require_text(setup_script, "--service-install",
                  "the setup script defers privileged work to the verified binary path")
+    # Installing and removing are one transaction each, the script's steps
+    # included: script and binary name the same lock and the same refusal.
+    install_files_h = _p(ctx, "linux_service_install_files.h")
+    install_cpp = _p(ctx, "linux_service_install.cpp")
+    for definition, constant in (
+            ('#define GC_SETUP_LOCK_PATH "/run/greencurve-setup.lock"',
+             'SETUP_LOCK_PATH="/run/greencurve-setup.lock"'),
+            ("#define GC_SETUP_LOCK_UNAVAILABLE_EXIT 75", "SETUP_LOCK_UNAVAILABLE=75"),
+            ('#define GC_SETUP_LOCK_FD_ENV "GREENCURVE_SETUP_LOCK_FD"',
+             'GREENCURVE_SETUP_LOCK_FD=9 "$BINARY" --service-remove')):
+        require_text(install_files_h, definition, "the binary's half of the setup lock contract")
+        require_text(setup_script, constant, "the script's half of the setup lock contract")
+    for operation, first_change in (("int linux_service_install(", "validate_install_parent_chain("),
+                                    ("int linux_service_remove(", "run_systemctl(")):
+        ctx.require_order_in_operation(install_cpp, operation,
+            "LinuxServiceInstallLock installLock(GC_SETUP_LOCK_PATH,", first_change,
+            "the setup lock is taken before anything changes")
     require_text(setup_script, "usermod -aG",
                  "the setup script performs the group enrollment the binary refuses to do")
     require_text(setup_script, 'runuser -u "$user" -- sh -c',
@@ -1530,7 +1555,7 @@ _DAEMON_PROCESS_STATICS = frozenset((
     "g_fanWakeMutex", "g_fanWakeCondition", "g_shutdownPipe", "g_daemonServiceInstanceId",
     "g_daemonStateRevision", "g_daemonFanFaultSerial", "g_notifyAddress",
     "g_notifyAddressLength", "g_notifyResolved", "g_watchdogIntervalMs",
-    "g_daemonAdmissionTable"))
+    "g_watchdogPingFailed", "g_daemonAdmissionTable"))
 
 
 _NOT_A_VARIABLE = re.compile(

@@ -218,7 +218,11 @@ bool write_text_file_atomic(const char* path, const std::string& data, char* err
     // failure is a real I/O error that a new name will not cure.
     for (unsigned int attempt = 0; attempt < 16 && !written && !failed; ++attempt) {
         gc_u64 suffix = 0;
-        if (getrandom(&suffix, sizeof(suffix), 0) != (ssize_t)sizeof(suffix)) {
+        ssize_t gotRand = 0;
+        do {
+            gotRand = getrandom(&suffix, sizeof(suffix), 0);
+        } while (gotRand < 0 && errno == EINTR);
+        if (gotRand != (ssize_t)sizeof(suffix)) {
             set_message(err, errSize, "Cannot generate a temp name (%s)", strerror(errno));
             break;
         }

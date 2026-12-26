@@ -293,3 +293,11 @@ static bool service_mutation_preconditions_match(const ServiceRequest* request,
     }
     return true;
 }
+
+static void service_copy_active_state_for_response(ServiceResponse* response) {
+    if (!response) return;
+    EnterCriticalSection(&g_appLock);
+    if (g_serviceHasActiveDesired) response->desired = g_serviceActiveDesired;
+    if (g_serviceControlStateValid) response->controlState = g_serviceControlState;
+    LeaveCriticalSection(&g_appLock);
+}

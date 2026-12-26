@@ -237,17 +237,23 @@ static int daemon_serve_until_stopped(LinuxGpuController& ctl, int srv) {
                 continue;
             }
             if (disposition == DAEMON_ACCEPT_RECLAIM_FD) {
-                dlog("daemon: accept() hit descriptor exhaustion (%s); reclaiming reserve\n",
-                     strerror(acceptErrno));
                 if (reservedFd >= 0) {
+                    dlog("daemon: accept() hit descriptor exhaustion (%s); reclaiming reserve\n",
+                         strerror(acceptErrno));
                     close(reservedFd);
+                    reservedFd = -1;
                     int drained = accept(srv, nullptr, nullptr);
                     if (drained >= 0) close(drained);
-                    // Reopen unconditionally; -1 here simply means the next
-                    // exhaustion is handled without a reserve.
                     reservedFd = open("/dev/null", O_RDONLY | O_CLOEXEC);
+                    if (drained >= 0 || reservedFd >= 0) continue;
                 }
-                continue;
+                // Without a reserve descriptor (or if reclaiming did not clear
+                // the pending socket), looping on POLLIN would spin at 100% CPU
+                // and flood the journal; exit non-zero so systemd restarts cleanly.
+                dlog("daemon: accept() descriptor exhaustion (%s) unrecoverable without reserve; exiting\n",
+                     strerror(acceptErrno));
+                exitStatus = 1;
+                break;
             }
             dlog("daemon: accept() failed fatally: %s\n", strerror(acceptErrno));
             exitStatus = 1;

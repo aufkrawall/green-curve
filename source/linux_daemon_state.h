@@ -23,14 +23,19 @@ enum LinuxDaemonRecordState : gc_u32 {
 // What a failed explicit Apply/Reset puts back on disk. A state that was
 // already uncertain stays UNCERTAIN: rewriting the last intent as ACTIVE would
 // let the next start replay settings nobody proved are what the GPU holds.
+// A failed hardware rollback decides first: no earlier record describes the GPU
+// any more, so none of them may be published again, not even for the moment
+// before an UNCERTAIN write replaces it.
 enum LinuxFailedOperationRecord {
     LINUX_FAILED_OPERATION_REMOVE_RECORD = 0,
     LINUX_FAILED_OPERATION_RESTORE_ACTIVE,
     LINUX_FAILED_OPERATION_KEEP_UNCERTAIN,
+    LINUX_FAILED_OPERATION_MARK_UNCERTAIN,
 };
 
 static inline LinuxFailedOperationRecord linux_failed_operation_record(
-    bool wasUncertain, bool hadPrevious) {
+    bool wasUncertain, bool hadPrevious, bool rollbackOk) {
+    if (!rollbackOk) return LINUX_FAILED_OPERATION_MARK_UNCERTAIN;
     if (wasUncertain) return LINUX_FAILED_OPERATION_KEEP_UNCERTAIN;
     return hadPrevious ? LINUX_FAILED_OPERATION_RESTORE_ACTIVE
                        : LINUX_FAILED_OPERATION_REMOVE_RECORD;

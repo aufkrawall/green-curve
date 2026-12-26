@@ -3,6 +3,7 @@
 // Execute the ClkDomains read logging with a fake driver: one-shot reads log
 // every refusal, a polled reader logs a repeated refusal once.
 #include "app_shared.h"
+#include "control_state_merge_policy.h"
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -131,5 +132,45 @@ int run_xbar_read_log_tests() {
     xbar_read_outcome_key(&snap, key, sizeof(key));
     if (std::strcmp(key, "refusal=1 request=0x00000000 response=0x00000000 statuses=-5"))
         return 7739;
+
+    // 7740: aux-only ControlState updates (XBAR / SYS / VIDEO) are non-empty.
+    {
+        ControlState empty = {};
+        empty.valid = true;
+        if (control_state_has_any_domain(&empty)) return 7740;
+        ControlState sysOnly = empty;
+        sysOnly.hasSysClkOffset = true;
+        sysOnly.sysClkOffsetKhz = 90000;
+        sysOnly.sysClkOffsetReadbackValid = true;
+        ControlState videoOnly = empty;
+        videoOnly.hasVideoClkOffset = true;
+        videoOnly.videoClkOffsetKhz = -45000;
+        videoOnly.videoClkOffsetReadbackValid = true;
+        if (!control_state_has_any_domain(&sysOnly) ||
+            !control_state_has_any_domain(&videoOnly)) return 7740;
+
+        // 7741: merging SYS and VIDEO updates preserves prior domains and
+        // publishes both offsets and their readback-valid flags.
+        ControlState base = {};
+        base.valid = true;
+        base.hasGpuOffset = true;
+        base.gpuOffsetMHz = 120;
+        base.gpuOffsetReadbackValid = true;
+        base.hasXbarOffset = true;
+        base.xbarOffsetKhz = 60000;
+        base.xbarOffsetReadbackValid = true;
+        ControlState merged = {};
+        if (!control_state_merge_update(true, &base, &sysOnly, &merged) ||
+            !merged.hasGpuOffset || merged.gpuOffsetMHz != 120 ||
+            !merged.hasXbarOffset || merged.xbarOffsetKhz != 60000 ||
+            !merged.hasSysClkOffset || merged.sysClkOffsetKhz != 90000 ||
+            !merged.sysClkOffsetReadbackValid) return 7741;
+
+        ControlState merged2 = {};
+        if (!control_state_merge_update(true, &merged, &videoOnly, &merged2) ||
+            !merged2.hasSysClkOffset || merged2.sysClkOffsetKhz != 90000 ||
+            !merged2.hasVideoClkOffset || merged2.videoClkOffsetKhz != -45000 ||
+            !merged2.videoClkOffsetReadbackValid) return 7742;
+    }
     return 0;
 }

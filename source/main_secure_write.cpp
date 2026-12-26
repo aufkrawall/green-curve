@@ -174,8 +174,9 @@ static bool write_text_file_atomic_service_scoped(const char* path, const char* 
         set_message(err, errSize, "Path is too long");
         return false;
     }
-    char* lastSlash = strrchr(parentDir, '\\');
-    if (!lastSlash) lastSlash = strrchr(parentDir, '/');
+    char* lastBackslash = strrchr(parentDir, '\\');
+    char* lastFwdSlash = strrchr(parentDir, '/');
+    char* lastSlash = (!lastBackslash || (lastFwdSlash && lastFwdSlash > lastBackslash)) ? lastFwdSlash : lastBackslash;
     if (lastSlash) *lastSlash = 0;
     // Keep the verified directory object pinned for the path-based write and
     // finalize sequence. In particular, do not share DELETE: allowing it would
@@ -307,13 +308,7 @@ static bool write_text_file_atomic_service(const char* path, const char* data, s
         path, data, dataSize, GC_SERVICE_WRITE_CALLER_PROFILE, err, errSize);
 }
 
-static bool section_should_be_preserved(const char* line, const char* const* replaceSections, int replaceCount) {
-    if (!line || line[0] != '[') return true;
-    for (int i = 0; i < replaceCount; i++) {
-        if (config_section_header_matches_ascii(line, replaceSections[i])) return false;
-    }
-    return true;
-}
+#include "config_sections_merge.h"
 
 // `newSectionsData` is already on-disk encoded (write_config_sections_atomic).
 static bool write_config_sections_atomic_encoded(const char* path, const char* newSectionsData, const char* const* replaceSections, int replaceCount, char* err, size_t errSize) {
@@ -393,83 +388,15 @@ static bool write_config_sections_atomic_encoded(const char* path, const char* n
     }
 
     size_t newSectionsSize = strlen(newSectionsData);
-    size_t outCapacity = preservedSize + newSectionsSize + 256;
-    char* out = (char*)malloc(outCapacity);
-    if (!out) {
-        free(preserved);
+    char* out = nullptr;
+    size_t outUsed = 0;
+    bool built = config_sections_merge_text(preserved, preservedSize,
+        newSectionsData, newSectionsSize, replaceSections, replaceCount,
+        &out, &outUsed);
+    free(preserved);
+    if (!built) {
         set_message(err, errSize, "Out of memory building config");
         return false;
-    }
-    size_t outUsed = 0;
-
-    auto appendOut = [&](const char* data, size_t len) -> bool {
-        if (outUsed + len + 1 > outCapacity) {
-            size_t newCap = outCapacity * 2 + len + 256;
-            char* tmp = (char*)realloc(out, newCap);
-            if (!tmp) return false;
-            out = tmp;
-            outCapacity = newCap;
-        }
-        memcpy(out + outUsed, data, len);
-        outUsed += len;
-        return true;
-    };
-
-    // Copy preserved content, skipping replaced sections.
-    if (preserved && preservedSize > 0) {
-        const char* p = preserved;
-        while (*p) {
-            const char* end = p;
-            while (*end && *end != '\r' && *end != '\n') end++;
-            size_t lineLen = end - p;
-
-            if (p[0] == '[' && section_should_be_preserved(p, replaceSections, replaceCount)) {
-                // Copy this line and all subsequent lines until next section.
-                if (!appendOut(p, lineLen)) { free(preserved); free(out); return false; }
-                if (*end == '\r') { if (!appendOut("\r", 1)) { free(preserved); free(out); return false; } end++; }
-                if (*end == '\n') { if (!appendOut("\n", 1)) { free(preserved); free(out); return false; } end++; }
-                p = end;
-                while (*p) {
-                    const char* nextEnd = p;
-                    while (*nextEnd && *nextEnd != '\r' && *nextEnd != '\n') nextEnd++;
-                    if (p[0] == '[') break;
-                    if (!appendOut(p, nextEnd - p)) { free(preserved); free(out); return false; }
-                    if (*nextEnd == '\r') { if (!appendOut("\r", 1)) { free(preserved); free(out); return false; } nextEnd++; }
-                    if (*nextEnd == '\n') { if (!appendOut("\n", 1)) { free(preserved); free(out); return false; } nextEnd++; }
-                    p = nextEnd;
-                }
-            } else {
-                // Skip this line (belongs to a replaced section or is not a section header).
-                if (p[0] == '[') {
-                    // Skip entire section.
-                    if (*end == '\r') end++;
-                    if (*end == '\n') end++;
-                    p = end;
-                    while (*p) {
-                        const char* nextEnd = p;
-                        while (*nextEnd && *nextEnd != '\r' && *nextEnd != '\n') nextEnd++;
-                        if (p[0] == '[') break;
-                        if (*nextEnd == '\r') nextEnd++;
-                        if (*nextEnd == '\n') nextEnd++;
-                        p = nextEnd;
-                    }
-                } else {
-                    // Normal line outside any replaced section - copy it.
-                    if (!appendOut(p, lineLen)) { free(preserved); free(out); return false; }
-                    if (*end == '\r') { if (!appendOut("\r", 1)) { free(preserved); free(out); return false; } end++; }
-                    if (*end == '\n') { if (!appendOut("\n", 1)) { free(preserved); free(out); return false; } end++; }
-                    p = end;
-                }
-            }
-        }
-    }
-
-    free(preserved);
-
-    // Append new sections.
-    if (!appendOut(newSectionsData, newSectionsSize)) { free(out); return false; }
-    if (outUsed == 0 || out[outUsed - 1] != '\n') {
-        if (!appendOut("\r\n", 2)) { free(out); return false; }
     }
 
     bool ok = write_text_file_atomic(path, out, outUsed, err, errSize);

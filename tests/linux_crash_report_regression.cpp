@@ -26,6 +26,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,15 +38,8 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-// linux_crash_report.cpp logs through the shared debug sink; the fixture only
-// needs the calls to be harmless, not to produce a log.
-void linux_debug_logf(const char* fmt, ...)
-#if defined(__GNUC__)
-    __attribute__((format(printf, 1, 2)))
-#endif
-    ;
-void linux_debug_logf(const char* fmt, ...) { (void)fmt; }
-
+// The production debug log: it owns the descriptor the crash handler writes to.
+#include "linux_debug_log.cpp"
 #include "linux_crash_report.cpp"
 
 namespace {
@@ -423,6 +417,111 @@ void test_clean_exit_and_exec_leave_nothing() {
     expect(count_reports(nullptr) == 0, "a SIGKILLed process leaves no report behind");
 }
 
+// ---------------------------------------------------------------------------
+// The debug log's crash descriptor (linux_debug_log.cpp, the production file)
+// ---------------------------------------------------------------------------
+
+const int kVictimFiles = 32;
+
+long long file_size(const char* path) {
+    struct stat info = {};
+    return stat(path, &info) == 0 ? (long long)info.st_size : -1;
+}
+
+// Opens enough files to take every low descriptor number a close released.
+void open_victims(int (&victims)[kVictimFiles]) {
+    for (int i = 0; i < kVictimFiles; ++i) {
+        char path[1024] = {};
+        gc_snprintf(path, sizeof(path), "%s/victim-%d", g_root, i);
+        victims[i] = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+        expect(victims[i] >= 0, "opening an unrelated file");
+    }
+}
+long long close_victims(int (&victims)[kVictimFiles]) {
+    long long bytes = 0;
+    for (int i = 0; i < kVictimFiles; ++i) {
+        struct stat info = {};
+        if (fstat(victims[i], &info) == 0) bytes += (long long)info.st_size;
+        close(victims[i]);
+    }
+    return bytes;
+}
+
+// A handler on another thread reads the published number once and writes to it
+// later. `held` is that copy: whatever the log did in between, the write must
+// reach the current log or nothing, never a file that reused the number.
+void test_held_crash_descriptor_never_reaches_another_file() {
+    static const char kLate[] = "late crash line\n";
+    char logPath[1024] = {};
+    gc_snprintf(logPath, sizeof(logPath), "%s/%s", g_root, LINUX_DEBUG_LOG_FILE_NAME);
+    linux_debug_log_set_enabled(true);
+    linux_debug_log_configure(g_configPath, false, "regression");
+    const int held = (int)gc_crash_log_fd_slot();
+    expect(held > STDERR_FILENO, "opening the log publishes a crash descriptor");
+    long long before = file_size(logPath);
+    gc_signal_safe_write_fd(held, kLate, sizeof(kLate) - 1);
+    expect(before > 0 && file_size(logPath) == before + (long long)sizeof(kLate) - 1,
+           "the crash descriptor writes to the open log");
+
+    linux_debug_log_close();
+    int victims[kVictimFiles] = {};
+    open_victims(victims);
+    before = file_size(logPath);
+    gc_signal_safe_write_fd(held, kLate, sizeof(kLate) - 1);
+    expect(file_size(logPath) == before, "a closed log receives nothing more");
+    expect(close_victims(victims) == 0,
+           "a descriptor number held across the close reaches no unrelated file");
+
+    linux_debug_logf("reopened");
+    expect((int)gc_crash_log_fd_slot() == held, "the number stays the same for the process");
+    before = file_size(logPath);
+    gc_signal_safe_write_fd(held, kLate, sizeof(kLate) - 1);
+    expect(file_size(logPath) == before + (long long)sizeof(kLate) - 1,
+           "a reopened log is reached through the held number");
+
+    // Past the limit the next line rotates; the held number follows the log.
+    expect(truncate(logPath, LINUX_DEBUG_LOG_MAX_BYTES) == 0, "growing the log to its limit");
+    linux_debug_logf("rotates");
+    before = file_size(logPath);
+    gc_signal_safe_write_fd(held, kLate, sizeof(kLate) - 1);
+    expect(before >= 0 && before < LINUX_DEBUG_LOG_MAX_BYTES &&
+               file_size(logPath) == before + (long long)sizeof(kLate) - 1,
+           "the held number follows the log across a rotation");
+    expect((fcntl(held, F_GETFD) & FD_CLOEXEC) != 0,
+           "the crash descriptor stays close-on-exec");
+}
+
+// The same property with a real second thread: it writes through the number it
+// read at the start for as long as the main thread cycles the log. Bounded by
+// the cycle count, not by time.
+volatile sig_atomic_t g_writerStop = 0;
+void* late_writer(void* argument) {
+    const int held = *(const int*)argument;
+    while (!__atomic_load_n(&g_writerStop, __ATOMIC_ACQUIRE))
+        gc_signal_safe_write_fd(held, "x", 1);
+    return nullptr;
+}
+void test_concurrent_log_cycles_never_expose_another_file() {
+    int held = (int)gc_crash_log_fd_slot();
+    pthread_t writer = {};
+    if (pthread_create(&writer, nullptr, late_writer, &held) != 0) {
+        fail("starting the late writer");
+        return;
+    }
+    long long leaked = 0;
+    for (int cycle = 0; cycle < 200; ++cycle) {
+        linux_debug_log_close();
+        int victims[kVictimFiles] = {};
+        open_victims(victims);
+        leaked += close_victims(victims);
+        linux_debug_logf("cycle %d", cycle);
+    }
+    __atomic_store_n(&g_writerStop, 1, __ATOMIC_RELEASE);
+    pthread_join(writer, nullptr);
+    expect(leaked == 0, "no unrelated file is written while the log cycles");
+    linux_debug_log_set_enabled(false);
+}
+
 } // namespace
 
 int main() {
@@ -436,6 +535,8 @@ int main() {
     test_rotation_keeps_newest();
     test_real_crash_writes_report();
     test_clean_exit_and_exec_leave_nothing();
+    test_held_crash_descriptor_never_reaches_another_file();
+    test_concurrent_log_cycles_never_expose_another_file();
     remove_root();
     if (g_failures != 0) {
         fprintf(stderr, "Linux crash report regression FAILED (%d)\n", g_failures);

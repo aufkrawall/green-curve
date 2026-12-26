@@ -21,6 +21,7 @@
 #include "fan_curve.h"
 #include "service_boot_session_policy.h"
 #include "ownership_handback_policy.h"
+#include "service_lifecycle_policy.h"
 #if defined(_WIN32)
 #include "service_boot_session_win32.h"
 #endif
@@ -162,8 +163,105 @@ static int run_session_note_cases() {
     // 14989: the names used by the log lines.
     if (strcmp(service_session_note_name(SERVICE_SESSION_NOTE_NONE), "none") != 0 ||
         strcmp(service_session_note_name(SERVICE_SESSION_NOTE_SUSPENDED), "suspended") != 0 ||
-        strcmp(service_session_note_name(SERVICE_SESSION_NOTE_SHUTTING_DOWN), "shutting-down") != 0)
+        strcmp(service_session_note_name(SERVICE_SESSION_NOTE_SHUTTING_DOWN), "shutting-down") != 0 ||
+        strcmp(service_session_note_disk_state_name(SERVICE_SESSION_NOTE_DISK_UNKNOWN_OR_FOREIGN),
+               "unknown-or-foreign") != 0)
         return 14989;
+
+    // 14990: a foreign-boot, corrupt, or unreadable session note on disk is
+    // NEVER mistaken for a valid current-boot note: suspend/shutdown must
+    // overwrite it (STORE) and a running session must delete it (REMOVE).
+    {
+        if (service_session_note_action_for_disk(
+                SERVICE_SESSION_NOTE_NONE,
+                SERVICE_SESSION_NOTE_DISK_UNKNOWN_OR_FOREIGN, true) !=
+                SERVICE_SESSION_NOTE_REMOVE ||
+            service_session_note_action_for_disk(
+                SERVICE_SESSION_NOTE_SUSPENDED,
+                SERVICE_SESSION_NOTE_DISK_UNKNOWN_OR_FOREIGN, false) !=
+                SERVICE_SESSION_NOTE_REMOVE ||
+            service_session_note_action_for_disk(
+                SERVICE_SESSION_NOTE_SUSPENDED,
+                SERVICE_SESSION_NOTE_DISK_UNKNOWN_OR_FOREIGN, true) !=
+                SERVICE_SESSION_NOTE_STORE ||
+            service_session_note_action_for_disk(
+                SERVICE_SESSION_NOTE_SHUTTING_DOWN,
+                SERVICE_SESSION_NOTE_DISK_UNKNOWN_OR_FOREIGN, true) !=
+                SERVICE_SESSION_NOTE_STORE)
+            return 14990;
+    }
+
+    // 14991: startup disk-state classification distinguishes current-boot notes
+    // from previous-boot, corrupt, unreadable, and absent files.
+    {
+        const ServiceBootIdentity bootA = token_from(60);
+        const ServiceBootIdentity bootB = token_from(61);
+        ServiceSessionNoteRecord recA = {};
+        service_session_note_initialize(&recA, SERVICE_SESSION_NOTE_SUSPENDED, bootA);
+        if (service_session_note_disk_state_from_startup(false, false, recA, true, bootB) !=
+                SERVICE_SESSION_NOTE_DISK_ABSENT ||
+            service_session_note_disk_state_from_startup(true, false, recA, true, bootB) !=
+                SERVICE_SESSION_NOTE_DISK_UNKNOWN_OR_FOREIGN ||
+            service_session_note_disk_state_from_startup(true, true, recA, true, bootB) !=
+                SERVICE_SESSION_NOTE_DISK_UNKNOWN_OR_FOREIGN ||
+            service_session_note_disk_state_from_startup(true, true, recA, false, bootA) !=
+                SERVICE_SESSION_NOTE_DISK_UNKNOWN_OR_FOREIGN ||
+            service_session_note_disk_state_from_startup(true, true, recA, true, bootA) !=
+                SERVICE_SESSION_NOTE_DISK_CURRENT_SUSPENDED)
+            return 14991;
+    }
+
+    // 14992: cancelling automatic lifecycle work clears logon/readiness fields
+    // without wiping pending selected-GPU PnP, suspend/resume diagnostics, or
+    // session logoff events.
+    {
+        const gc_u32 kLogoff = 6u;
+        const gc_u32 kLogon = 5u;
+        ServiceLifecycleInbox inbox = {};
+        inbox.sessionEventPending = true;
+        inbox.sessionEventType = kLogon;
+        inbox.sessionEventSessionId = 2u;
+        inbox.logonSessionEventPending = true;
+        inbox.logonSessionEventSessionId = 2u;
+        inbox.logoffPending = true;
+        inbox.logoffSessionId = 1u;
+        inbox.unresolvedLogonPending = true;
+        inbox.unresolvedLogonSessionId = 2u;
+        inbox.unresolvedLogonTrigger = SERVICE_LIFECYCLE_TRIGGER_WTS_LOGON;
+        inbox.taskHandoffPending = true;
+        inbox.taskHandoffIdentity.valid = 1;
+        inbox.prerequisiteSignalPending = true;
+        inbox.devnodesChangedPending = true;
+        inbox.selectedGpuRemovalPending = true;
+        inbox.selectedGpuArrivalPending = true;
+        inbox.suspendDiagnosticPending = true;
+        inbox.suspendDiagnosticGeneration = 9u;
+        inbox.resumeDiagnosticPending = true;
+        inbox.resumeDiagnosticGeneration = 9u;
+        inbox.resumeDiagnosticWake = true;
+        memcpy(inbox.prerequisiteReason, "ready", 6);
+
+        service_lifecycle_inbox_cancel_automatic_work(&inbox, kLogoff);
+        if (inbox.sessionEventPending || inbox.logonSessionEventPending ||
+            inbox.unresolvedLogonPending || inbox.taskHandoffPending ||
+            inbox.taskHandoffIdentity.valid || inbox.prerequisiteSignalPending ||
+            inbox.devnodesChangedPending || inbox.prerequisiteReason[0] != 0)
+            return 14992;
+        if (!inbox.logoffPending || inbox.logoffSessionId != 1u ||
+            !inbox.selectedGpuRemovalPending || !inbox.selectedGpuArrivalPending ||
+            !inbox.suspendDiagnosticPending || inbox.suspendDiagnosticGeneration != 9u ||
+            !inbox.resumeDiagnosticPending || inbox.resumeDiagnosticGeneration != 9u ||
+            !inbox.resumeDiagnosticWake)
+            return 14992;
+        // A pending LOGOFF in sessionEventPending also survives cancellation.
+        inbox.sessionEventPending = true;
+        inbox.sessionEventType = kLogoff;
+        inbox.sessionEventSessionId = 3u;
+        service_lifecycle_inbox_cancel_automatic_work(&inbox, kLogoff);
+        if (!inbox.sessionEventPending || inbox.sessionEventType != kLogoff ||
+            inbox.sessionEventSessionId != 3u)
+            return 14992;
+    }
     return 0;
 }
 

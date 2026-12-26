@@ -157,6 +157,7 @@
 #if defined(_WIN32)
 #define debug_log_on_change(fmt, ...) \
     do { \
+        if (false) debug_log(fmt, ##__VA_ARGS__); \
         static char s_dbgOnChangePrev__[256]; \
         char dbgOnChangeCur__[256]; \
         StringCchPrintfA(dbgOnChangeCur__, sizeof(dbgOnChangeCur__), fmt, ##__VA_ARGS__); \

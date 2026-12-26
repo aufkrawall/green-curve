@@ -296,6 +296,8 @@ static void daemon_fan_ownership_run_handback(LinuxGpuController& ctl, LinuxFanO
                                           err, sizeof(err))) {
         dlog("daemon fan ownership: in-flight record failed (%s); not writing "
              "(an unguarded handback could loop)\n", err[0] ? err : "unknown");
+        daemon_fan_ownership_latch_incomplete(ctl,
+            "the fan handback marker could not be saved before returning the fan");
         return;
     }
     ctl.fanOwnershipRecord = inFlight;
@@ -316,8 +318,13 @@ static void daemon_fan_ownership_run_handback(LinuxGpuController& ctl, LinuxFanO
         // Survived but refused: this attempt returned, so it does not count as
         // one that died; the next start may try again.  Tell clients now.
         inFlight.handbackAttempts = 0u;
-        linux_fan_ownership_marker_store(GC_DAEMON_FAN_MARKER_FILE, &inFlight,
-                                         err, sizeof(err));
+        if (linux_fan_ownership_marker_store(GC_DAEMON_FAN_MARKER_FILE, &inFlight,
+                                             err, sizeof(err))) {
+            ctl.fanOwnershipRecord = inFlight;
+        } else {
+            dlog("daemon fan ownership: could not reset handback attempt counter (%s)\n",
+                 err[0] ? err : "unknown");
+        }
         daemon_fan_ownership_latch_incomplete(ctl,
             "the driver refused to take the fan back after an unexpected stop");
     }

@@ -104,11 +104,6 @@ void linux_debug_log_set_stderr_mirror(bool mirror);
 // The active log path, or "" when logging is disabled/unresolved.
 const char* linux_debug_log_path();
 
-// Raw append descriptor for the log file, or -1 when it is not open.  Exposed
-// so the fatal-signal breadcrumb can write(2) into it without formatting or
-// locking anything (linux_crash_breadcrumb.h).
-int linux_debug_log_raw_fd();
-
 void linux_debug_logf(const char* fmt, ...)
 #if defined(__GNUC__)
     __attribute__((format(printf, 1, 2)))

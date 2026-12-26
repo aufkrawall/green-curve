@@ -108,7 +108,11 @@ static bool store_record_atomic(const char* path, const void* record,
     bool stored = false;
     for (unsigned int attempt = 0; attempt < 16 && !stored; ++attempt) {
         gc_u64 suffix = 0;
-        if (getrandom(&suffix, sizeof(suffix), 0) != (ssize_t)sizeof(suffix)) {
+        ssize_t gotRand = 0;
+        do {
+            gotRand = getrandom(&suffix, sizeof(suffix), 0);
+        } while (gotRand < 0 && errno == EINTR);
+        if (gotRand != (ssize_t)sizeof(suffix)) {
             gc_snprintf(err, errSize, "cannot generate daemon %s temp name: %s",
                         label, strerror(errno));
             break;
@@ -719,6 +723,7 @@ bool linux_daemon_operation_load(const char* path,
     bool ok = fstat(fd, &status) == 0 && S_ISREG(status.st_mode) &&
         status.st_uid == 0 && status.st_nlink == 1 &&
         (status.st_mode & 0077) == 0 &&
+        status.st_size == (off_t)sizeof(loaded) &&
         gc_read_record(::read, fd, &loaded, sizeof(loaded)) == (ssize_t)sizeof(loaded) &&
         linux_daemon_operation_valid(&loaded);
     close(fd);

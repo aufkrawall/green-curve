@@ -91,8 +91,10 @@ static void xbar_dialog_sync_controls() {
     }
 
     char buf[128] = {};
-    if (!xbarSupported) {
-        StringCchPrintfA(buf, 128, "XBAR not available on this GPU / driver");
+    const bool anyAuxSupported =
+        xbarSupported || g_app.sysClkProbeValid || g_app.videoClkProbeValid;
+    if (!anyAuxSupported) {
+        StringCchPrintfA(buf, 128, "Auxiliary clocks not available on this GPU / driver");
         SetWindowTextA(g_xbarDialog.hCurrentLabel, buf);
         SetWindowTextA(g_xbarDialog.hMeasuredLabel, "");
         EnableWindow(g_xbarDialog.hOffsetEdit, FALSE);
@@ -103,8 +105,8 @@ static void xbar_dialog_sync_controls() {
         EnableWindow(g_xbarDialog.hResetBtn, FALSE);
         return;
     }
-    EnableWindow(g_xbarDialog.hOffsetEdit, TRUE);
-    EnableWindow(g_xbarDialog.hMsvddEdit, TRUE);
+    EnableWindow(g_xbarDialog.hOffsetEdit, xbarSupported ? TRUE : FALSE);
+    EnableWindow(g_xbarDialog.hMsvddEdit, xbarSupported ? TRUE : FALSE);
     EnableWindow(g_xbarDialog.hSysEdit, g_app.sysClkProbeValid ? TRUE : FALSE);
     if (g_xbarDialog.hVideoEdit)
         EnableWindow(g_xbarDialog.hVideoEdit, g_app.videoClkProbeValid ? TRUE : FALSE);
@@ -133,8 +135,9 @@ static void xbar_dialog_sync_controls() {
         } else {
             pendingSysKhz = g_app.guiSysClkOffsetKhz;
         }
-    } else if (pendingSysKhz == 0 && appliedSysKhz != 0) {
-        pendingSysKhz = appliedSysKhz;
+    } else {
+        pendingSysKhz = g_app.guiSysClkOffsetKhz;
+        if (pendingSysKhz == 0 && appliedSysKhz != 0) pendingSysKhz = appliedSysKhz;
     }
     begin_programmatic_edit_update();
     StringCchPrintfA(buf, 32, "%d", pendingSysKhz / 1000);
@@ -154,6 +157,9 @@ static void xbar_dialog_sync_controls() {
             } else {
                 pendingVideoKhz = g_app.guiVideoClkOffsetKhz;
             }
+        } else {
+            pendingVideoKhz = g_app.guiVideoClkOffsetKhz;
+            if (pendingVideoKhz == 0 && appliedVideoKhz != 0) pendingVideoKhz = appliedVideoKhz;
         }
         char vbuf[32] = {};
         begin_programmatic_edit_update();
@@ -598,10 +604,11 @@ static void open_xbar_dialog() {
         "Click Apply Changes in the main window to apply.",
     };
     for (int i = 0; i < 5; i++) {
-        CreateWindowExA(0, "STATIC", hintLines[i],
+        HWND hintLbl = CreateWindowExA(0, "STATIC", hintLines[i],
             WS_CHILD | WS_VISIBLE | SS_LEFT,
             margin, y4 + i*dp(16), clientW - margin*2, dp(16),
             g_xbarDialog.hwnd, nullptr, g_app.hInst, nullptr);
+        if (hintLbl) SendMessageA(hintLbl, WM_SETFONT, (WPARAM)hFont, TRUE);
     }
 
     // Buttons at bottom

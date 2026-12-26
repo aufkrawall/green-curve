@@ -460,33 +460,50 @@ static bool service_launch_controlled_restart_helper(const char* nonceHex,
     return true;
 }
 
+// `busyWaitMs` bounds the wait for a preparation another thread has in flight;
+// its live helper is then reused instead of failing this request.
 static bool service_prepare_controlled_restart(const char* reason,
-    char* err, size_t errSize) {
-    if (InterlockedCompareExchange(&g_serviceRestartPreparing, 1, 0) != 0) {
+    char* err, size_t errSize, DWORD busyWaitMs) {
+    if (!service_restart_preparation_begin(&g_serviceRestartPreparation, busyWaitMs)) {
+        debug_log("controlled recovery: another preparation is still in flight after %lu ms\n",
+            (unsigned long)busyWaitMs);
         set_message(err, errSize, "A controlled restart is already being prepared");
         return false;
     }
+    auto finish_preparing = [] {
+        service_restart_preparation_end(&g_serviceRestartPreparation);
+    };
     if (InterlockedExchangeAdd(&g_serviceExternalStopRequested, 0) != 0) {
-        InterlockedExchange(&g_serviceRestartPreparing, 0);
+        finish_preparing();
         set_message(err, errSize,
             "External SCM stop/shutdown superseded controlled recovery");
         return false;
     }
+    if (InterlockedExchangeAdd(&g_serviceRestartRequested, 0) != 0 &&
+        service_has_live_restart_helper()) {
+        debug_log("controlled recovery: reusing already-armed live recovery helper\n");
+        finish_preparing();
+        return true;
+    }
+    service_replace_restart_helper_handle(nullptr);
     char nonceHex[SERVICE_CONTROLLED_RECOVERY_NONCE_HEX_CHARS + 1] = {};
+    HANDLE launchedHelper = nullptr;
     if (!service_create_controlled_recovery_authorization(reason,
             nonceHex, sizeof(nonceHex)) ||
         !service_launch_controlled_restart_helper(nonceHex,
-            &g_serviceRestartHelperProcess, err, errSize)) {
+            &launchedHelper, err, errSize)) {
         service_clear_controlled_recovery_files();
         service_abandon_current_recovery_evidence();
         InterlockedExchange(&g_serviceRestartRequested, 0);
-        InterlockedExchange(&g_serviceRestartPreparing, 0);
+        finish_preparing();
         SecureZeroMemory(nonceHex, sizeof(nonceHex));
         return false;
     }
+    service_replace_restart_helper_handle(launchedHelper);
     if (InterlockedExchangeAdd(&g_serviceExternalStopRequested, 0) != 0) {
         service_abort_controlled_restart(
             "external SCM stop/shutdown arrived during helper preparation");
+        finish_preparing();
         SecureZeroMemory(nonceHex, sizeof(nonceHex));
         set_message(err, errSize,
             "External SCM stop/shutdown superseded controlled recovery");
@@ -495,7 +512,7 @@ static bool service_prepare_controlled_restart(const char* reason,
     service_record_restart_event(); // coalesces with authorization evidence
     SecureZeroMemory(nonceHex, sizeof(nonceHex));
     InterlockedExchange(&g_serviceRestartRequested, 1);
-    InterlockedExchange(&g_serviceRestartPreparing, 0);
+    finish_preparing();
     return true;
 }
 
@@ -524,10 +541,10 @@ static bool service_prepare_controlled_restart(const char* reason,
             SERVICE_RECOVERY_EVIDENCE_DRIVER, &diagnosticEvidence);
     if (plan == SERVICE_POISONED_EXIT_CONTROLLED_RESTART && evidenceRecorded &&
         InterlockedExchangeAdd(&g_serviceExternalStopRequested, 0) == 0) {
-        prepared = service_prepare_controlled_restart(reason, err, sizeof(err));
+        prepared = service_prepare_controlled_restart(reason, err, sizeof(err),
+            SERVICE_CONTROLLED_HELPER_READY_TIMEOUT_MS + 1000);
     } else if (plan == SERVICE_POISONED_EXIT_CONTROLLED_RESTART && !evidenceRecorded) {
-        set_message(err, sizeof(err),
-            "Recovery evidence could not be persisted");
+        set_message(err, sizeof(err), "Recovery evidence could not be persisted");
     }
 
     if (prepared &&
@@ -586,14 +603,17 @@ static bool service_prepare_controlled_restart(const char* reason,
     g_serviceStatus.dwControlsAccepted = 0;
     g_serviceStatus.dwWin32ExitCode = ERROR_PROCESS_ABORTED;
     g_serviceStatus.dwServiceSpecificExitCode = ERROR_ABANDONED_WAIT_0;
+    g_serviceStatus.dwCheckPoint = 0;
+    g_serviceStatus.dwWaitHint = 0;
     g_serviceStatus.dwCurrentState = SERVICE_STOPPED;
     SetServiceStatus(g_serviceStatusHandle, &g_serviceStatus);
     ExitProcess(ERROR_PROCESS_ABORTED);
 }
 
+// Withdraws the request and its helper. A preparation still in flight stays
+// owned by the thread running it, which ends its own claim.
 static void service_abort_controlled_restart(const char* reason) {
     InterlockedExchange(&g_serviceRestartRequested, 0);
-    InterlockedExchange(&g_serviceRestartPreparing, 0);
     // A helper that merely loses our handle keeps waiting on its inherited
     // parent handle and can later delete a fresh snapshot written by an
     // explicit Apply. Stop and join this private child before clearing its

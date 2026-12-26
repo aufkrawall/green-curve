@@ -54,11 +54,15 @@ void rotate_reports(const char* directory) {
                 gc_strlcpy(oldest, sizeof(oldest), entry->d_name);
             }
         }
+        if (!gc_crash_rotation_needed(count, GC_CRASH_ARTIFACT_MAX_KEEP) || oldest[0] == 0) {
+            closedir(dir);
+            return;
+        }
+        // Unlink relative to the already-opened directory fd so a concurrent
+        // directory swap cannot redirect rotation outside the report dir.
+        int unlinkRc = unlinkat(dirfd(dir), oldest, 0);
         closedir(dir);
-        if (!gc_crash_rotation_needed(count, GC_CRASH_ARTIFACT_MAX_KEEP) || oldest[0] == 0) return;
-        char victim[sizeof(g_reportPath)] = {};
-        if (gc_snprintf(victim, sizeof(victim), "%s/%s", directory, oldest) < 0) return;
-        if (unlink(victim) != 0) return; // stop on failure rather than spin
+        if (unlinkRc != 0) return; // stop on failure rather than spin
         linux_debug_logf("crash report: rotated out %s (%u present, keeping %d)",
                          oldest, count, GC_CRASH_ARTIFACT_MAX_KEEP);
     }

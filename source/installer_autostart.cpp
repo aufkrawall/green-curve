@@ -254,8 +254,8 @@ void gc_remove_startup_tasks() {
         GcTaskNameList remaining = {};
         if (found.count > 0 && gc_enumerate_startup_tasks(root, &remaining)) {
             for (int i = 0; i < remaining.count; i++) {
-                gc_log_fail("autostart: the logon task \"%ls\" is still registered after removal",
-                            remaining.names[i]);
+                gc_log_fail("autostart: the logon task \"%s\" is still registered after removal",
+                            gc_log_identifier(remaining.names[i]));
             }
         }
     }

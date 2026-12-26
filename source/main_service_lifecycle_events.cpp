@@ -10,36 +10,8 @@
 // SCM callbacks and other producers only coalesce compact state and signal the
 // long-lived lifecycle worker. No hardware access occurs in this shard.
 
-struct ServiceLifecycleInbox {
-    bool sessionEventPending;
-    DWORD sessionEventType;
-    DWORD sessionEventSessionId;
-    // Preserve the latest real LOGON independently from generic readiness or
-    // LOGOFF traffic. Without this, LOGON(B) followed by LOGOFF(A) before the
-    // worker drains the inbox loses B and defeats the WTS redundancy path.
-    bool logonSessionEventPending;
-    DWORD logonSessionEventSessionId;
-    bool logoffPending;
-    DWORD logoffSessionId;
-    bool unresolvedLogonPending;
-    DWORD unresolvedLogonSessionId;
-    ServiceLifecycleTrigger unresolvedLogonTrigger;
-    bool taskHandoffPending;
-    ServiceLifecycleIdentity taskHandoffIdentity;
-    bool prerequisiteSignalPending;
-    bool devnodesChangedPending;
-    bool selectedGpuRemovalPending;
-    bool selectedGpuArrivalPending;
-    bool suspendDiagnosticPending;
-    bool resumeDiagnosticPending;
-    DWORD suspendDiagnosticEventType;
-    DWORD resumeDiagnosticEventType;
-    gc_u64 suspendDiagnosticGeneration;
-    gc_u64 resumeDiagnosticGeneration;
-    bool resumeDiagnosticWake;
-    bool resumeDiagnosticCoalesced;
-    char prerequisiteReason[64];
-};
+// ServiceLifecycleInbox is defined in service_lifecycle_policy.h so its
+// automatic-work cancellation policy is shared with pure regression tests.
 
 static ServiceLifecycleState g_serviceLifecycleState = {};
 static ServiceLifecycleInbox g_serviceLifecycleInbox = {};
@@ -427,14 +399,24 @@ static void service_lifecycle_post_resume(DWORD powerEventType) {
 }
 
 static void service_lifecycle_cancel_automatic_work(const char* reason) {
+    bool preservedPnp = false;
+    bool preservedPower = false;
+    bool preservedLogoff = false;
     EnterCriticalSection(&g_appLock);
     ServiceLifecycleEvent event = {};
     event.type = SERVICE_LIFECYCLE_EVENT_EXPLICIT_SUPERSEDE;
     service_lifecycle_reduce_locked(&event);
-    memset(&g_serviceLifecycleInbox, 0, sizeof(g_serviceLifecycleInbox));
+    service_lifecycle_inbox_cancel_automatic_work(
+        &g_serviceLifecycleInbox, WTS_SESSION_LOGOFF);
+    preservedPnp = g_serviceLifecycleInbox.selectedGpuRemovalPending ||
+        g_serviceLifecycleInbox.selectedGpuArrivalPending;
+    preservedPower = g_serviceLifecycleInbox.suspendDiagnosticPending ||
+        g_serviceLifecycleInbox.resumeDiagnosticPending;
+    preservedLogoff = g_serviceLifecycleInbox.logoffPending;
     LeaveCriticalSection(&g_appLock);
-    debug_log("lifecycle: automatic work superseded: %s\n",
-        reason && reason[0] ? reason : "explicit request");
+    debug_log("lifecycle: automatic work superseded: %s (preserved pnp=%d power=%d logoff=%d)\n",
+        reason && reason[0] ? reason : "explicit request",
+        preservedPnp ? 1 : 0, preservedPower ? 1 : 0, preservedLogoff ? 1 : 0);
     service_lifecycle_signal();
 }
 

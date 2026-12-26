@@ -22,7 +22,10 @@
 //   7. the server disconnects only after the client consumed the response
 //      (DisconnectNamedPipe discards unread buffered data, so an unsequenced
 //      disconnect turns into a spurious client ERROR_BROKEN_PIPE), and the
-//      client verifies the answer it received rather than ignoring it.
+//      client verifies the answer it received rather than ignoring it;
+//   8. the production listener refuses a name somebody else already serves
+//      without starting a second worker, keeps serving through a restart that
+//      is called off, and ends on the stop event (windows_pipe_listener_cases.h).
 //
 // Sequencing between server and client threads is event-driven (the server
 // signals instance-ready and client-connected), so there are no blind sleeps;
@@ -114,6 +117,8 @@ static bool fixture_io_exact(HANDLE pipe, bool write, void* data,
     CloseHandle(ov.hEvent);
     return ok;
 }
+
+#include "windows_pipe_listener_cases.h"
 
 // Client half of one exchange.
 static DWORD WINAPI client_thread_proc(void* parameter) {
@@ -689,6 +694,9 @@ int main() {
         CloseHandle(healthyOutcome.readyEvent);
         CloseHandle(healthyOutcome.responseConsumedEvent);
     }
+
+    // ---- Case 8: the production listener's startup claim and its end.
+    if (int failure = run_pipe_listener_cases()) return failure;
 
     printf("windows pipe regression passed\n");
     return 0;

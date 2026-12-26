@@ -131,7 +131,8 @@ static DWORD WINAPI service_update_worker_thread(LPVOID param) {
 // already in flight, which the pipe handler reports rather than queueing: two
 // concurrent downloads into one staging directory is not a situation worth
 // supporting, and the GUI's button is disabled while a job runs anyway.
-static bool service_update_start_worker(GcUpdateWorkKind kind, char* err, size_t errSize) {
+static bool service_update_start_worker(GcUpdateWorkKind kind, char* err, size_t errSize,
+                                        DWORD requestingSessionId = (DWORD)-1) {
     {
         GcUpdateStateLock guard;
         if (g_updateState.workerRunning) {
@@ -139,12 +140,18 @@ static bool service_update_start_worker(GcUpdateWorkKind kind, char* err, size_t
             return false;
         }
         g_updateState.workerRunning = true;
+        if (kind == GC_UPDATE_WORK_INSTALL) {
+            g_updateState.requestingSessionId = requestingSessionId;
+        }
     }
     HANDLE thread = CreateThread(nullptr, 0, service_update_worker_thread,
                                  (LPVOID)(uintptr_t)kind, 0, nullptr);
     if (!thread) {
         GcUpdateStateLock guard;
         g_updateState.workerRunning = false;
+        if (kind == GC_UPDATE_WORK_INSTALL) {
+            g_updateState.requestingSessionId = (DWORD)-1;
+        }
         set_message(err, errSize, "Cannot start the update worker (error %lu)",
                     GetLastError());
         return false;

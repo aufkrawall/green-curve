@@ -212,9 +212,10 @@ void export_live(TuiState* state, bool json) {
     }
     if (json) print_linux_live_state_json(file, &state->service);
     else print_linux_live_state_text(file, &state->service);
+    bool writeOk = !ferror(file);
     bool flushed = fflush(file) == 0;
     bool closed = fclose(file) == 0;
-    bool ok = flushed && closed;
+    bool ok = writeOk && flushed && closed;
     snprintf(state->status, sizeof(state->status), "%s: %s",
              ok ? "Live VF export written" : "Live VF export failed", path);
 }

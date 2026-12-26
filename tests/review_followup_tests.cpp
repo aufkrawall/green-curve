@@ -8,6 +8,7 @@
 #include "update_freshness_policy.h"
 #include "linux_atomic_write_policy.h"
 #include "app_shared.h"
+#include "config_sections_merge.h"
 #include <errno.h>
 #include <string.h>
 #include <string>
@@ -149,10 +150,52 @@ static int string_copy_shim_tests() {
     return 0;
 }
 
+static int config_sections_merge_tests() {
+    // 6287: appending a new section to a file lacking a trailing newline must
+    // insert CRLF instead of fusing `key=val[new]`.
+    const char* existingNoEol = "[keep]\r\nkey=val";
+    const char* replacement = "[updated]\r\nx=1\r\n";
+    const char* replaced[] = {"updated"};
+    char* out = nullptr;
+    size_t outLen = 0;
+    if (!config_sections_merge_text(existingNoEol, strlen(existingNoEol),
+            replacement, strlen(replacement), replaced, 1, &out, &outLen))
+        return 6287;
+    const bool ok6287 = out && strcmp(out, "[keep]\r\nkey=val\r\n[updated]\r\nx=1\r\n") == 0;
+    free(out);
+    if (!ok6287) return 6287;
+
+    // 6288: replacing an existing section preserves unrelated sections cleanly
+    // when the trailing preserved section also lacks a trailing newline.
+    const char* mixed = "[updated]\r\nold=0\r\n[keep]\r\na=2";
+    out = nullptr;
+    outLen = 0;
+    if (!config_sections_merge_text(mixed, strlen(mixed),
+            replacement, strlen(replacement), replaced, 1, &out, &outLen))
+        return 6288;
+    const bool ok6288 = out && strcmp(out, "[keep]\r\na=2\r\n[updated]\r\nx=1\r\n") == 0;
+    free(out);
+    if (!ok6288) return 6288;
+
+    // 6289: already newline-terminated preserved content does not gain an extra
+    // spurious line break and empty replacement still terminates with CRLF.
+    const char* withEol = "[keep]\r\na=2\r\n";
+    out = nullptr;
+    outLen = 0;
+    if (!config_sections_merge_text(withEol, strlen(withEol),
+            replacement, strlen(replacement), replaced, 1, &out, &outLen))
+        return 6289;
+    const bool ok6289 = out && strcmp(out, "[keep]\r\na=2\r\n[updated]\r\nx=1\r\n") == 0;
+    free(out);
+    if (!ok6289) return 6289;
+    return 0;
+}
+
 int run_review_followup_tests() {
     if (int failure = freshness_status_tests()) return failure;
     if (int failure = atomic_write_path_tests()) return failure;
     if (int failure = atomic_write_publish_new_tests()) return failure;
     if (int failure = string_copy_shim_tests()) return failure;
+    if (int failure = config_sections_merge_tests()) return failure;
     return 0;
 }

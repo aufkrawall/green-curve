@@ -587,7 +587,7 @@ static bool main_layout_grow_window_for_content(
     RECT candidate = main_layout_rect_to_win32(centeredCandidate);
     RECT target = clamp_window_rect_to_work_area(candidate, work);
     bool changed = !EqualRect(&window, &target);
-    debug_log("main content growth: reason=%s points=%d dpi=%d client=%ldx%ld window=%ldx%ld preferredClient=%dx%d preferredOuter=%dx%d work=%ldx%ld target=%ld,%ld %ldx%ld changed=%d\n",
+    debug_log("main content growth: reason=%s points=%d dpi=%d client=%ldx%ld window=%ldx%ld preferredClient=%dx%d preferredOuter=%ldx%ld work=%ldx%ld target=%ld,%ld %ldx%ld changed=%d\n",
         reason ? reason : "unspecified", pointCount, g_dpi,
         client.right, client.bottom,
         window.right - window.left, window.bottom - window.top,
@@ -637,7 +637,7 @@ static bool main_layout_set_scroll(HWND hwnd, int x, int y) {
     int oldY = s_mainLayoutScrollY;
     s_mainLayoutScrollX = x;
     s_mainLayoutScrollY = y;
-    debug_log("main layout scroll: from=%d,%d to=%d,%d viewport=%dx%d content=%dx%d\n",
+    debug_log("main layout scroll: from=%d,%d to=%d,%d viewport=%ldx%ld content=%dx%d\n",
         oldX, oldY, x, y, client.right, client.bottom,
         s_mainLayoutPlan.contentWidth, s_mainLayoutPlan.contentHeight);
     SCROLLINFO horizontal = {};

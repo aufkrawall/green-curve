@@ -321,7 +321,7 @@ bool gc_create_private_temp_directory(WCHAR* out, size_t outCount) {
 
     PSECURITY_DESCRIPTOR descriptor = nullptr;
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            L"D:P(A;;FA;;;SY)(A;;FA;;;BA)", SDDL_REVISION_1,
+            L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)", SDDL_REVISION_1,
             &descriptor, nullptr)) {
         CoTaskMemFree(tempRoot);
         return false;

@@ -154,12 +154,17 @@ static bool store_daemon_record(LinuxGpuController& ctl, LinuxDaemonRecordState 
     return linux_daemon_state_store(GC_DAEMON_STATE_FILE, &record, err, errSize);
 }
 
-static bool restore_committed_record(LinuxGpuController& ctl, bool wasUncertain, bool hadPrevious,
+// False when nothing was restored: the write failed, or a failed hardware
+// rollback leaves no earlier record that may be published again.
+static bool restore_committed_record(LinuxGpuController& ctl, bool rollbackOk,
+                                     bool wasUncertain, bool hadPrevious,
                                      const GpuAdapterInfo* previousTarget,
                                      const DesiredSettings* previousDesired,
                                      const LinuxDaemonStateRecord* uncertainRecord) {
     char err[256] = {};
-    switch (linux_failed_operation_record(wasUncertain, hadPrevious)) {
+    switch (linux_failed_operation_record(wasUncertain, hadPrevious, rollbackOk)) {
+        case LINUX_FAILED_OPERATION_MARK_UNCERTAIN:
+            return false;
         case LINUX_FAILED_OPERATION_KEEP_UNCERTAIN: {
             if (uncertainRecord) {
                 const LinuxDaemonStateRecord restored =
@@ -403,12 +408,9 @@ static void handle_request(LinuxGpuController& ctl, const ServiceRequest* wireRe
                     char rollbackErr[256] = {};
                     bool rollbackOk = linux_backend_restore_snapshot(&ctl.gpu, ceiling, &before,
                         mutation.attemptedPhases, rollbackErr, sizeof(rollbackErr));
-                    bool recordOk = restore_committed_record(ctl, wasUncertain, hadPrevious,
-                                                              &previousTarget, &previousDesired,
-                                                         capturedUncertain ? &uncertainRecord : nullptr);
-                    if (!rollbackOk || !recordOk)
-                        store_daemon_record(ctl, LINUX_DAEMON_RECORD_UNCERTAIN, &ctl.gpu.selectedGpu,
-                                            &committedDesired, stateErr, sizeof(stateErr));
+                    const bool recordOk = settle_failed_operation_record(ctl, "apply", rollbackOk,
+                        wasUncertain, hadPrevious, &previousTarget, &previousDesired,
+                        capturedUncertain ? &uncertainRecord : nullptr, &committedDesired);
                     if (linux_failed_operation_leaves_uncertain(wasUncertain, rollbackOk, recordOk))
                         daemon_enter_uncertain_state(ctl, "apply persistence failed");
                     gc_snprintf(resp->message, sizeof(resp->message),
@@ -416,17 +418,14 @@ static void handle_request(LinuxGpuController& ctl, const ServiceRequest* wireRe
                         rollbackOk ? "succeeded" : "is uncertain");
                 }
             } else if (mutation.rollbackSucceeded || !mutation.anyWrite) {
-                bool recordOk = restore_committed_record(ctl, wasUncertain, hadPrevious,
-                                                         &previousTarget, &previousDesired,
-                                                         capturedUncertain ? &uncertainRecord : nullptr);
-                if (!recordOk) {
-                    store_daemon_record(ctl, LINUX_DAEMON_RECORD_UNCERTAIN, &ctl.gpu.selectedGpu,
-                                        &committedDesired, stateErr, sizeof(stateErr));
+                if (!settle_failed_operation_record(ctl, "apply", true,
+                        wasUncertain, hadPrevious, &previousTarget, &previousDesired,
+                        capturedUncertain ? &uncertainRecord : nullptr, &committedDesired))
                     daemon_enter_uncertain_state(ctl, "apply record restore failed");
-                }
             } else {
-                store_daemon_record(ctl, LINUX_DAEMON_RECORD_UNCERTAIN, &ctl.gpu.selectedGpu,
-                                    &committedDesired, stateErr, sizeof(stateErr));
+                settle_failed_operation_record(ctl, "apply", false,
+                    wasUncertain, hadPrevious, &previousTarget, &previousDesired,
+                    capturedUncertain ? &uncertainRecord : nullptr, &committedDesired);
                 daemon_enter_uncertain_state(ctl, "apply rollback failed");
             }
             if (committed) {
@@ -515,9 +514,9 @@ static void handle_request(LinuxGpuController& ctl, const ServiceRequest* wireRe
                 char rollbackErr[256] = {};
                 bool rollbackOk = linux_backend_restore_snapshot(&ctl.gpu, ceiling, &before,
                     mutation.attemptedPhases, rollbackErr, sizeof(rollbackErr));
-                bool recordOk = restore_committed_record(ctl, wasUncertain, hadPrevious,
-                                                         &previousTarget, &previousDesired,
-                                                         capturedUncertain ? &uncertainRecord : nullptr);
+                const bool recordOk = settle_failed_operation_record(ctl, "reset", rollbackOk,
+                    wasUncertain, hadPrevious, &previousTarget, &previousDesired,
+                    capturedUncertain ? &uncertainRecord : nullptr, &empty);
                 // The rollback put back the pre-Reset fan, possibly a manual duty.
                 if (linux_failed_operation_leaves_uncertain(wasUncertain, rollbackOk, recordOk))
                     daemon_enter_uncertain_state(ctl, "reset persistence failed");
@@ -525,18 +524,15 @@ static void handle_request(LinuxGpuController& ctl, const ServiceRequest* wireRe
                     "Reset persistence failed; hardware rollback %s",
                     rollbackOk ? "succeeded" : "is uncertain");
             } else if (!mutation.success && !(mutation.rollbackSucceeded || !mutation.anyWrite)) {
-                store_daemon_record(ctl, LINUX_DAEMON_RECORD_UNCERTAIN, &ctl.gpu.selectedGpu,
-                                    &empty, stateErr, sizeof(stateErr));
+                settle_failed_operation_record(ctl, "reset", false,
+                    wasUncertain, hadPrevious, &previousTarget, &previousDesired,
+                    capturedUncertain ? &uncertainRecord : nullptr, &empty);
                 daemon_enter_uncertain_state(ctl, "reset rollback failed");
             } else if (!mutation.success) {
-                bool recordOk = restore_committed_record(ctl, wasUncertain, hadPrevious,
-                                                         &previousTarget, &previousDesired,
-                                                         capturedUncertain ? &uncertainRecord : nullptr);
-                if (!recordOk) {
-                    store_daemon_record(ctl, LINUX_DAEMON_RECORD_UNCERTAIN, &ctl.gpu.selectedGpu,
-                                        &empty, stateErr, sizeof(stateErr));
+                if (!settle_failed_operation_record(ctl, "reset", true,
+                        wasUncertain, hadPrevious, &previousTarget, &previousDesired,
+                        capturedUncertain ? &uncertainRecord : nullptr, &empty))
                     daemon_enter_uncertain_state(ctl, "reset record restore failed");
-                }
             }
             if (committed) {
                 ctl.hasActiveDesired = false;
@@ -627,10 +623,6 @@ static int daemon_run_owned(const char* configPath) {
     // Re-label the breadcrumbs installed in main(): this process is the root
     // daemon, and its crashes are the ones that matter most in the journal.
     linux_install_crash_breadcrumbs("daemon");
-    // Re-published for this translation unit: linux_crash_breadcrumb.h keeps
-    // its state in `static` storage, so the daemon's copy needs the descriptors
-    // too or a daemon crash would only reach the journal.
-    linux_set_crash_log_fd(linux_debug_log_raw_fd());
     linux_set_crash_phase("daemon-init");
     char daemonConfigToken[32] = {};
     char daemonLogToken[32] = {};

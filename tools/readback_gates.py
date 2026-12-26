@@ -118,8 +118,18 @@ def check_all(ctx, require_text, forbid_text):
     require_text(state_sync_cpp, "facts.fanPolicyKnown = g_app.readback.fan.policy;",
                  "the Windows service publishes per-fan readback provenance")
     require_text(state_sync_cpp,
+                 "control_state_merge_update(g_app.serviceControlStateValid,",
+                 "the Windows GUI merge uses the shared control-state merge policy")
+    merge_policy_h = _p(ctx, "control_state_merge_policy.h")
+    require_text(merge_policy_h,
                  "merged.gpuOffsetReadbackValid = state->gpuOffsetReadbackValid;",
                  "the Windows GUI merge carries readback validity with its value")
+    require_text(merge_policy_h,
+                 "merged.sysClkOffsetReadbackValid = state->sysClkOffsetReadbackValid;",
+                 "the Windows GUI merge carries SYS clock readback validity")
+    require_text(merge_policy_h,
+                 "merged.videoClkOffsetReadbackValid = state->videoClkOffsetReadbackValid;",
+                 "the Windows GUI merge carries VIDEO clock readback validity")
     require_text(gpu_state_cpp,
                  "static int current_applied_gpu_offset_mhz(bool* fromHardware)",
                  "the Windows applied GPU offset reports whether it is a reading")

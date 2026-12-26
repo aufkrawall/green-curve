@@ -6,7 +6,8 @@
 // ceiling transaction fidelity (14260-14270) and SERVICE_CMD_RESUME_RESTORE
 // standby fan stash replay, uncertainty waiver, explicit Apply/Reset window
 // closing and stall exclusion (14400-14415), and the boot-end record's
-// request-level hooks (15080-15083). No driver, socket or GPU is used.
+// request-level hooks (15080-15083), and the record a failed hardware rollback
+// leaves on disk (15084, 15140-15153). No driver, socket or GPU is used.
 #if !defined(_WIN32)
 #include <ctime>
 #include <new>
@@ -46,7 +47,18 @@ struct DaemonFixture {
     // Persistence: which commit fails.
     bool failActiveStore;
     bool failStateRemove;
+    bool failRestoreSnapshot;
     int stateStores;
+    gc_u32 lastStoredState;
+    bool failUncertainStore;
+    // An ACTIVE store that fails after its rename: the record is on disk
+    // although the caller was told it is not.
+    bool failActiveStoreAfterRename;
+    // The state file as the next daemon start would find it, and whether an
+    // ACTIVE record was ever published after a hardware rollback had failed.
+    LinuxDaemonStateRecord disk;
+    bool diskPresent;
+    bool activePublishedAfterFailedRollback;
     // The boot-end record (linux_boot_end_runtime.h): stores, the last state,
     // how many hardware applies preceded the first store, and a failing store.
     int bootEndStores;
@@ -104,7 +116,7 @@ bool linux_backend_restore_snapshot(LinuxGpuState*, LinuxApplyCeilingTransaction
     ++fixture.restoreCalls;
     fixture.restored = &ceiling;
     fixture.restoredValues = ceiling;
-    return true;
+    return !fixture.failRestoreSnapshot;
 }
 bool linux_backend_capture_apply_snapshot(LinuxGpuState*, const DesiredSettings*,
     LinuxHardwareSnapshot* snapshot, char*, size_t, const DesiredSettings*, const DesiredSettings*) {
@@ -153,15 +165,28 @@ void linux_driver_close(LinuxDriverContext*) {}
 
 // --- persistence -----------------------------------------------------------
 int linux_daemon_lock_instance(const char*, char*, size_t) { return -1; }
-LinuxDaemonStateLoadResult linux_daemon_state_load(const char*, LinuxDaemonStateRecord*,
+LinuxDaemonStateLoadResult linux_daemon_state_load(const char*, LinuxDaemonStateRecord* record,
                                                    char*, size_t, bool*) {
-    return LinuxDaemonStateLoadResult{};
+    if (!fixture.diskPresent) return LINUX_DAEMON_STATE_MISSING;
+    *record = fixture.disk;
+    return LINUX_DAEMON_STATE_LOADED;
 }
 bool linux_daemon_state_store(const char*, const LinuxDaemonStateRecord* record,
                               char* err, size_t errSize) {
     ++fixture.stateStores;
-    if (fixture.failActiveStore && record->state == LINUX_DAEMON_RECORD_ACTIVE) {
-        gc_strlcpy(err, errSize, "fixture: active record not stored");
+    const bool active = record->state == LINUX_DAEMON_RECORD_ACTIVE;
+    if ((fixture.failActiveStore && active) ||
+        (fixture.failUncertainStore && record->state == LINUX_DAEMON_RECORD_UNCERTAIN)) {
+        gc_strlcpy(err, errSize, "fixture: record not stored");
+        return false;
+    }
+    if (active && fixture.restoreCalls != 0 && fixture.failRestoreSnapshot)
+        fixture.activePublishedAfterFailedRollback = true;
+    fixture.disk = *record;
+    fixture.diskPresent = true;
+    fixture.lastStoredState = record->state;
+    if (fixture.failActiveStoreAfterRename && active) {
+        gc_strlcpy(err, errSize, "fixture: directory not synced");
         return false;
     }
     return true;
@@ -171,6 +196,7 @@ bool linux_daemon_state_remove(const char*, char* err, size_t errSize) {
         gc_strlcpy(err, errSize, "fixture: state not removed");
         return false;
     }
+    fixture.diskPresent = false;
     return true;
 }
 bool linux_daemon_operation_store(const char*, const LinuxDaemonOperationRecord*, char*, size_t) { return true; }
@@ -206,7 +232,6 @@ LinuxBootEndShutdownOutcome linux_boot_end_mark_shutdown(const char*, const char
 // --- debug log -------------------------------------------------------------
 bool linux_debug_log_is_enabled() { return false; }
 const char* linux_debug_log_path() { return ""; }
-int linux_debug_log_raw_fd() { return -1; }
 void linux_debug_logf(const char*, ...) {}
 
 namespace {
@@ -289,6 +314,85 @@ static ServiceRequest fixture_resume_req() {
     r.callerPid = (gc_u32)getpid();
     return r;
 }
+}
+
+// 15140-15151: no ACTIVE record may be published once a hardware rollback has
+// failed, whatever happens to the UNCERTAIN write that follows. The last
+// record written cannot show this: an ACTIVE record that is replaced a moment
+// later is what a daemon death or a full disk in between leaves behind.
+static bool fixture_next_start_replays() {
+    return linux_daemon_boot_action(SERVICE_STARTUP_POLICY_RESTORE_LAST,
+        fixture.diskPresent ? LINUX_DAEMON_STATE_LOADED : LINUX_DAEMON_STATE_MISSING,
+        fixture.disk) == LINUX_DAEMON_BOOT_RESTORE_LAST;
+}
+static int run_failed_rollback_record_cases(LinuxGpuController& ctl) {
+    static ServiceRequest req;
+    static ServiceResponse resp;
+    gc_u64 operationId = 30;
+    struct Case { gc_u32 command; bool failUncertainStore; int code; };
+    static const Case cases[] = {
+        {SERVICE_CMD_RESET, false, 15140}, {SERVICE_CMD_RESET, true, 15143},
+        {SERVICE_CMD_APPLY, false, 15146}, {SERVICE_CMD_APPLY, true, 15149},
+    };
+    for (const Case& c : cases) {
+        fixture = DaemonFixture{};
+        fixture_controller(ctl);
+        fixture_request(req, ctl, SERVICE_CMD_APPLY, operationId++, fixture_observe(ctl));
+        resp = ServiceResponse{};
+        handle_request(ctl, &req, &resp);
+        // The committed Apply is what a replay would write.
+        if (resp.status != SERVICE_STATUS_OK || !fixture_next_start_replays()) return c.code;
+        const LinuxDaemonStateRecord committed = fixture.disk;
+        fixture = DaemonFixture{};
+        fixture.disk = committed;
+        fixture.diskPresent = true;
+        fixture.failRestoreSnapshot = true;
+        fixture.failUncertainStore = c.failUncertainStore;
+        fixture.failStateRemove = c.command == SERVICE_CMD_RESET;
+        fixture.failActiveStore = c.command == SERVICE_CMD_APPLY;
+        fixture_request(req, ctl, c.command, operationId++, fixture_observe(ctl));
+        resp = ServiceResponse{};
+        handle_request(ctl, &req, &resp);
+        if (resp.status != SERVICE_STATUS_ERROR || fixture.restoreCalls != 1 ||
+            !ctl.stateUncertain) return c.code + 1;
+        const gc_u32 expected = c.failUncertainStore ? LINUX_DAEMON_RECORD_PREPARED
+                                                     : LINUX_DAEMON_RECORD_UNCERTAIN;
+        if (fixture.activePublishedAfterFailedRollback || !fixture.diskPresent ||
+            fixture.disk.state != expected || fixture_next_start_replays()) {
+            std::fprintf(stderr, "daemon fixture failed rollback: command=%u disk=%u active=%d\n",
+                         (unsigned int)c.command, (unsigned int)fixture.disk.state,
+                         fixture.activePublishedAfterFailedRollback ? 1 : 0);
+            return c.code + 2;
+        }
+    }
+    // 15152: the ACTIVE record reached the disk although its store reported a
+    // failure, the rollback failed, and UNCERTAIN cannot replace it: the record
+    // is withdrawn instead of left for the next start to replay.
+    fixture = DaemonFixture{};
+    fixture.failActiveStoreAfterRename = true;
+    fixture.failRestoreSnapshot = true;
+    fixture.failUncertainStore = true;
+    fixture_controller(ctl);
+    fixture_request(req, ctl, SERVICE_CMD_APPLY, operationId++, fixture_observe(ctl));
+    resp = ServiceResponse{};
+    handle_request(ctl, &req, &resp);
+    if (resp.status != SERVICE_STATUS_ERROR || !ctl.stateUncertain ||
+        fixture_next_start_replays()) return 15152;
+    // 15153: a rollback that succeeded still puts the committed record back.
+    fixture = DaemonFixture{};
+    fixture_controller(ctl);
+    fixture_request(req, ctl, SERVICE_CMD_APPLY, operationId++, fixture_observe(ctl));
+    resp = ServiceResponse{};
+    handle_request(ctl, &req, &resp);
+    if (resp.status != SERVICE_STATUS_OK) return 15153;
+    fixture.failStateRemove = true;
+    fixture_request(req, ctl, SERVICE_CMD_RESET, operationId++, fixture_observe(ctl));
+    resp = ServiceResponse{};
+    handle_request(ctl, &req, &resp);
+    if (resp.status != SERVICE_STATUS_ERROR || ctl.stateUncertain ||
+        fixture.disk.state != LINUX_DAEMON_RECORD_ACTIVE || !fixture_next_start_replays())
+        return 15153;
+    return 0;
 }
 
 int run_linux_daemon_commit_rollback_tests() {
@@ -596,7 +700,30 @@ int run_linux_daemon_commit_rollback_tests() {
                      (unsigned int)resp.status, resp.message);
         return 15083;
     }
-    return 0;
+
+    // 15084: SERVICE_CMD_RESET persistence failure whose hardware rollback also
+    // fails MUST persist LINUX_DAEMON_RECORD_UNCERTAIN on disk even when
+    // restore_committed_record() succeeded, so the next start never replays.
+    fixture = DaemonFixture{};
+    fixture_controller(ctl);
+    fixture_request(req, ctl, SERVICE_CMD_APPLY, 23, fixture_observe(ctl));
+    resp = ServiceResponse{};
+    handle_request(ctl, &req, &resp);
+    if (resp.status != SERVICE_STATUS_OK || !ctl.hasActiveDesired) return 15084;
+    fixture = DaemonFixture{};
+    fixture.failStateRemove = true;
+    fixture.failRestoreSnapshot = true;
+    fixture_request(req, ctl, SERVICE_CMD_RESET, 24, fixture_observe(ctl));
+    resp = ServiceResponse{};
+    handle_request(ctl, &req, &resp);
+    if (resp.status != SERVICE_STATUS_ERROR || !ctl.stateUncertain ||
+        fixture.lastStoredState != LINUX_DAEMON_RECORD_UNCERTAIN) {
+        std::fprintf(stderr, "daemon fixture reset uncertain persist: status=%u uncertain=%d lastStored=%u\n",
+                     (unsigned int)resp.status, ctl.stateUncertain ? 1 : 0,
+                     (unsigned int)fixture.lastStoredState);
+        return 15084;
+    }
+    return run_failed_rollback_record_cases(ctl);
 }
 #else
 // The Linux daemon is not built for Windows.

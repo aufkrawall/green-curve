@@ -6,6 +6,7 @@
 #include "linux_service_install_files.h"
 #include "linux_service_sandbox.h"
 #include "linux_socket_path_permissions.h"
+#include "log_redaction_policy.h"
 
 // ===========================================================================
 // systemd install / remove  (requires root)
@@ -525,6 +526,20 @@ static bool service_install_restore_files(LinuxInstallFile* const* files, size_t
     return restored;
 }
 
+// Before any change was made, and the last thing this process does.
+static int report_setup_lock_unavailable(const char* operation, char* err, size_t errSize) {
+    const int error = errno;
+    if (error == EWOULDBLOCK || error == EAGAIN)
+        gc_strlcpy(err, errSize,
+            "another Green Curve installation or removal is in progress; nothing was changed");
+    else
+        gc_snprintf(err, errSize, "cannot lock %s (%s); nothing was changed",
+            GC_SETUP_LOCK_PATH, strerror(error));
+    dlog("service-%s: setup lock unavailable errno=%d inherited=%d\n", operation, error,
+         getenv(GC_SETUP_LOCK_FD_ENV) ? 1 : 0);
+    return GC_SETUP_LOCK_UNAVAILABLE_EXIT;
+}
+
 int linux_service_install(char* err, size_t errSize,
                           ServiceResponse* verifiedResponse) {
     if (err && errSize) err[0] = 0;
@@ -537,13 +552,11 @@ int linux_service_install(char* err, size_t errSize,
     ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
     if (n <= 0) { gc_strlcpy(err, errSize, "cannot resolve /proc/self/exe"); return 1; }
     exe[n] = 0;
+    LinuxServiceInstallLock installLock(GC_SETUP_LOCK_PATH,
+        linux_setup_lock_inherited_fd(getenv(GC_SETUP_LOCK_FD_ENV)));
+    if (!installLock.locked()) return report_setup_lock_unavailable("install", err, errSize);
     if (!validate_install_parent_chain(err, errSize) ||
         !validate_unit_parent_chain(err, errSize)) return 1;
-    LinuxServiceInstallLock installLock(GC_INSTALL_DIR);
-    if (!installLock.locked()) {
-        gc_snprintf(err, errSize, "cannot lock daemon installation: %s", strerror(errno));
-        return 1;
-    }
 
     fprintf(stderr, "The greencurve group grants trusted GPU administration, including persistent boot settings. Removing membership does not clear saved boot settings; clear those separately.\n");
     // Admin group creation and verification are part of the authorization
@@ -717,8 +730,10 @@ void linux_describe_group_enrollment(char* out, size_t outSize) {
         }
     }
 
-    dlog("service-install: group advice account='%s' groupExists=%d member=%d\n",
-         account[0] ? account : "(unresolved)", (int)groupExists, (int)member);
+    char accountToken[32] = {};
+    if (account[0]) gc_log_identifier_token(account, accountToken, sizeof(accountToken));
+    dlog("service-install: group advice account=%s groupExists=%d member=%d\n",
+         account[0] ? accountToken : "(unresolved)", (int)groupExists, (int)member);
     linux_format_group_enrollment_advice(
         linux_group_enrollment_advice(account, groupExists, member),
         account, out, outSize);
@@ -730,6 +745,9 @@ int linux_service_remove(char* err, size_t errSize) {
         gc_strlcpy(err, errSize, "--service-remove requires root (use sudo)");
         return 1;
     }
+    LinuxServiceInstallLock installLock(GC_SETUP_LOCK_PATH,
+        linux_setup_lock_inherited_fd(getenv(GC_SETUP_LOCK_FD_ENV)));
+    if (!installLock.locked()) return report_setup_lock_unavailable("remove", err, errSize);
     // The resume unit goes first: leaving it enabled after the daemon unit is
     // gone would leave a unit wanted by every sleep target pointing at a binary
     // that is about to be removed.

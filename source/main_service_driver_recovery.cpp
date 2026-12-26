@@ -55,6 +55,7 @@ struct ServiceDriverRecoveryRuntime {
     void lock_runtime() { lock_service_runtime_as("driver recovery reapply"); }
     void unlock_runtime() { unlock_service_runtime(); }
     void publish_provisional_intent() {
+        EnterCriticalSection(&g_appLock);
         g_serviceActiveDesired = g_serviceControlledRecoveryDesired;
         g_serviceActiveDesiredGpu = g_serviceControlledRecoveryTargetGpu;
         g_serviceHasActiveDesired = true;
@@ -62,6 +63,7 @@ struct ServiceDriverRecoveryRuntime {
         // Ownership is published only after the hardware reapply succeeds.
         g_serviceActiveProfileSource = SERVICE_PROFILE_SOURCE_NONE;
         g_serviceActiveProfileSlot = 0;
+        LeaveCriticalSection(&g_appLock);
     }
     bool auto_restore_locked_out() {
         DWORD reason = SERVICE_AUTO_RESTORE_LOCKOUT_NONE;

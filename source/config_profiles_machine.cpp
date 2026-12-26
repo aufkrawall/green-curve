@@ -186,7 +186,7 @@ bool copy_profile_slot_to_machine_config(const char* srcPath, int slot,
     ConfiguredGpuSelection configuredGpu = {};
     char detail[256] = {};
     if (!load_profile_from_config(srcPath, slot, &desired,
-            detail, sizeof(detail))) {
+            detail, sizeof(detail), PROFILE_READ_FOR_OWNERSHIP)) {
         set_message(err, errSize, "Failed loading source profile: %s",
             detail[0] ? detail : "unknown");
         return false;
@@ -312,8 +312,12 @@ bool clear_machine_profile_slot(int slot, char* err, size_t errSize) {
         return false;
     }
     ConfigStorageLockGuard transactionLock;
-    if (!transactionLock.locked() ||
-        !replace_machine_profile_slot_sections(machinePath, slot, "",
+    if (!transactionLock.locked()) {
+        set_message(err, errSize,
+            "Failed to acquire the shared-profile publication lock");
+        return false;
+    }
+    if (!replace_machine_profile_slot_sections(machinePath, slot, "",
             err, errSize)) return false;
     WCHAR machinePathW[MAX_PATH] = {};
     if (!utf8_to_wide(machinePath, machinePathW, ARRAY_COUNT(machinePathW))) {

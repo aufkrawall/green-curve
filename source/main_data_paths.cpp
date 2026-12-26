@@ -399,7 +399,6 @@ static bool resolve_service_user_data_paths(DWORD sessionId, char* err, size_t e
         set_message(err, errSize, "Profile path conversion failed");
         return false;
     }
-    StringCchCopyA(g_serviceUserProfileDir, ARRAY_COUNT(g_serviceUserProfileDir), profileDir);
 
     // Resolve the user's LocalAppData using the USER'S token, not the service's
     // own (SYSTEM) token.  SHGetKnownFolderPath with the user token honors
@@ -420,11 +419,19 @@ static bool resolve_service_user_data_paths(DWORD sessionId, char* err, size_t e
             return false;
         }
     }
-    if (FAILED(StringCchPrintfA(g_userDataDir, ARRAY_COUNT(g_userDataDir), "%s\\Green Curve", localAppData)) ||
-        FAILED(StringCchPrintfA(g_cliLogPath, ARRAY_COUNT(g_cliLogPath), "%s\\%s", g_userDataDir, APP_CLI_LOG_FILE)) ||
-        FAILED(StringCchPrintfA(g_debugLogPath, ARRAY_COUNT(g_debugLogPath), "%s\\%s", g_userDataDir, APP_DEBUG_LOG_FILE)) ||
-        FAILED(StringCchPrintfA(g_jsonPath, ARRAY_COUNT(g_jsonPath), "%s\\%s", g_userDataDir, APP_JSON_FILE)) ||
-        FAILED(StringCchPrintfA(g_errorLogPath, ARRAY_COUNT(g_errorLogPath), "%s\\%s", g_userDataDir, APP_LOG_FILE))) {
+    // Build all candidate paths in locals first so a path-length error or
+    // refused directory (e.g., junction/reparse point) never leaves rejected
+    // paths published in process-wide globals.
+    char userDataDir[MAX_PATH] = {};
+    char cliLogPath[MAX_PATH] = {};
+    char debugLogPath[MAX_PATH] = {};
+    char jsonPath[MAX_PATH] = {};
+    char errorLogPath[MAX_PATH] = {};
+    if (FAILED(StringCchPrintfA(userDataDir, ARRAY_COUNT(userDataDir), "%s\\Green Curve", localAppData)) ||
+        FAILED(StringCchPrintfA(cliLogPath, ARRAY_COUNT(cliLogPath), "%s\\%s", userDataDir, APP_CLI_LOG_FILE)) ||
+        FAILED(StringCchPrintfA(debugLogPath, ARRAY_COUNT(debugLogPath), "%s\\%s", userDataDir, APP_DEBUG_LOG_FILE)) ||
+        FAILED(StringCchPrintfA(jsonPath, ARRAY_COUNT(jsonPath), "%s\\%s", userDataDir, APP_JSON_FILE)) ||
+        FAILED(StringCchPrintfA(errorLogPath, ARRAY_COUNT(errorLogPath), "%s\\%s", userDataDir, APP_LOG_FILE))) {
         set_message(err, errSize, "Resolved storage paths are too long");
         return false;
     }
@@ -432,13 +439,23 @@ static bool resolve_service_user_data_paths(DWORD sessionId, char* err, size_t e
     char crashNotice[4096] = {};
     size_t crashDumps = 0, crashWerDumps = 0;
     const ServiceCrashNoticeScan crashNoticeScan = service_compose_crash_dump_notice(
-        g_userDataDir, crashNotice, sizeof(crashNotice), &crashDumps, &crashWerDumps);
+        userDataDir, crashNotice, sizeof(crashNotice), &crashDumps, &crashWerDumps);
     ScopedHandle logToken(gc_debug_log_user_token(hToken));
     GcDebugLogIdentity userIdentity(logToken.valid() ? logToken.get() : nullptr, true);
-    if (!userIdentity.valid() || !gc_debug_log_user_directory(g_userDataDir)) {
+    if (!userIdentity.valid() || !gc_debug_log_user_directory(userDataDir)) {
+        char dirToken[32] = {};
+        gc_log_path_token(userDataDir, dirToken, sizeof(dirToken));
+        debug_log("service user paths: rejected user data directory (session=%lu dir=%s identityValid=%d); leaving cached paths empty\n",
+            (unsigned long)sessionId, dirToken, userIdentity.valid() ? 1 : 0);
         set_message(err, errSize, "Cannot prepare the user data directory with its user's permissions");
         return false;
     }
+    StringCchCopyA(g_serviceUserProfileDir, ARRAY_COUNT(g_serviceUserProfileDir), profileDir);
+    StringCchCopyA(g_userDataDir, ARRAY_COUNT(g_userDataDir), userDataDir);
+    StringCchCopyA(g_cliLogPath, ARRAY_COUNT(g_cliLogPath), cliLogPath);
+    StringCchCopyA(g_debugLogPath, ARRAY_COUNT(g_debugLogPath), debugLogPath);
+    StringCchCopyA(g_jsonPath, ARRAY_COUNT(g_jsonPath), jsonPath);
+    StringCchCopyA(g_errorLogPath, ARRAY_COUNT(g_errorLogPath), errorLogPath);
     g_serviceUserPathsResolved = true;
     g_serviceUserPathsSessionId = sessionId;
     StringCchCopyA(g_serviceUserPathsSid, ARRAY_COUNT(g_serviceUserPathsSid), userSid);
@@ -557,9 +574,19 @@ static bool debug_log_config_read_cached(const char* path, bool defaultEnabled,
     return true;
 }
 
+static void copy_current_config_path_locked(char* out, size_t outSize) {
+    if (!out || outSize == 0) return;
+    out[0] = 0;
+    EnterCriticalSection(&g_appLock);
+    StringCchCopyA(out, outSize, g_app.configPath);
+    LeaveCriticalSection(&g_appLock);
+}
+
 static bool config_file_exists() {
-    if (!g_app.configPath[0]) return false;
-    DWORD attrs = gc_GetFileAttributesUtf8(g_app.configPath);
+    char configPath[MAX_PATH] = {};
+    copy_current_config_path_locked(configPath, ARRAY_COUNT(configPath));
+    if (!configPath[0]) return false;
+    DWORD attrs = gc_GetFileAttributesUtf8(configPath);
     return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0;
 }
 
@@ -688,7 +715,9 @@ static void refresh_debug_log_verbose() {
         const bool defaultEnabled = app_is_service_process()
             ? (SERVICE_DEBUG_DEFAULT_ENABLED != 0)
             : (APP_DEBUG_DEFAULT_ENABLED != 0);
-        readSucceeded = debug_log_config_read_cached(g_app.configPath,
+        char configPath[MAX_PATH] = {};
+        copy_current_config_path_locked(configPath, ARRAY_COUNT(configPath));
+        readSucceeded = debug_log_config_read_cached(configPath,
             defaultEnabled, nullptr, &configVerbose);
         if (!readSucceeded) {
             debug_log_on_change("debug log: config lock unavailable while refreshing verbose mode; preserving current state (verbose=%d)\n",
@@ -718,7 +747,9 @@ static void refresh_service_debug_logging_from_config() {
     bool configVerbose = g_debug_log_verbose;
     bool readSucceeded = true;
     if (gc_debug_config_needs_disk_probe(haveEnv, envEnabled, envVerbose)) {
-        readSucceeded = debug_log_config_read_cached(g_app.configPath,
+        char configPath[MAX_PATH] = {};
+        copy_current_config_path_locked(configPath, ARRAY_COUNT(configPath));
+        readSucceeded = debug_log_config_read_cached(configPath,
             SERVICE_DEBUG_DEFAULT_ENABLED != 0, &configEnabled, &configVerbose);
     }
     InterlockedExchange(&g_serviceDebugConfigRefreshPending,

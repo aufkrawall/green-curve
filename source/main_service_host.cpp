@@ -279,11 +279,12 @@ static void WINAPI service_main(DWORD argc, LPWSTR* argv) {
         return;
     }
     g_serviceStopEvent = CreateEventA(nullptr, TRUE, FALSE, nullptr);
+    g_serviceMainWakeEvent = CreateEventA(nullptr, FALSE, FALSE, nullptr);
     // The retired pre-read experiment's wake/recycle events are gone: the
     // broad transition-safe ACL is never rebuilt, and the stop event alone
     // wakes every pipe worker's connect wait.
     g_servicePipeReadyEvent = CreateEventA(nullptr, TRUE, FALSE, nullptr);
-    if (!g_serviceStopEvent || !g_servicePipeReadyEvent) {
+    if (!g_serviceStopEvent || !g_serviceMainWakeEvent || !g_servicePipeReadyEvent) {
         debug_log("service_main: FATAL failed to create required service events (error=%lu)\n",
             GetLastError());
         // Terminal state: drop any START_PENDING progress bookkeeping so a
@@ -462,9 +463,13 @@ static void WINAPI service_main(DWORD argc, LPWSTR* argv) {
     // driver-upgrade crash handled by the VEH which calls ExitThread).
 service_watchdog_loop:
     if (g_serviceStopEvent) {
-        while (true) {
-            DWORD wr = WaitForSingleObject(g_serviceStopEvent, SERVICE_FAN_WATCHDOG_INTERVAL_MS);
-            if (wr == WAIT_OBJECT_0) break; // stop event signaled
+        // A wake whose reason is already gone just waits again: the flags are
+        // read after the event is consumed, so none can be missed.
+        while (!lifecycleWorkerFailed && !service_stop_or_restart_requested() &&
+               InterlockedExchangeAdd(&g_serviceRuntimeLockPoisoned, 0) == 0) {
+            if (service_main_wait(g_serviceStopEvent, g_serviceMainWakeEvent,
+                    SERVICE_FAN_WATCHDOG_INTERVAL_MS)) continue;
+            if (service_session_note_retry_pending()) service_session_note_sync("watchdog retry");
 
             // Automatic update check.  This is a no-op unless the user turned
             // auto-check on AND the interval (or its failure backoff) elapsed,
@@ -594,34 +599,24 @@ service_watchdog_loop:
                 &g_serviceRuntimePoisonCorroborated, 0) != 0);
     }
 
-    // An explicit Apply/Reset may abort a helper after its internal wake was
-    // signaled. If it won runtime serialization before the main thread claimed
-    // the helper, resume service operation instead of treating that stale event
-    // as an external stop.
-    if (!lifecycleWorkerFailed &&
-        InterlockedExchangeAdd(&g_serviceExternalStopRequested, 0) == 0 &&
-        InterlockedExchangeAdd(&g_serviceRestartRequested, 0) == 0) {
-        debug_log("service_main: internal restart wake was superseded; resuming watchdog loop\n");
-        ResetEvent(g_serviceStopEvent);
+    // Clients are turned away at once only when nothing can call the stop off.
+    // Until a restart is committed below, an explicit Apply/Reset may still
+    // supersede it.
+    if (lifecycleWorkerFailed ||
+        InterlockedExchangeAdd(&g_serviceExternalStopRequested, 0) != 0) {
+        InterlockedExchange(&g_serviceClientRequestsReady, 0);
+    }
+
+    // Once this thread owns the runtime lock, a restart that is still requested
+    // is committed; one that an explicit Apply/Reset withdrew first leaves a
+    // service whose workers never stopped.
+    lock_service_runtime();
+    const ServiceStopDecision stopDecision = service_decide_stop_locked(lifecycleWorkerFailed);
+    if (stopDecision == SERVICE_STOP_RESUME) {
+        unlock_service_runtime();
         goto service_watchdog_loop;
     }
-
     InterlockedExchange(&g_serviceClientRequestsReady, 0);
-
-    // Serialize the final helper claim/abort with explicit Apply/Reset. Once
-    // this thread owns the runtime lock and claims a live helper, process exit
-    // is committed; if an explicit request won first it has already cleared
-    // the flags and the watchdog loop above resumes instead.
-    lock_service_runtime();
-    if (InterlockedExchangeAdd(&g_serviceExternalStopRequested, 0) != 0 &&
-        (InterlockedExchangeAdd(&g_serviceRestartRequested, 0) != 0 ||
-         InterlockedExchangeAdd(&g_serviceRestartPreparing, 0) != 0 ||
-         InterlockedCompareExchangePointer(
-             (PVOID volatile*)&g_serviceRestartHelperProcess,
-             nullptr, nullptr) != nullptr)) {
-        service_abort_controlled_restart(
-            "external SCM stop/shutdown superseded controlled recovery");
-    }
 
     // Controlled driver-recovery restart. The helper must still be alive and
     // waiting on our inherited process handle. Report STOP_PENDING and let SCM
@@ -629,8 +624,7 @@ service_watchdog_loop:
     // disconnected; the helper subscribes to that authoritative transition
     // before its sole StartServiceW call. Skip NVML teardown, which can hang
     // against the dead/transitional driver.
-    if (InterlockedExchangeAdd(&g_serviceRestartRequested, 0) != 0 &&
-        InterlockedExchangeAdd(&g_serviceExternalStopRequested, 0) == 0) {
+    if (stopDecision == SERVICE_STOP_RESTART) {
         // Atomically claim the process handle so a racing external stop cannot
         // close it underneath WaitForSingleObject with strict-handle checking.
         HANDLE helper = (HANDLE)InterlockedExchangePointer(
@@ -697,6 +691,10 @@ service_watchdog_loop:
     if (g_serviceStopEvent) {
         CloseHandle(g_serviceStopEvent);
         g_serviceStopEvent = nullptr;
+    }
+    if (g_serviceMainWakeEvent) {
+        CloseHandle(g_serviceMainWakeEvent);
+        g_serviceMainWakeEvent = nullptr;
     }
     if (g_serviceRuntimeLock) {
         CloseHandle(g_serviceRuntimeLock);

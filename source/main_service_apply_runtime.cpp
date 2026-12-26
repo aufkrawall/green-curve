@@ -233,20 +233,23 @@ static bool service_apply_desired_settings(const DesiredSettings* desired, bool 
             mergedActiveDesired.hasVideoClkOffsetKhz = false;
             mergedActiveDesired.videoClkOffsetKhz = 0;
         }
-        g_serviceActiveDesired = mergedActiveDesired;
-        g_serviceActiveDesired.resetOcBeforeApply = false;
+        mergedActiveDesired.resetOcBeforeApply = false;
+        GpuAdapterInfo nextActiveGpu = {};
         if (g_app.selectedGpu.valid) {
-            g_serviceActiveDesiredGpu = g_app.selectedGpu;
+            nextActiveGpu = g_app.selectedGpu;
         } else if (g_app.selectedGpuIndex < g_app.adapterCount && g_app.adapters[g_app.selectedGpuIndex].valid) {
-            g_serviceActiveDesiredGpu = g_app.adapters[g_app.selectedGpuIndex];
-        } else {
-            memset(&g_serviceActiveDesiredGpu, 0, sizeof(g_serviceActiveDesiredGpu));
+            nextActiveGpu = g_app.adapters[g_app.selectedGpuIndex];
         }
         // Missing fields remain missing. Never adopt live settings as Green
         // Curve intent: another tuning tool may own them, and standby/driver
         // restoration must replay only settings we actually wrote.
-        g_serviceHasActiveDesired = service_scoped_has_owned_intent(g_serviceActiveDesired);
-        if (!g_serviceHasActiveDesired && !service_ownership_marker_clear("scoped intent fully released")) {
+        const bool nextHasActiveDesired = service_scoped_has_owned_intent(mergedActiveDesired);
+        EnterCriticalSection(&g_appLock);
+        g_serviceActiveDesired = mergedActiveDesired;
+        g_serviceActiveDesiredGpu = nextActiveGpu;
+        g_serviceHasActiveDesired = nextHasActiveDesired;
+        LeaveCriticalSection(&g_appLock);
+        if (!nextHasActiveDesired && !service_ownership_marker_clear("scoped intent fully released")) {
             set_message(result, resultSize, "Settings were released, but the ownership record could not be retired");
             if (outcomeSeverityOut) *outcomeSeverityOut = SERVICE_OUTCOME_SEVERITY_ERROR;
             return false;
@@ -614,13 +617,13 @@ static bool service_reset_all(char* result, size_t resultSize,
 
     // Retire the old profile before refreshing live state. A failed handoff
     // keeps only the cooling runtime or emergency manual fan intent still held.
+    EnterCriticalSection(&g_appLock);
     g_serviceHasActiveDesired = false;
     memset(&g_serviceActiveDesired, 0, sizeof(g_serviceActiveDesired));
     memset(&g_serviceActiveDesiredGpu, 0, sizeof(g_serviceActiveDesiredGpu));
     if (retainFan) service_reset_retain_running_fan();
     else if (retainOwnedManualFan)
         service_reset_retain_owned_fan(priorOwnedFanMode, priorOwnedFanPercent, &priorOwnedFanCurve);
-    EnterCriticalSection(&g_appLock);
     g_serviceActiveProfileSource = (retainFan || retainOwnedManualFan)
         ? SERVICE_PROFILE_SOURCE_AD_HOC : SERVICE_PROFILE_SOURCE_NONE;
     g_serviceActiveProfileSlot = 0;

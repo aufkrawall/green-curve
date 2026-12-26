@@ -518,7 +518,11 @@ static bool set_startup_task_enabled_direct(bool enabled, bool* outNeedsElevatio
     WCHAR exePath[MAX_PATH] = {};
     WCHAR cfgPath[MAX_PATH] = {};
     WCHAR xmlPath[MAX_PATH] = {};
-    GetModuleFileNameW(nullptr, exePath, ARRAY_COUNT(exePath));
+    DWORD exeLen = GetModuleFileNameW(nullptr, exePath, ARRAY_COUNT(exePath));
+    if (exeLen == 0 || exeLen >= ARRAY_COUNT(exePath)) {
+        set_message(err, errSize, "Failed resolving executable path (error %lu)", GetLastError());
+        return false;
+    }
     if (!utf8_to_wide(g_app.configPath, cfgPath, ARRAY_COUNT(cfgPath))) {
         set_message(err, errSize, "Failed converting config path");
         return false;
