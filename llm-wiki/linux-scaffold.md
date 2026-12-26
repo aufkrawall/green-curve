@@ -6,25 +6,38 @@ Source anchors: `source/linux_daemon.cpp`, `source/linux_crash_breadcrumb.h`,
 `source/linux_debug_log.cpp`, `source/linux_daemon_serve.h`,
 `source/linux_daemon_state.cpp`, `source/linux_port.cpp`,
 `source/linux_backend_vf_write.h`, `source/linux_backend_clock_offsets.h`,
-`source/linux_service_install.cpp`, `tools/greencurve-setup.sh`,
+`source/linux_service_install.cpp`, `source/linux_service_install_files.h`,
+`source/linux_daemon_record_recovery.h`, `source/linux_tui_input_read.h`,
+`tools/greencurve-setup.sh`,
 `source/linux_systemd_notify.cpp`, `source/linux_daemon_transport.cpp`,
 `source/linux_crash_report.cpp`, `source/linux_tui_input_policy.h`,
 `source/linux_tui_render.cpp`, `source/linux_tui_actions.cpp`,
 `source/linux_tui_mutation_actions.cpp`.
 
-- **Reset uncertainty persistence and exact operation reads:** `SERVICE_CMD_RESET`
-  now persists `LINUX_DAEMON_RECORD_UNCERTAIN` when both state removal and
-  hardware rollback fail (matching `SERVICE_CMD_APPLY`), so restart recovery does
-  not treat uncertain hardware as clean. `linux_daemon_operation_load()` requires
+- **The rollback result picks the record, before anything is written:**
+  `settle_failed_operation_record()` settles every explicit Apply/Reset that did
+  not commit. After a failed hardware rollback `linux_failed_operation_record()`
+  answers `MARK_UNCERTAIN`, and the PREPARED journal is replaced by UNCERTAIN
+  directly. Invariant: no ACTIVE record is published once a rollback has failed,
+  not even for the moment before UNCERTAIN replaces it, so a failed write or a
+  daemon death at any point leaves PREPARED or UNCERTAIN, and the next start
+  replays neither. If UNCERTAIN cannot be stored and an ACTIVE record is on disk
+  (its store failed after the rename), that record is removed. Log line:
+  `daemon state: failed <operation> settled as uncertain rollback= marked=
+  withdrawn=`.
+- **Exact operation reads:** `linux_daemon_operation_load()` requires
   `status.st_size == (off_t)sizeof(loaded)` to reject trailing bytes, and
   `getrandom()` retries `EINTR`.
-- **Crash-log fd safety and process-wide breadcrumb state:** crash breadcrumb
-  slots live in process-wide inline storage across translation units, the debug-
-  log mutex uses `PTHREAD_MUTEX_INITIALIZER`, rotation uses
-  `dup3(fresh, g_fd, O_CLOEXEC)` to preserve close-on-exec, and every close path
-  detaches `linux_set_crash_log_fd(-1)` before `close(g_fd)` so a concurrent
-  signal handler cannot write into a recycled descriptor. Crash-report rotation
-  removes the oldest file via `unlinkat(dirfd(dir), oldest, 0)`.
+- **Crash-log descriptor with process lifetime:** the fatal-signal handler writes
+  to the debug log through one descriptor number that `linux_debug_log.cpp` opens
+  once, publishes once and never closes. `dup3()` points it at the open log, at
+  the fresh file after a rotation, and at `/dev/null` while no log is open.
+  Clearing the published slot before a close is not enough and must not come
+  back: a handler on another thread may already hold the number, and its write
+  would land in whatever reused it. Only the log publishes it (gated). Breadcrumb
+  slots are process-wide inline storage, the log mutex uses
+  `PTHREAD_MUTEX_INITIALIZER`, and crash-report rotation removes the oldest file
+  via `unlinkat(dirfd(dir), oldest, 0)`.
 - **Daemon loop, backend, and service-removal hardening:** an unrecoverable
   `EMFILE`/`ENFILE` in the accept loop without a reserve fd exits cleanly
   non-zero instead of spinning; `linux_backend_vf_write.h` returns `false` on
@@ -32,22 +45,39 @@ Source anchors: `source/linux_daemon.cpp`, `source/linux_crash_breadcrumb.h`,
   `nvml_exact_clock_read(..., CLOCK_OFFSET_SURFACE_GLOBAL)`; systemd watchdog
   ping failures deduplicate via `g_watchdogPingFailed`;
   `process_has_supplementary_group()` checks `getegid()`; startup topology
-  refresh populates `result` on incomplete refreshes; `linux_service_remove()`
-  acquires `LinuxServiceInstallLock` and redacts account names in group advice;
-  and `tools/greencurve-setup.sh` removes daemon, resume, and boot-end units in
-  its uninstall fallback.
-- **Linux TUI input and editing guards:** `linux_tui_input_policy.h` drives
-  clean exit on stdin EOF / fatal `read`/`select` errors instead of spinning,
-  handles Alt+key and double-ESC without wedging, caps malformed CSI/SGR mouse
-  sequences at 64 bytes, and recovers cleanly from malformed terminated SGR
-  sequences. `linux_tui_actions.cpp` refuses `TUI_FIELD_FAN_TEMPERATURE` edits
+  refresh populates `result` on incomplete refreshes; and group advice redacts
+  account names.
+- **One setup lock per installation or removal:** `/run/greencurve-setup.lock`
+  (root-owned, 0600, never deleted) covers the whole transaction, the script's
+  own steps included. `greencurve-setup.sh` takes it with `flock` on descriptor 9
+  and holds it until it exits; the binary gets the number in
+  `GREENCURVE_SETUP_LOCK_FD`, checks that it is that file, and locks the same open
+  file description, which neither conflicts with the script nor releases its
+  lock. Run on its own, the binary opens the file itself. A lock that cannot be
+  taken exits 75 (`GC_SETUP_LOCK_UNAVAILABLE_EXIT`) with nothing changed, and the
+  script then cleans up nothing; any other `--service-remove` failure still falls
+  back to the script's own removal of the three units and the install directory.
+  Commands run as another account close descriptor 9. Rejected: locking the
+  install directory, because uninstall deletes it (the lock would end early) and
+  because `flock` needs only read access. `flock` (util-linux) is required.
+- **Linux TUI input and editing guards:** `tui_read_input_from()`
+  (`linux_tui_input_read.h`) stops the loop on end of input and on fatal
+  `read`/`select` errors instead of spinning. `linux_tui_input_policy.h` ends an
+  escape sequence by its grammar (0x20-0x3F continue, 0x40-0x7E end, anything else
+  aborts and is read again as input), and discards a malformed one as a unit: no
+  byte of it may reach the key handler, where `g` applies settings and a digit
+  switches slots. Past 64 bytes the payload is dropped but the sequence stays open
+  (`ESC [ ?`) until its final byte. X10 mouse reports (`ESC [ M` + 3 bytes) and
+  console function keys (`ESC [ [` + 1) are consumed whole. Limit: after a
+  truncated sequence the next letter cannot be told from its final byte and is
+  lost with it. `linux_tui_actions.cpp` refuses `TUI_FIELD_FAN_TEMPERATURE` edits
   when `minimum > maximum` and refuses disabling fan points below 2 enabled
   points; `export_live()` checks `ferror(file)` before `fflush()`/`fclose()`.
-- **Verification:** pure/native tests `15084`, `14234-14235`, `9209`, `39`,
-  `test_crash_log_fd_detach_prevents_stale_writes`, `14883-14888`, and
-  `tools/linux_setup_tests.py` executed natively under WSL (`clang++` +
-  `libstdc++`) and cross-linked on Windows. Live GPU hardware and live systemd
-  activation were not run.
+- **Verification:** `15084`, `15139-15153`, `15160-15166`, `14234-14235`, `9209`,
+  `14883-14888`, state fixture `12`, `39-46`, the two crash-descriptor cases and
+  `tools/linux_setup_tests.py` (which runs the shipped script in a sandbox) were
+  executed natively under WSL. Live GPU hardware and live systemd activation were
+  not run.
 
 ## Fanless Reset and failed daemon upgrades (2026-11-21)
 
@@ -60,8 +90,8 @@ See `source/linux_backend_reset.h`, `source/linux_transaction.h` and
 The Linux installer stages the daemon and both unit files beside their targets
 and preserves existing files before replacing any target. Activation failure
 restores the previous files, reloads systemd and starts the old daemon if it was
-previously running and the attempted activation reached restart. The
-installation lock serializes concurrent installers. Recovery failure is surfaced
+previously running and the attempted activation reached restart. The setup lock
+(above) serializes installations and removals. Recovery failure is surfaced
 and an unrestored backup is retained. `source/linux_service_install.cpp` owns
 the activation sequence and `source/linux_service_install_files.h` owns the
 file transaction. The Linux state fixture exercises real files and an injected
@@ -1385,7 +1415,8 @@ restoration was not durably re-armed.
 A failed explicit Apply/Reset never clears an uncertain state it started in
 (`linux_failed_operation_leaves_uncertain()` in `linux_daemon_state.h`,
 2026-10-27). Its record restore keeps UNCERTAIN instead of rewriting the last
-intent as ACTIVE (`linux_failed_operation_record()`). Before PREPARED replaces
+intent as ACTIVE (`linux_failed_operation_record()`; a failed hardware rollback
+outranks both, see the 2026-12-26 section). Before PREPARED replaces
 the record, the prior durable intent and GPU binding are captured and restored
 as UNCERTAIN; a read error aborts the mutation. This means a clean rollback to
 an unproven state cannot re-enable fan reassertion, automatic restores or a
@@ -2032,16 +2063,12 @@ matters because the Linux build uses `-fexceptions -frtti` and `std::string`
   - Arming logs `directory writable`/`directory NOT writable` from an
     `access(W_OK)` probe. Diagnostics only — `access()` answers for the real uid
     and misreads ACLs, so it must never gate the report.
-- The report also appends to the debug-log descriptor
-  (`linux_set_crash_log_fd()`), because a desktop-launched TUI has no stderr
-  anyone can read. `linux_crash_breadcrumb.h` keeps that one in `static`
-  storage, so **each including TU needs its own `linux_set_crash_log_fd()`
-  call** — `linux_main.cpp` and `linux_daemon.cpp` both make it. The *report*
-  state deliberately does not repeat that mistake: `gc_crash_report_fd_slot()`
-  and `gc_crash_report_path_slot()` are non-static `inline` functions whose
-  local statics have one instance across the whole program, so the single
-  `linux_set_crash_report_path(linux_crash_report_path())` in `main()` covers
-  every TU. A gate forbids a second arming call in `linux_daemon.cpp`.
+- The report also appends to the debug log, because a desktop-launched TUI has no
+  stderr anyone can read. All breadcrumb state sits in non-static `inline`
+  functions whose local statics have one instance across the whole program, so
+  one publication covers every TU: `linux_debug_log.cpp` publishes its crash
+  descriptor (2026-12-26 section), `main()` publishes the report path. Gates
+  forbid a second publication of either.
 - Output goes to `STDERR_FILENO` through `write(2)` only. Guards forbid
   `snprintf`/`fprintf`/`strsignal` (build.py) and `malloc(`/`backtrace`
   (linux_gates.py) in this header — the latter pair because a `backtrace()`

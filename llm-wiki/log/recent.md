@@ -5,6 +5,31 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2026-12-26: Correction pass on the audit fixes after an independent review
+
+All seven review findings were confirmed against the code and fixed at their
+cause. The entry below describes the first pass; where the two differ, this one
+is current, and so are the topic pages.
+
+- Linux Apply/Reset: the rollback result now picks the durable record before
+  anything is written. The first pass wrote UNCERTAIN over an ACTIVE record it
+  had just restored, which left a window and ignored a failing write.
+- Windows restart: a restart request wakes only the main thread. It used to
+  raise the workers' stop event, so a restart taken back by an Apply had already
+  ended the lifecycle worker. The stop decision moved under the runtime lock:
+  taken before it, a restart withdrawn meanwhile became a full stop.
+- Windows helper preparation: one lock and condition variable replace the flag
+  plus event. The updater captures its settings under the config lock, and the
+  load now uses the same lock order.
+- Linux setup: script and binary share one lock file held to the end of the
+  script; a refused removal cleans up nothing.
+- Linux crash log: the handler's descriptor number stays open for the process.
+- TUI: a malformed escape sequence is discarded as a unit. X10 mouse reports and
+  console function keys were found to leak their payload the same way.
+- Tests: the pipe, uninstall, end-of-input and crash-descriptor cases did not
+  run the code they were named for; each was replaced by one that does and that
+  fails against the first pass.
+
 ## 2026-12-26: Comprehensive codebase audit fixes across Windows and Linux
 
 - Windows service pipe, impersonation, and locking (`4dd35e5`): worker 0 now

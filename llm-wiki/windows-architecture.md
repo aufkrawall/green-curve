@@ -7,7 +7,8 @@ Source anchors: `source/main_service_pipe_listener.cpp`,
 `source/config_utils.cpp`, `source/main_data_paths.cpp`,
 `source/main_diagnostics.cpp`, `source/main_service_host.cpp`,
 `source/main_service_controlled_restart.cpp`,
-`source/main_service_recovery.cpp`, `source/service_lifecycle_policy.h`,
+`source/main_service_recovery.cpp`, `source/service_stop_coordination.h`,
+`source/service_restart_preparation.h`, `source/service_lifecycle_policy.h`,
 `source/main_service_lifecycle_events.cpp`,
 `source/service_session_note_policy.h`, `source/main_service_session_note.cpp`,
 `source/main_service_recovery_ledger.cpp`,
@@ -43,12 +44,27 @@ Source anchors: `source/main_service_pipe_listener.cpp`,
   redirection succeeds; and `g_serviceActiveDesired*`, profile metadata,
   `stop_fan_curve_runtime()` resets, fixed-fan timestamps, and pipe response
   copies synchronize under `g_appLock`.
-- **Stop/restart, session-note, ledger, and inbox coordination:** the service
-  watchdog re-checks stop and restart flags at loop top and after clearing
-  `g_serviceStopEvent` on a superseded wake; poisoned-runtime emergency restart
-  waits on `g_serviceRestartPrepareDoneEvent` (`INIT_ONCE`) or reuses an
-  already-prepared live helper while clearing `dwCheckPoint`/`dwWaitHint` on
-  terminal `SERVICE_STOPPED` transitions;
+- **A restart request is not a shutdown (`service_stop_coordination.h`):**
+  `g_serviceStopEvent` is irreversible. The lifecycle worker and the pipe workers
+  exit on it, so only an SCM stop, a dead lifecycle worker or `service_main`'s own
+  teardown may set it, and nothing resets it (gated). A controlled-restart request
+  and a poisoned-lock acquisition raise the auto-reset `g_serviceMainWakeEvent`,
+  which only makes `service_main` read its flags. `service_decide_stop_locked()`
+  then decides once, with the runtime lock held, because an explicit Apply/Reset
+  withdraws a restart under that lock: resume (every worker is still alive),
+  restart, or shutdown. An SCM stop and a dead lifecycle worker outrank a restart.
+  Until a restart is committed, clients are still served. Log line:
+  `service_main: woken to stop -> <decision>`.
+- **One helper preparation (`service_restart_preparation.h`):** claiming the
+  preparation and waiting for its end go through one SRW lock and condition
+  variable; `g_serviceRestartPreparing` is only the published hint. Emergency
+  recovery passes a wait bound to `service_prepare_controlled_restart()` and
+  reuses the helper the previous owner left. Only the owner ends a claim;
+  `service_abort_controlled_restart()` withdraws the request and the helper.
+  Rejected: a flag plus a manual-reset event, which has a moment in which the
+  preparation is visible and the event still says idle.
+- **Session-note, ledger, and inbox coordination:** terminal `SERVICE_STOPPED`
+  transitions clear `dwCheckPoint`/`dwWaitHint`;
   `service_lifecycle_inbox_cancel_automatic_work()` cancels only automatic
   applies while preserving PnP, suspend/resume, and logoff events;
   `ServiceSessionNoteDiskState` distinguishes `UNKNOWN_OR_FOREIGN` files from
@@ -64,14 +80,17 @@ Source anchors: `source/main_service_pipe_listener.cpp`,
   `PROFILE_READ_FOR_OWNERSHIP`; `control_state_merge_policy.h` preserves
   `hasSysClkOffset` / `hasVideoClkOffset` and readback validity into `g_app` and
   `xbar_dialog.cpp` enables XBAR/SYS/VIDEO independently; updater worker startup
-  captures `requestingSessionId` and snapshots `highestSeenVersion` under
-  `GcUpdateStateLock`; installer scratch DACLs carry `OICI`; and post-update
+  captures `requestingSessionId`; updater settings are captured under the config
+  lock they are written under, so a save that had to wait never stores values
+  older than the file's (lock order: config lock, then `GcUpdateStateLock`, also
+  in the load); installer scratch DACLs carry `OICI`; and post-update
   GUI relaunch drops `TokenElevationTypeFull` tokens to `TokenLinkedToken`.
 - **Diagnostics / verification:** compile-time printf format checks guard
   `debug_log`, `record_ui_action`, and `debug_log_on_change`; logon task names
   and transfer/capture paths redact through `gc_log_identifier()` /
-  `gc_log_path()`. Verified by pure/native regressions (`15120`, pipe Case 8
-  `740-742`, `14990-14992`, `7740-7742`, `6287-6289`), ASan/UBSan, `clang-tidy`,
+  `gc_log_path()`. Verified by pure/native regressions (`15120`,
+  `15170-15195`, pipe Case 8 `740-752`, `14990-14992`, `7740-7742`, `6287-6289`),
+  source gates in `tools/service_restart_gates.py`, ASan/UBSan, `clang-tidy`,
   and full deliverable builds; live SCM service and elevated installer runs
   remain software-verified only.
 
