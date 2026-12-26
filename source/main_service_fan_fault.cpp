@@ -120,6 +120,10 @@ static void service_fan_runtime_handback_publish(const ServiceFanFault* fault) {
     const ServiceProfileSource previousProfileSource = g_serviceActiveProfileSource;
     const int previousProfileSlot = g_serviceActiveProfileSlot;
     LeaveCriticalSection(&g_appLock);
+    ServiceProfileSource publishedProfileSource = SERVICE_PROFILE_SOURCE_NONE;
+    int publishedProfileSlot = 0;
+    bool nextHasIntent = false;
+    EnterCriticalSection(&g_appLock);
     if (fault->handback == SERVICE_FAN_HANDBACK_DRIVER_AUTO) {
         // The driver has the fan: Green Curve no longer owns it.
         g_serviceActiveDesired.hasFan = 0;
@@ -141,28 +145,21 @@ static void service_fan_runtime_handback_publish(const ServiceFanFault* fault) {
         g_serviceActiveDesired.fanPercent = FAN_RUNTIME_EMERGENCY_PERCENT;
     }
     g_serviceHasActiveDesired = service_scoped_has_owned_intent(g_serviceActiveDesired);
-    bool markerCleared = false;
+    nextHasIntent = g_serviceHasActiveDesired;
     if (!g_serviceHasActiveDesired) {
         memset(&g_serviceActiveDesiredGpu, 0, sizeof(g_serviceActiveDesiredGpu));
-        if (hadIntent)
-            markerCleared = service_ownership_marker_clear("fan runtime handback released the last owned domain");
-    } else if (!g_serviceActiveDesiredGpu.valid) {
-        if (g_app.selectedGpu.valid) {
-            g_serviceActiveDesiredGpu = g_app.selectedGpu;
-        } else if (g_app.selectedGpuIndex < g_app.adapterCount &&
-                   g_app.selectedGpuIndex < MAX_GPU_ADAPTERS &&
-                   g_app.adapters[g_app.selectedGpuIndex].valid) {
-            g_serviceActiveDesiredGpu = g_app.adapters[g_app.selectedGpuIndex];
-        }
-    }
-
-    ServiceProfileSource publishedProfileSource = SERVICE_PROFILE_SOURCE_NONE;
-    int publishedProfileSlot = 0;
-    EnterCriticalSection(&g_appLock);
-    if (!g_serviceHasActiveDesired) {
         g_serviceActiveProfileSource = SERVICE_PROFILE_SOURCE_NONE;
         g_serviceActiveProfileSlot = 0;
     } else {
+        if (!g_serviceActiveDesiredGpu.valid) {
+            if (g_app.selectedGpu.valid) {
+                g_serviceActiveDesiredGpu = g_app.selectedGpu;
+            } else if (g_app.selectedGpuIndex < g_app.adapterCount &&
+                       g_app.selectedGpuIndex < MAX_GPU_ADAPTERS &&
+                       g_app.adapters[g_app.selectedGpuIndex].valid) {
+                g_serviceActiveDesiredGpu = g_app.adapters[g_app.selectedGpuIndex];
+            }
+        }
         // The owned fan domain just diverged from any saved profile slot; drop
         // slot attribution (and promote NONE on fresh emergency ownership) so
         // snapshots and the restart snapshot stay canonical.
@@ -177,6 +174,11 @@ static void service_fan_runtime_handback_publish(const ServiceFanFault* fault) {
     record.detail[sizeof(record.detail) - 1] = '\0';
     g_serviceFanFault = record;
     LeaveCriticalSection(&g_appLock);
+
+    bool markerCleared = false;
+    if (!nextHasIntent && hadIntent) {
+        markerCleared = service_ownership_marker_clear("fan runtime handback released the last owned domain");
+    }
 
     // Inside a standby window keep what a repeated-failure handback replaced, so
     // the next standby restore can replay it.  A copy already kept for this

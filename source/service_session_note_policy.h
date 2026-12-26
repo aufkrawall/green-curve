@@ -82,14 +82,53 @@ enum ServiceSessionNoteAction {
     SERVICE_SESSION_NOTE_REMOVE,
 };
 
+enum ServiceSessionNoteDiskState : gc_u32 {
+    SERVICE_SESSION_NOTE_DISK_ABSENT = 0,
+    SERVICE_SESSION_NOTE_DISK_CURRENT_SUSPENDED = 1,
+    SERVICE_SESSION_NOTE_DISK_CURRENT_SHUTTING_DOWN = 2,
+    // File exists (or open failed with a non-NOT_FOUND error) and is unreadable,
+    // corrupt, or bound to a different boot than the current boot.
+    SERVICE_SESSION_NOTE_DISK_UNKNOWN_OR_FOREIGN = 3,
+};
+
+static inline ServiceSessionNoteDiskState service_session_note_disk_state_for_current(
+    ServiceSessionNote note) {
+    if (note == SERVICE_SESSION_NOTE_SUSPENDED)
+        return SERVICE_SESSION_NOTE_DISK_CURRENT_SUSPENDED;
+    if (note == SERVICE_SESSION_NOTE_SHUTTING_DOWN)
+        return SERVICE_SESSION_NOTE_DISK_CURRENT_SHUTTING_DOWN;
+    return SERVICE_SESSION_NOTE_DISK_ABSENT;
+}
+
+// Classify the file found at startup relative to the CURRENT boot so that a
+// corrupt, unreadable, or previous-boot note is never mistaken for a valid
+// current-boot note (which would skip overwriting it on a new suspend or skip
+// deleting it when no note is wanted).
+static inline ServiceSessionNoteDiskState service_session_note_disk_state_from_startup(
+    bool filePresent, bool recordValid, const ServiceSessionNoteRecord& record,
+    bool currentBootKnown, const ServiceBootIdentity& currentBoot) {
+    if (!filePresent) return SERVICE_SESSION_NOTE_DISK_ABSENT;
+    if (!recordValid || !currentBootKnown || !service_boot_identity_valid(currentBoot) ||
+        !service_boot_identity_equal(record.bootIdentity, currentBoot))
+        return SERVICE_SESSION_NOTE_DISK_UNKNOWN_OR_FOREIGN;
+    return service_session_note_disk_state_for_current((ServiceSessionNote)record.note);
+}
+
 // `markerOutstanding`: a marker exists for the note to explain. Without one
 // there is nothing to note, and a suspend costs no write.
+static inline ServiceSessionNoteAction service_session_note_action_for_disk(
+    ServiceSessionNote wanted, ServiceSessionNoteDiskState disk, bool markerOutstanding) {
+    if (wanted == SERVICE_SESSION_NOTE_NONE || !markerOutstanding)
+        return disk == SERVICE_SESSION_NOTE_DISK_ABSENT ? SERVICE_SESSION_NOTE_KEEP
+                                                        : SERVICE_SESSION_NOTE_REMOVE;
+    return disk == service_session_note_disk_state_for_current(wanted)
+        ? SERVICE_SESSION_NOTE_KEEP : SERVICE_SESSION_NOTE_STORE;
+}
+
 static inline ServiceSessionNoteAction service_session_note_action(
     ServiceSessionNote wanted, ServiceSessionNote onDisk, bool markerOutstanding) {
-    if (wanted == SERVICE_SESSION_NOTE_NONE || !markerOutstanding)
-        return onDisk == SERVICE_SESSION_NOTE_NONE ? SERVICE_SESSION_NOTE_KEEP
-                                                   : SERVICE_SESSION_NOTE_REMOVE;
-    return wanted == onDisk ? SERVICE_SESSION_NOTE_KEEP : SERVICE_SESSION_NOTE_STORE;
+    return service_session_note_action_for_disk(
+        wanted, service_session_note_disk_state_for_current(onDisk), markerOutstanding);
 }
 
 // What a stored note says about the boot a marker belongs to. A note from any
@@ -107,6 +146,17 @@ static inline const char* service_session_note_name(ServiceSessionNote note) {
         case SERVICE_SESSION_NOTE_NONE: return "none";
         case SERVICE_SESSION_NOTE_SUSPENDED: return "suspended";
         case SERVICE_SESSION_NOTE_SHUTTING_DOWN: return "shutting-down";
+    }
+    return "unknown";
+}
+
+static inline const char* service_session_note_disk_state_name(
+    ServiceSessionNoteDiskState state) {
+    switch (state) {
+        case SERVICE_SESSION_NOTE_DISK_ABSENT: return "none";
+        case SERVICE_SESSION_NOTE_DISK_CURRENT_SUSPENDED: return "suspended";
+        case SERVICE_SESSION_NOTE_DISK_CURRENT_SHUTTING_DOWN: return "shutting-down";
+        case SERVICE_SESSION_NOTE_DISK_UNKNOWN_OR_FOREIGN: return "unknown-or-foreign";
     }
     return "unknown";
 }

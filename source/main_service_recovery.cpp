@@ -20,8 +20,10 @@ static void service_disable_automatic_restore(DWORD lockoutReason,
     service_clear_restart_reapply_snapshot();
     service_clear_oc_apply_stamp();
     InterlockedExchange(&g_serviceReapplyInProgress, 0);
+    EnterCriticalSection(&g_appLock);
     g_app.pendingDeviceRecovery = false;
     if (keepRunningFan) {
+        LeaveCriticalSection(&g_appLock);
         debug_log("automatic restore: disabled while keeping live fan maintenance (%s)\n", context);
         return;
     }
@@ -32,6 +34,7 @@ static void service_disable_automatic_restore(DWORD lockoutReason,
     g_serviceActiveProfileSlot = 0;
     g_app.fanCurveRuntimeActive = false;
     g_app.fanFixedRuntimeActive = false;
+    LeaveCriticalSection(&g_appLock);
     // When the caller already owns the runtime lock, the fan worker is either
     // outside a pulse or waiting for that same lock, and that wait also ends on
     // the stop event.  Signalling is therefore enough: the worker exits after
@@ -80,6 +83,8 @@ static ServiceRestartSnapshotState service_restart_snapshot_state() {
     g_serviceStatus.dwControlsAccepted = 0;
     g_serviceStatus.dwWin32ExitCode = ERROR_PROCESS_ABORTED;
     g_serviceStatus.dwServiceSpecificExitCode = 0;
+    g_serviceStatus.dwCheckPoint = 0;
+    g_serviceStatus.dwWaitHint = 0;
     g_serviceStatus.dwCurrentState = SERVICE_STOPPED;
     SetServiceStatus(g_serviceStatusHandle, &g_serviceStatus);
     ExitProcess(ERROR_PROCESS_ABORTED);
@@ -176,11 +181,13 @@ static void service_clear_controlled_recovery_files_if_owned(const char* nonceHe
 static void service_drop_provisional_recovery_intent(const char* reason) {
     lock_service_runtime();
     const bool wasReapplying = InterlockedExchange(&g_serviceReapplyInProgress, 0) != 0;
+    EnterCriticalSection(&g_appLock);
     g_serviceHasActiveDesired = false;
     memset(&g_serviceActiveDesired, 0, sizeof(g_serviceActiveDesired));
     memset(&g_serviceActiveDesiredGpu, 0, sizeof(g_serviceActiveDesiredGpu));
     g_serviceActiveProfileSource = SERVICE_PROFILE_SOURCE_NONE;
     g_serviceActiveProfileSlot = 0;
+    LeaveCriticalSection(&g_appLock);
     unlock_service_runtime();
     debug_log("controlled recovery: provisional intent dropped (%s; wasReapplying=%d)\n",
         reason && reason[0] ? reason : "recovery will not run", wasReapplying ? 1 : 0);
@@ -265,7 +272,65 @@ static void service_yield_to_controlled_recovery_helper_if_pending(DWORD argc, L
     g_serviceStatus.dwControlsAccepted = 0;
     g_serviceStatus.dwWin32ExitCode = ERROR_RETRY;
     g_serviceStatus.dwServiceSpecificExitCode = 0;
+    g_serviceStatus.dwCheckPoint = 0;
+    g_serviceStatus.dwWaitHint = 0;
     g_serviceStatus.dwCurrentState = SERVICE_STOPPED;
     SetServiceStatus(g_serviceStatusHandle, &g_serviceStatus);
     ExitProcess(ERROR_RETRY);
+}
+
+static INIT_ONCE g_serviceRestartPrepareEventOnce = INIT_ONCE_STATIC_INIT;
+static HANDLE g_serviceRestartPrepareDoneEvent = nullptr;
+
+static BOOL CALLBACK service_init_restart_prepare_event_once(PINIT_ONCE, PVOID, PVOID*) {
+    // Manual-reset, initially signaled ("idle / not currently preparing").
+    g_serviceRestartPrepareDoneEvent = CreateEventW(nullptr, TRUE, TRUE, nullptr);
+    return TRUE;
+}
+
+static HANDLE service_restart_prepare_done_event() {
+    InitOnceExecuteOnce(&g_serviceRestartPrepareEventOnce,
+        service_init_restart_prepare_event_once, nullptr, nullptr);
+    return g_serviceRestartPrepareDoneEvent;
+}
+
+static bool service_has_live_restart_helper() {
+    HANDLE helper = (HANDLE)InterlockedCompareExchangePointer(
+        (PVOID volatile*)&g_serviceRestartHelperProcess, nullptr, nullptr);
+    return helper != nullptr && WaitForSingleObject(helper, 0) == WAIT_TIMEOUT;
+}
+
+static void service_reap_helper_handle(HANDLE helper) {
+    if (!helper) return;
+    if (WaitForSingleObject(helper, 0) == WAIT_TIMEOUT) {
+        TerminateProcess(helper, 1);
+        WaitForSingleObject(helper, 2000);
+    }
+    CloseHandle(helper);
+}
+
+static bool service_stop_or_restart_requested() {
+    return InterlockedExchangeAdd(&g_serviceExternalStopRequested, 0) != 0 ||
+        InterlockedExchangeAdd(&g_serviceRestartRequested, 0) != 0;
+}
+
+static bool service_wait_and_adopt_prepared_helper(DWORD timeoutMs) {
+    if (InterlockedExchangeAdd(&g_serviceRestartPreparing, 0) != 0) {
+        if (HANDLE prepareDone = service_restart_prepare_done_event()) {
+            debug_log("controlled recovery: poisoned runtime waiting for in-flight helper preparation\n");
+            WaitForSingleObject(prepareDone, timeoutMs);
+        }
+    }
+    if (InterlockedExchangeAdd(&g_serviceExternalStopRequested, 0) == 0 &&
+        InterlockedExchangeAdd(&g_serviceRestartRequested, 0) != 0 &&
+        service_has_live_restart_helper()) {
+        debug_log("controlled recovery: poisoned runtime adopting already-prepared live helper\n");
+        return true;
+    }
+    return false;
+}
+
+static void service_replace_restart_helper_handle(HANDLE nextHelper) {
+    service_reap_helper_handle((HANDLE)InterlockedExchangePointer(
+        (PVOID volatile*)&g_serviceRestartHelperProcess, nextHelper));
 }

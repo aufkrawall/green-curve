@@ -53,6 +53,7 @@ static bool service_shutdown_owned_fan() {
 }
 
 static void service_reset_retain_owned_fan(int fanMode, int fanPercent, const FanCurveConfig* fanCurve) {
+    EnterCriticalSection(&g_appLock);
     initialize_desired_settings_defaults(&g_serviceActiveDesired);
     g_serviceActiveDesired.lockCi = -1;
     g_serviceActiveDesired.hasFan = true;
@@ -63,6 +64,7 @@ static void service_reset_retain_owned_fan(int fanMode, int fanPercent, const Fa
     else g_serviceActiveDesired.fanCurve = g_app.activeFanCurve;
     g_serviceHasActiveDesired = true;
     g_serviceActiveDesiredGpu = g_app.selectedGpu;
+    LeaveCriticalSection(&g_appLock);
 }
 
 static void service_reset_retain_running_fan() {

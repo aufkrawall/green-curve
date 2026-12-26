@@ -57,8 +57,7 @@ switch (request->command) {
             "apply");
         if (!operation.execute()) {
             populate_service_snapshot(&response->snapshot);
-            if (g_serviceHasActiveDesired) response->desired = g_serviceActiveDesired;
-            if (g_serviceControlStateValid) response->controlState = g_serviceControlState;
+            service_copy_active_state_for_response(response);
             break;
         }
         char result[512] = {};
@@ -142,8 +141,7 @@ switch (request->command) {
                 ARRAY_COUNT(response->message),
                 "GPU driver is recovering after a device reconnect; please retry in a few seconds.");
             populate_service_snapshot(&response->snapshot);
-            if (g_serviceHasActiveDesired) response->desired = g_serviceActiveDesired;
-            if (g_serviceControlStateValid) response->controlState = g_serviceControlState;
+            service_copy_active_state_for_response(response);
             break;
         }
         debug_log("ipc raw: hasMem=%d memRaw=%d hasGpu=%d gpuRaw=%d exclRaw=%d\n",
@@ -206,12 +204,7 @@ switch (request->command) {
                     ARRAY_COUNT(response->message),
                     "GPU driver recovery was superseded, but the driver is still transitional; retry Apply explicitly when it is ready.");
                 populate_service_snapshot(&response->snapshot);
-                if (g_serviceHasActiveDesired) {
-                    response->desired = g_serviceActiveDesired;
-                }
-                if (g_serviceControlStateValid) {
-                    response->controlState = g_serviceControlState;
-                }
+                service_copy_active_state_for_response(response);
                 unlock_service_runtime();
                 break;
             }
@@ -380,8 +373,7 @@ switch (request->command) {
         response->outcomeSeverity = applySeverity;
         StringCchCopyA(response->message, ARRAY_COUNT(response->message), result);
         populate_service_snapshot(&response->snapshot);
-        if (g_serviceHasActiveDesired) response->desired = g_serviceActiveDesired;
-        if (g_serviceControlStateValid) response->controlState = g_serviceControlState;
+        service_copy_active_state_for_response(response);
         debug_log("service response APPLY: ok=%d severity=%s controlValid=%d gpu=%d exclude=%d mem=%d power=%d fanMode=%d fanPct=%d\n",
             ok ? 1 : 0,
             service_outcome_severity_name(applySeverity),
@@ -400,8 +392,7 @@ switch (request->command) {
             "reset");
         if (!operation.execute()) {
             populate_service_snapshot(&response->snapshot);
-            if (g_serviceHasActiveDesired) response->desired = g_serviceActiveDesired;
-            if (g_serviceControlStateValid) response->controlState = g_serviceControlState;
+            service_copy_active_state_for_response(response);
             break;
         }
         char result[512] = {};
@@ -452,12 +443,7 @@ switch (request->command) {
                 ARRAY_COUNT(response->message),
                 "GPU driver recovery was superseded, but the driver is still transitional; retry Reset explicitly when it is ready.");
             populate_service_snapshot(&response->snapshot);
-            if (g_serviceHasActiveDesired) {
-                response->desired = g_serviceActiveDesired;
-            }
-            if (g_serviceControlStateValid) {
-                response->controlState = g_serviceControlState;
-            }
+            service_copy_active_state_for_response(response);
             unlock_service_runtime();
             break;
         }
@@ -521,8 +507,7 @@ switch (request->command) {
         response->status = ok ? SERVICE_STATUS_OK : SERVICE_STATUS_ERROR;
         StringCchCopyA(response->message, ARRAY_COUNT(response->message), result);
         populate_service_snapshot(&response->snapshot);
-        if (g_serviceHasActiveDesired) response->desired = g_serviceActiveDesired;
-        if (g_serviceControlStateValid) response->controlState = g_serviceControlState;
+        service_copy_active_state_for_response(response);
         debug_log("service response RESET: ok=%d gpu=%d exclude=%d fanMode=%d fanPct=%d\n",
             ok ? 1 : 0,
             response->controlState.gpuOffsetMHz,
@@ -535,9 +520,8 @@ switch (request->command) {
     case SERVICE_CMD_GET_ACTIVE_DESIRED:
         lock_service_runtime();
         response->status = SERVICE_STATUS_OK;
-        if (g_serviceHasActiveDesired) response->desired = g_serviceActiveDesired;
         populate_service_snapshot(&response->snapshot);
-        if (g_serviceControlStateValid) response->controlState = g_serviceControlState;
+        service_copy_active_state_for_response(response);
         unlock_service_runtime();
         break;
     case SERVICE_CMD_GET_OPERATION_RESULT: {
@@ -561,8 +545,7 @@ switch (request->command) {
                 "Operation result available");
         }
         populate_service_snapshot(&response->snapshot);
-        if (g_serviceHasActiveDesired) response->desired = g_serviceActiveDesired;
-        if (g_serviceControlStateValid) response->controlState = g_serviceControlState;
+        service_copy_active_state_for_response(response);
         break;
     }
     case SERVICE_CMD_WRITE_LOG_SNAPSHOT:

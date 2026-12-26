@@ -88,18 +88,25 @@ static bool service_load_operation_record(ServiceOperationTracker* tracker) {
         nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_FILE_NOT_FOUND;
     ServicePersistedOperationRecord record = {};
-    DWORD read = 0;
-    bool ok = ReadFile(file, &record, sizeof(record), &read, nullptr) &&
-        read == sizeof(record);
+    DWORD read = 0, trailingRead = 0;
+    BYTE trailing = 0;
+    bool exactSize = ReadFile(file, &record, sizeof(record), &read, nullptr) &&
+        read == sizeof(record) &&
+        ReadFile(file, &trailing, sizeof(trailing), &trailingRead, nullptr) &&
+        trailingRead == 0;
     CloseHandle(file);
-    ok = ok && record.magic == SERVICE_OPERATION_RECORD_MAGIC &&
+    bool ok = exactSize && record.magic == SERVICE_OPERATION_RECORD_MAGIC &&
         record.version == SERVICE_OPERATION_RECORD_VERSION &&
         record.size == sizeof(record) && record.operationId != 0 &&
         record.state >= SERVICE_OPERATION_IN_PROGRESS &&
         record.state <= SERVICE_OPERATION_OUTCOME_UNKNOWN &&
         memchr(record.message, 0, sizeof(record.message)) != nullptr &&
         record.checksum == service_operation_record_checksum(&record);
-    if (!ok) return false;
+    if (!ok) {
+        debug_log("service operation persist: rejected invalid record (exactSize=%d read=%lu trailing=%lu)\n",
+            exactSize ? 1 : 0, (unsigned long)read, (unsigned long)trailingRead);
+        return false;
+    }
     DWORD restoredState = record.state == SERVICE_OPERATION_IN_PROGRESS
         ? SERVICE_OPERATION_OUTCOME_UNKNOWN : record.state;
     return service_operation_restore(tracker, record.operationId,

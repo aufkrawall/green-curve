@@ -462,9 +462,10 @@ static void WINAPI service_main(DWORD argc, LPWSTR* argv) {
     // driver-upgrade crash handled by the VEH which calls ExitThread).
 service_watchdog_loop:
     if (g_serviceStopEvent) {
-        while (true) {
+        while (!lifecycleWorkerFailed && !service_stop_or_restart_requested()) {
             DWORD wr = WaitForSingleObject(g_serviceStopEvent, SERVICE_FAN_WATCHDOG_INTERVAL_MS);
             if (wr == WAIT_OBJECT_0) break; // stop event signaled
+            if (service_session_note_retry_pending()) service_session_note_sync("watchdog retry");
 
             // Automatic update check.  This is a no-op unless the user turned
             // auto-check on AND the interval (or its failure backoff) elapsed,
@@ -598,12 +599,12 @@ service_watchdog_loop:
     // signaled. If it won runtime serialization before the main thread claimed
     // the helper, resume service operation instead of treating that stale event
     // as an external stop.
-    if (!lifecycleWorkerFailed &&
-        InterlockedExchangeAdd(&g_serviceExternalStopRequested, 0) == 0 &&
-        InterlockedExchangeAdd(&g_serviceRestartRequested, 0) == 0) {
+    if (!lifecycleWorkerFailed && !service_stop_or_restart_requested()) {
         debug_log("service_main: internal restart wake was superseded; resuming watchdog loop\n");
         ResetEvent(g_serviceStopEvent);
-        goto service_watchdog_loop;
+        // Re-check after ResetEvent so a concurrent SCM STOP/SHUTDOWN is never lost.
+        if (!service_stop_or_restart_requested()) goto service_watchdog_loop;
+        debug_log("service_main: stop/restart arrived concurrently with superseded-wake reset; proceeding with shutdown\n");
     }
 
     InterlockedExchange(&g_serviceClientRequestsReady, 0);

@@ -518,3 +518,60 @@ static inline ServiceLifecycleDecision service_lifecycle_reduce(
     }
     return decision;
 }
+
+// Coalesced event inbox drained by the Windows lifecycle worker.
+struct ServiceLifecycleInbox {
+    bool sessionEventPending;
+    gc_u32 sessionEventType;
+    gc_u32 sessionEventSessionId;
+    // Preserve the latest real LOGON independently from generic readiness or
+    // LOGOFF traffic. Without this, LOGON(B) followed by LOGOFF(A) before the
+    // worker drains the inbox loses B and defeats the WTS redundancy path.
+    bool logonSessionEventPending;
+    gc_u32 logonSessionEventSessionId;
+    bool logoffPending;
+    gc_u32 logoffSessionId;
+    bool unresolvedLogonPending;
+    gc_u32 unresolvedLogonSessionId;
+    ServiceLifecycleTrigger unresolvedLogonTrigger;
+    bool taskHandoffPending;
+    ServiceLifecycleIdentity taskHandoffIdentity;
+    bool prerequisiteSignalPending;
+    bool devnodesChangedPending;
+    bool selectedGpuRemovalPending;
+    bool selectedGpuArrivalPending;
+    bool suspendDiagnosticPending;
+    bool resumeDiagnosticPending;
+    gc_u32 suspendDiagnosticEventType;
+    gc_u32 resumeDiagnosticEventType;
+    gc_u64 suspendDiagnosticGeneration;
+    gc_u64 resumeDiagnosticGeneration;
+    bool resumeDiagnosticWake;
+    bool resumeDiagnosticCoalesced;
+    char prerequisiteReason[64];
+};
+
+// Clear only automatic logon/readiness inbox entries when an explicit request
+// supersedes pending automatic work. Non-automatic events (selected-GPU PnP
+// removal/arrival, suspend/resume diagnostics & session-note sync, and session
+// logoff) must survive so hardware transitions and session-note cleanup are
+// never silently dropped.
+static inline void service_lifecycle_inbox_cancel_automatic_work(
+    ServiceLifecycleInbox* inbox, gc_u32 logoffEventType) {
+    if (!inbox) return;
+    if (inbox->sessionEventPending && inbox->sessionEventType != logoffEventType) {
+        inbox->sessionEventPending = false;
+        inbox->sessionEventType = 0;
+        inbox->sessionEventSessionId = 0;
+    }
+    inbox->logonSessionEventPending = false;
+    inbox->logonSessionEventSessionId = 0;
+    inbox->unresolvedLogonPending = false;
+    inbox->unresolvedLogonSessionId = 0;
+    inbox->unresolvedLogonTrigger = SERVICE_LIFECYCLE_TRIGGER_NONE;
+    inbox->taskHandoffPending = false;
+    memset(&inbox->taskHandoffIdentity, 0, sizeof(inbox->taskHandoffIdentity));
+    inbox->prerequisiteSignalPending = false;
+    inbox->prerequisiteReason[0] = 0;
+    inbox->devnodesChangedPending = false;
+}
