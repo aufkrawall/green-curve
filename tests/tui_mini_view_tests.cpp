@@ -3,11 +3,15 @@
 //
 // The TUI below 72x24, assertion codes 14860-14889: the mini view shows every
 // control whose key acts there, its dialogs stay answerable, and below 40x8
-// nothing but leaving works.
+// nothing but leaving works. Terminal input, 15160-15166: broken sequences are
+// never key presses, and the end of input ends the loop.
 
 #include "linux_tui_internal.h"
 #include "linux_tui_input_policy.h"
 #include "linux_tui_small_terminal.h"
+#if !defined(_WIN32)
+#include "linux_tui_input_read.h"
+#endif
 
 #include <cstdio>
 #include <cstring>
@@ -183,6 +187,110 @@ int too_small() {
     return 0;
 }
 
+// Everything the event loop would hand to the key handler, in order: a letter
+// per event type, the character itself for a key press. `chunk` is how many
+// bytes each read delivers.
+std::string drain_input(const std::string& input, size_t chunk, std::string* pending) {
+    std::string buffer, seen;
+    for (size_t at = 0; at < input.size(); at += chunk) {
+        buffer.append(input, at, chunk);
+        TuiInputEvent ev = {};
+        while (tui_parse_next_input_event(&buffer, &ev)) {
+            if (ev.type == TUI_INPUT_NONE) continue;
+            if (ev.type == TUI_INPUT_CHARACTER) seen += ev.character;
+            else if (ev.type == TUI_INPUT_MOUSE) seen += "<mouse>";
+            else if (ev.type == TUI_INPUT_UP) seen += "<up>";
+            else if (ev.type == TUI_INPUT_F1) seen += "<f1>";
+            else if (ev.type == TUI_INPUT_ENTER) seen += "<enter>";
+            else seen += "<other>";
+        }
+    }
+    *pending = buffer;
+    return seen;
+}
+
+// 15160-15163: a malformed, truncated or oversized escape sequence yields no
+// key press and does not wedge the input that follows it, however the terminal
+// splits it across reads. Each row is run to exhaustion, as the event loop does:
+// one call that returns "no event" says nothing about the payload left behind.
+int malformed_sequences_never_become_keys() {
+    const std::string ones(70, '1');
+    const std::string esc = "\x1b";
+    struct Row { std::string input; const char* seen; };
+    const Row rows[] = {
+        // The letter ends the truncated report; the next one is a key again.
+        {esc + "[<0;12q", ""},
+        {esc + "[<0;12qg", "g"},
+        {esc + "[<0;12;3" + esc + "[Aq", "<up>q"},
+        {esc + "[<0;12\r", "<enter>"},
+        {esc + "[<" + ones + "g", ""},
+        {esc + "[<" + ones + "gq", "q"},
+        {esc + "[<" + ones + ";5;5Mq", "q"},
+        // The tail of an oversized report must not pass for a report itself.
+        {esc + "[<" + ones + ones + ones + "0;1;1Mq", "q"},
+        {esc + "[" + ones, ""},
+        {esc + "[" + ones + "gq", "q"},
+        // ... nor the final byte of an oversized sequence for an arrow key.
+        {esc + "[" + ones + "Aq", "q"},
+        {esc + "O" + ones + "Aq", "q"},
+        {esc + "[<0;99999999999999999999;1Mq", "q"},
+        // X10 mouse report whose raw column byte is a `g`; console F1.
+        {esc + "[M gGq", "q"},
+        {esc + "[[Aq", "<f1>q"},
+        {esc + "[<0;12;7Mq", "<mouse>q"},
+        {esc + "[Aq", "<up>q"},
+    };
+    for (const Row& row : rows) {
+        for (size_t chunk : {size_t(1), size_t(2), size_t(3), size_t(7), row.input.size()}) {
+            std::string pending;
+            const std::string seen = drain_input(row.input, chunk, &pending);
+            if (seen != row.seen) {
+                std::fprintf(stderr, "tui input chunk=%u: '%s' instead of '%s'\n",
+                             (unsigned int)chunk, seen.c_str(), row.seen);
+                return 15160;
+            }
+            if (pending.size() > 64 + chunk) return 15161;
+        }
+    }
+    // An endless payload stays bounded and still ends at its final byte.
+    std::string buffer = esc + "[";
+    TuiInputEvent ev = {};
+    for (int i = 0; i < 1000; ++i) {
+        buffer.append(16, '5');
+        if (tui_parse_next_input_event(&buffer, &ev)) return 15162;
+        if (buffer.size() > 80) return 15162;
+    }
+    buffer += "gq";
+    if (!tui_parse_next_input_event(&buffer, &ev) || ev.type != TUI_INPUT_NONE ||
+        !tui_parse_next_input_event(&buffer, &ev) || ev.type != TUI_INPUT_CHARACTER ||
+        ev.character != 'q' || !buffer.empty()) return 15163;
+    return 0;
+}
+
+// 15164-15166: the production read, over a real pipe. Input still queued when
+// the terminal goes away is delivered first; the end of input then stops the
+// loop instead of leaving select() permanently ready.
+int end_of_input_stops_the_loop() {
+#if !defined(_WIN32)
+    int fds[2] = {-1, -1};
+    if (pipe(fds) != 0) return 15164;
+    auto state = std::make_unique<TuiState>();
+    state->running = true;
+    if (write(fds[1], "q", 1) != 1) return 15164;
+    close(fds[1]);
+    const bool read = tui_read_input_from(fds[0], state.get());
+    const bool queued = read && state->running && state->inputBuffer == "q";
+    const bool ended = !tui_read_input_from(fds[0], state.get()) && !state->running;
+    close(fds[0]);
+    if (!queued) return 15164;
+    if (!ended) return 15165;
+    // A descriptor that can no longer be read stops the loop as well.
+    state->running = true;
+    if (tui_read_input_from(fds[0], state.get()) || state->running) return 15166;
+#endif
+    return 0;
+}
+
 int input_and_fan_edit_guards() {
     // 14883: Alt+key sequence must NOT wedge input; it is consumed as a no-op
     // and the following keypress parses immediately.
@@ -200,18 +308,10 @@ int input_and_fan_edit_guards() {
         if (!tui_parse_next_input_event(&buf, &ev) || ev.type != TUI_INPUT_ESCAPE ||
             buf.size() != 1 || buf[0] != '\x1b') return 14884;
     }
-    // 14885: Malformed/unterminated CSI and SGR sequences exceeding 64 bytes
-    // discard ESC instead of wedging input forever.
+    // 14885: a corrupt mouse report that is entirely buffered ends at its own M.
     {
-        std::string badCsi = std::string("\x1b[") + std::string(70, '1');
-        TuiInputEvent ev = {};
-        if (!tui_parse_next_input_event(&badCsi, &ev) || ev.type != TUI_INPUT_NONE ||
-            badCsi.size() != 71) return 14885;
-        std::string badMouse = std::string("\x1b[<") + std::string(70, '1');
-        if (!tui_parse_next_input_event(&badMouse, &ev) || ev.type != TUI_INPUT_NONE ||
-            badMouse.size() != 72) return 14885;
-        // Malformed terminated SGR mouse does not block subsequent keys.
         std::string badMouseTerm = "\x1b[<badMq";
+        TuiInputEvent ev = {};
         if (!tui_parse_next_input_event(&badMouseTerm, &ev) || ev.type != TUI_INPUT_NONE) return 14885;
         if (!tui_parse_next_input_event(&badMouseTerm, &ev) ||
             ev.type != TUI_INPUT_CHARACTER || ev.character != 'q') return 14885;
@@ -261,5 +361,7 @@ int run_tui_mini_view_tests() {
     if (int failure = state_and_status()) return failure;
     if (int failure = dialogs()) return failure;
     if (int failure = too_small()) return failure;
+    if (int failure = malformed_sequences_never_become_keys()) return failure;
+    if (int failure = end_of_input_stops_the_loop()) return failure;
     return input_and_fan_edit_guards();
 }

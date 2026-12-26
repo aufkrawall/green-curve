@@ -45,8 +45,48 @@ static inline bool tui_parse_sgr_mouse_sequence(const std::string& sequence,
     return true;
 }
 
-// Parse one event out of the raw terminal input stream without ever wedging on
-// Alt+key sequences, double-ESC, or malformed/unterminated CSI/SGR payloads.
+// Where the escape sequence at the front of `buffer` stands. `length` is how
+// many bytes it covers: the final byte included when COMPLETE, everything
+// before the offending byte when ABORTED.
+enum TuiEscapeScan {
+    TUI_ESCAPE_INCOMPLETE = 0,
+    TUI_ESCAPE_COMPLETE,
+    TUI_ESCAPE_ABORTED,
+};
+
+// `buffer` starts with ESC [ or ESC O. The grammar decides the end, not the
+// key table: parameter and intermediate bytes (0x20-0x3F) continue a sequence,
+// a byte in 0x40-0x7E ends it, and anything else (ESC, another control byte,
+// DEL, 8-bit input) cannot belong to it and starts over as input of its own.
+static inline TuiEscapeScan tui_scan_escape_sequence(const std::string& buffer,
+                                                     size_t* length) {
+    *length = 0;
+    const bool csi = buffer[1] == '[';
+    // Two forms carry payload after what the grammar calls the final byte. Left
+    // unconsumed it would read as key presses: an X10 mouse report (sent by a
+    // terminal without SGR mouse support) is ESC [ M plus three raw bytes, and
+    // the Linux console sends F1-F5 as ESC [ [ plus one letter.
+    if (csi && buffer.size() >= 3 && (buffer[2] == 'M' || buffer[2] == '[')) {
+        const size_t whole = buffer[2] == 'M' ? 6 : 4;
+        if (buffer.size() < whole) return TUI_ESCAPE_INCOMPLETE;
+        *length = whole;
+        return TUI_ESCAPE_COMPLETE;
+    }
+    for (size_t i = 2; i < buffer.size(); ++i) {
+        const unsigned char value = (unsigned char)buffer[i];
+        if (value >= 0x20 && value <= 0x3F) continue;
+        const bool final = value >= 0x40 && value <= 0x7E;
+        *length = final ? i + 1 : i;
+        return final ? TUI_ESCAPE_COMPLETE : TUI_ESCAPE_ABORTED;
+    }
+    return TUI_ESCAPE_INCOMPLETE;
+}
+
+// Parse one event out of the raw terminal input stream. A malformed or
+// oversized escape sequence is discarded as a unit: none of its bytes may reach
+// the key handler, where `g` applies settings and a digit switches slots. After
+// a truncated sequence the next letter is indistinguishable from its final byte
+// and goes with it; the one after that is a key press again.
 static inline bool tui_parse_next_input_event(std::string* buffer,
                                               TuiInputEvent* event) {
     static const size_t kMaxEscapeSequenceBytes = 64;
@@ -80,40 +120,39 @@ static inline bool tui_parse_next_input_event(std::string* buffer,
         event->type = TUI_INPUT_NONE;
         return true;
     }
-    if (buffer->size() >= 3 && second == '[' && (*buffer)[2] == '<') {
-        size_t end = buffer->find_first_of("Mm", 3);
-        if (end == std::string::npos) {
-            if (buffer->size() > kMaxEscapeSequenceBytes) {
-                buffer->erase(0, 1);
-                event->type = TUI_INPUT_NONE;
-                return true;
-            }
-            return false;
-        }
-        std::string sequence = buffer->substr(0, end + 1);
-        buffer->erase(0, end + 1);
+    size_t length = 0;
+    const TuiEscapeScan scan = tui_scan_escape_sequence(*buffer, &length);
+    if (scan == TUI_ESCAPE_INCOMPLETE) {
+        // Forget an oversized payload but not that the sequence is still open:
+        // what follows belongs to it until its final byte. ESC [ ? is a prefix
+        // no key or mouse report below starts with.
+        if (buffer->size() > kMaxEscapeSequenceBytes) buffer->assign("\x1b[?");
+        return false;
+    }
+    const std::string sequence = buffer->substr(0, length);
+    if (scan == TUI_ESCAPE_ABORTED || length > kMaxEscapeSequenceBytes) {
+        buffer->erase(0, length);
+        event->type = TUI_INPUT_NONE;
+        return true;
+    }
+    if (sequence.size() >= 3 && second == '[' && sequence[2] == '<') {
         if (!tui_parse_sgr_mouse_sequence(sequence, event)) {
             *event = TuiInputEvent{};
             event->type = TUI_INPUT_NONE;
+            // Only M or m ends a mouse report. When the corrupt rest of one is
+            // already here, resume after its own end, not inside its payload.
+            for (size_t i = length; sequence.back() != 'M' && sequence.back() != 'm' &&
+                                    i < buffer->size() && (*buffer)[i] >= 0x20 &&
+                                    (*buffer)[i] <= 0x7E; ++i) {
+                if ((*buffer)[i] != 'M' && (*buffer)[i] != 'm') continue;
+                length = i + 1;
+                break;
+            }
         }
+        buffer->erase(0, length);
         return true;
     }
-    size_t end = 2;
-    while (end < buffer->size()) {
-        unsigned char value = (unsigned char)(*buffer)[end];
-        if (value >= 0x40 && value <= 0x7E) break;
-        ++end;
-    }
-    if (end >= buffer->size()) {
-        if (buffer->size() > kMaxEscapeSequenceBytes) {
-            buffer->erase(0, 1);
-            event->type = TUI_INPUT_NONE;
-            return true;
-        }
-        return false;
-    }
-    std::string sequence = buffer->substr(0, end + 1);
-    buffer->erase(0, end + 1);
+    buffer->erase(0, length);
     if (sequence == "\x1b[A" || sequence == "\x1bOA") event->type = TUI_INPUT_UP;
     else if (sequence == "\x1b[B" || sequence == "\x1bOB") event->type = TUI_INPUT_DOWN;
     else if (sequence == "\x1b[C" || sequence == "\x1bOC") event->type = TUI_INPUT_RIGHT;
@@ -125,7 +164,8 @@ static inline bool tui_parse_next_input_event(std::string* buffer,
     else if (sequence == "\x1b[6;5~") event->type = TUI_INPUT_CTRL_PAGE_DOWN;
     else if (sequence == "\x1b[H" || sequence == "\x1b[1~") event->type = TUI_INPUT_HOME;
     else if (sequence == "\x1b[F" || sequence == "\x1b[4~") event->type = TUI_INPUT_END;
-    else if (sequence == "\x1bOP" || sequence == "\x1b[11~") event->type = TUI_INPUT_F1;
+    else if (sequence == "\x1bOP" || sequence == "\x1b[11~" ||
+             sequence == "\x1b[[A") event->type = TUI_INPUT_F1;
     else event->type = TUI_INPUT_NONE;
     return true;
 }

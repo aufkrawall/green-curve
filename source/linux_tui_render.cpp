@@ -3,6 +3,7 @@
 
 #include "linux_tui_internal.h"
 #include "linux_tui_input_policy.h"
+#include "linux_tui_input_read.h"
 #include "linux_tui_capture_input.h"
 #include "linux_tui_transfer.h"
 #include "linux_tui_small_terminal.h"
@@ -393,37 +394,7 @@ void tui_render(TuiState* state) {
 }
 
 bool tui_read_input(TuiState* state) {
-    if (!state) return false;
-    fd_set readSet;
-    FD_ZERO(&readSet);
-    FD_SET(STDIN_FILENO, &readSet);
-    timeval timeout = {0, 100000};
-    int ready = select(STDIN_FILENO + 1, &readSet, nullptr, nullptr, &timeout);
-    if (ready < 0) {
-        if (errno != EINTR) {
-            linux_debug_logf("tui: stdin select failed (%s); exiting", strerror(errno));
-            state->running = false;
-        }
-        return false;
-    }
-    if (ready == 0) return false;
-    char bytes[256] = {};
-    ssize_t count = read(STDIN_FILENO, bytes, sizeof(bytes));
-    if (count == 0) {
-        // Closed terminal / EOF: exit cleanly instead of spinning select() at 100% CPU.
-        linux_debug_logf("tui: stdin EOF; exiting cleanly");
-        state->running = false;
-        return false;
-    }
-    if (count < 0) {
-        if (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK) {
-            linux_debug_logf("tui: stdin read failed (%s); exiting", strerror(errno));
-            state->running = false;
-        }
-        return false;
-    }
-    state->inputBuffer.append(bytes, (size_t)count);
-    return true;
+    return tui_read_input_from(STDIN_FILENO, state);
 }
 
 bool tui_parse_next_event(std::string* buffer, TuiInputEvent* event) {
