@@ -213,7 +213,7 @@ def check_runtime_failsafe(ctx, require_text, forbid_text, require_order):
     # in the record it restores.
     ctx.require_text_in_operation(
         linux_daemon_cpp, "static bool restore_committed_record(",
-        "linux_failed_operation_record(wasUncertain, hadPrevious)",
+        "linux_failed_operation_record(wasUncertain, hadPrevious, rollbackOk)",
         "a failed operation keeps an uncertain record instead of rewriting ACTIVE intent")
     for command in ("APPLY", "RESET"):
         ctx.require_text_in_operation(
@@ -222,8 +222,8 @@ def check_runtime_failsafe(ctx, require_text, forbid_text, require_order):
             f"a failed Linux {command} never clears existing uncertainty")
         ctx.forbid_text_in_operation(
             linux_daemon_cpp, f"case SERVICE_CMD_{command}:",
-            "restore_committed_record(ctl, hadPrevious",
-            f"Linux {command} passes its starting uncertainty to the record restore")
+            "restore_committed_record(",
+            f"Linux {command} settles its record through the one helper that reads the rollback result first")
 
 
 def check_power_limit_range(ctx, require_text, forbid_text):
