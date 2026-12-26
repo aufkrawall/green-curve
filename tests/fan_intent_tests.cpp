@@ -16,6 +16,7 @@
 // the service's post-Apply fan/intent invariant.
 #include "app_shared.h"
 #include "fan_curve.h"
+#include "fan_runtime_policy.h"
 #include "fan_intent_policy.h"
 #include "gui_apply_shape_policy.h"
 #include "profile_ownership_policy.h"
@@ -186,9 +187,51 @@ static int upgrade_cases() {
     return 0;
 }
 
+static int hysteresis_tick_cases() {
+    FanCurveConfig curve = {};
+    fan_curve_set_default(&curve);
+    curve.hysteresisC = 5;
+    // Simple ramp: 40C -> 40%, 70C -> 70%, 80C -> 90%.
+    for (int i = 0; i < FAN_CURVE_MAX_POINTS; ++i) curve.points[i].enabled = 0;
+    curve.points[0] = {1, 40, 40};
+    curve.points[1] = {1, 70, 70};
+    curve.points[2] = {1, 80, 90};
+    fan_curve_normalize(&curve);
+
+    // 12770: first tick at 70C applies immediately at 70% with anchor 70C.
+    FanCurveTickTarget t0 = fan_curve_windows_tick_target(&curve, 70, false, false, 0, 0);
+    if (!t0.shouldApplyImmediately || t0.hysteresisHeld ||
+        t0.targetPercent != 70 || t0.nextAppliedTempC != 70) return 12770;
+
+    // 12771: cooling to 68C (within 5C hysteresis of 70C) MUST hold BOTH
+    // targetPercent=70 AND nextAppliedTempC=70 so timed 15 s checks neither
+    // drop speed to 68% nor walk the anchor down to 68C.
+    FanCurveTickTarget t1 = fan_curve_windows_tick_target(&curve, 68, false, true, 70, 70);
+    if (t1.shouldApplyImmediately || !t1.hysteresisHeld ||
+        t1.targetPercent != 70 || t1.nextAppliedTempC != 70) return 12771;
+    // Simulated second 15 s check at 66C still holds 70% anchored at 70C.
+    FanCurveTickTarget t2 = fan_curve_windows_tick_target(&curve, 66, false, true,
+        t1.nextAppliedTempC, t1.targetPercent);
+    if (t2.shouldApplyImmediately || !t2.hysteresisHeld ||
+        t2.targetPercent != 70 || t2.nextAppliedTempC != 70) return 12771;
+
+    // 12772: reaching 65C (70 - 5) crosses hysteresis and applies 65% anchored
+    // at 65C; warming immediately applies higher speed without hysteresis.
+    FanCurveTickTarget t3 = fan_curve_windows_tick_target(&curve, 65, false, true,
+        t2.nextAppliedTempC, t2.targetPercent);
+    if (!t3.shouldApplyImmediately || t3.hysteresisHeld ||
+        t3.targetPercent != 65 || t3.nextAppliedTempC != 65) return 12772;
+    FanCurveTickTarget t4 = fan_curve_windows_tick_target(&curve, 75, false, true,
+        t3.nextAppliedTempC, t3.targetPercent);
+    if (!t4.shouldApplyImmediately || t4.hysteresisHeld ||
+        t4.targetPercent != 80 || t4.nextAppliedTempC != 75) return 12772;
+    return 0;
+}
+
 static int run() {
     if (int failure = policy_cases()) return failure;
-    return upgrade_cases();
+    if (int failure = upgrade_cases()) return failure;
+    return hysteresis_tick_cases();
 }
 } // namespace fan_intent_cases
 

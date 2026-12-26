@@ -2683,7 +2683,8 @@ def run_source_regression_checks():
     require_text(runtime_nvml_cpp, "rollbackFailures", "multi-fan rollback tracks individual rollback failures")
 
     # F-02-003: Fan curve hysteresis prevents timed-reapply override
-    require_text(main_fan_runtime_cpp, "hysteresis blocked the drop", "fan curve hysteresis blocks timed-reapply override")
+    require_text(main_fan_runtime_cpp, "fan_curve_windows_tick_target(", "fan curve hysteresis blocks timed-reapply override")
+    require_text(main_fan_runtime_cpp, "g_app.fanCurveLastAppliedTempC = nextAppliedTempC;", "fan curve hysteresis preserves reference temperature across timed re-verify")
 
     # F-03-001: Checked arithmetic for selective offset
     require_text(main_gpu_state_cpp, "rejecting out-of-range gpuOffsetMHz", "persisted selective GPU offset is range-checked before use")

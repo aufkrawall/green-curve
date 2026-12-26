@@ -206,4 +206,50 @@ static inline FanRuntimeDecision fan_runtime_next_action(
     return decision;
 }
 
+// Target and reference-temperature decision for one manual-curve tick on
+// Windows (where timed 15 s re-verify/re-apply runs separately from immediate
+// temperature-driven writes).  Keeping targetPercent at lastAppliedPercent and
+// preserving nextAppliedTempC at lastAppliedTempC while hysteresis holds avoids
+// both (a) timed re-apply misinterpreting the held speed as "drifted" from the
+// cooled curve speed, and (b) walking the cooling anchor downward every 15 s.
+struct FanCurveTickTarget {
+    int targetPercent;
+    int nextAppliedTempC;
+    bool shouldApplyImmediately;
+    bool hysteresisHeld;
+};
+
+static inline FanCurveTickTarget fan_curve_windows_tick_target(
+    const FanCurveConfig* curve, int currentTempC,
+    bool driverAutoActive, bool hasLastAppliedTemp,
+    int lastAppliedTempC, int lastAppliedPercent) {
+    FanCurveTickTarget out = {};
+    int interpolated = fan_curve_interpolate_percent(curve, currentTempC);
+    if (interpolated < 0) interpolated = 0;
+    if (interpolated > 100) interpolated = 100;
+    out.targetPercent = interpolated;
+    out.nextAppliedTempC = currentTempC;
+    if (driverAutoActive || !hasLastAppliedTemp || interpolated > lastAppliedPercent) {
+        out.shouldApplyImmediately = true;
+        return out;
+    }
+    if (interpolated < lastAppliedPercent) {
+        int minDrop = curve ? curve->hysteresisC : 0;
+        if (minDrop < 0) minDrop = 0;
+        if (currentTempC <= lastAppliedTempC - minDrop) {
+            out.shouldApplyImmediately = true;
+            return out;
+        }
+        out.targetPercent = lastAppliedPercent;
+        out.nextAppliedTempC = lastAppliedTempC;
+        out.hysteresisHeld = true;
+        return out;
+    }
+    // Same target speed (flat curve segment): raise anchor if warming, do not
+    // walk it downward while cooling so hysteresis remains anchored to peak.
+    out.nextAppliedTempC = currentTempC > lastAppliedTempC
+        ? currentTempC : lastAppliedTempC;
+    return out;
+}
+
 #endif // GREEN_CURVE_FAN_RUNTIME_POLICY_H

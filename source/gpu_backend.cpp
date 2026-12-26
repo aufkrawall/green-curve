@@ -167,7 +167,10 @@ static bool nvapi_enum_gpu() {
     int count = 0;
     GPU_HANDLE handles[64] = {};
     int ret = enumGpu(handles, &count);
-    if (ret != 0 || count < 1) return false;
+    if (ret != 0 || count < 1 || count > 64) {
+        debug_log("nvapi_enum_gpu: rejected enum result ret=%d count=%d\n", ret, count);
+        return false;
+    }
     ConfiguredGpuSelection configured = {};
     bool selectionCoherent = load_selected_gpu_from_config(&configured);
     unsigned int adapterCount = (unsigned int)nvmin(count, MAX_GPU_ADAPTERS);

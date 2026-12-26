@@ -502,18 +502,19 @@ static bool nvml_ensure_ready() {
     // INITIALIZED==12).  Only the former allows full write paths (mem offset,
     // fan control) through the kernel driver.
     nvmlReturn_t r = g_nvml_api.init();
-        debug_log("nvml_ensure_ready: nvmlInit returned %d", (int)r);
     if (r == NVML_SUCCESS) {
-        debug_log(" (NVML_SUCCESS — fresh first-reference client)\n");
+        debug_log("nvml_ensure_ready: nvmlInit returned %d (NVML_SUCCESS — fresh first-reference client)\n", (int)r);
     } else if (r == NVML_ERROR_ALREADY_INITIALIZED) {
-        debug_log(" (NVML_ERROR_ALREADY_INITIALIZED — second-reference, writes may be rejected)\n");
+        debug_log("nvml_ensure_ready: nvmlInit returned %d (NVML_ERROR_ALREADY_INITIALIZED — second-reference, writes may be rejected)\n", (int)r);
     } else {
-        debug_log(" (unknown — treating as failure)\n");
+        debug_log("nvml_ensure_ready: nvmlInit returned %d (failure)\n", (int)r);
         return false;
     }
     char selectDetail[256] = {};
     if (!nvml_select_device_for_selected_gpu(selectDetail, sizeof(selectDetail))) {
-        debug_log("nvml_ensure_ready: selected GPU mapping failed: %s\n", selectDetail[0] ? selectDetail : "unknown error");
+        debug_log("nvml_ensure_ready: selected GPU mapping failed: %s; releasing NVML init reference\n",
+            selectDetail[0] ? selectDetail : "unknown error");
+        if (g_nvml_api.shutdown) g_nvml_api.shutdown();
         return false;
     }
     g_app.nvmlReady = true;

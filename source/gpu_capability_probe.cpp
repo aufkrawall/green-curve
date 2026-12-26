@@ -68,7 +68,8 @@ static gc_u32 probe_memory_topology_via_dxgi() {
 
     gc_u32 topology = GPU_MEMORY_TOPOLOGY_UNKNOWN;
     IDXGIAdapter1* adapter = nullptr;
-    for (UINT i = 0; factory->EnumAdapters1(i, &adapter) != DXGI_ERROR_NOT_FOUND; ++i) {
+    HRESULT enumHr = S_OK;
+    for (UINT i = 0; SUCCEEDED(enumHr = factory->EnumAdapters1(i, &adapter)); ++i) {
         DXGI_ADAPTER_DESC1 desc = {};
         if (adapter && SUCCEEDED(adapter->GetDesc1(&desc))) {
             // Match the adapter Green Curve actually selected; a machine can
@@ -89,6 +90,10 @@ static gc_u32 probe_memory_topology_via_dxgi() {
         }
         if (adapter) adapter->Release();
         adapter = nullptr;
+    }
+    if (FAILED(enumHr) && enumHr != DXGI_ERROR_NOT_FOUND) {
+        debug_log("gpu capability probe: DXGI EnumAdapters1 stopped on hr=0x%08lX\n",
+            (unsigned long)enumHr);
     }
     if (topology == GPU_MEMORY_TOPOLOGY_UNKNOWN) {
         debug_log("gpu capability probe: memory topology unknown"

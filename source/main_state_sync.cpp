@@ -727,56 +727,15 @@ static void apply_service_desired_to_gui(const DesiredSettings* desired) {
     capture_applied_curve_baseline(desired);
 }
 
+#include "control_state_merge_policy.h"
+
 static void apply_control_state_to_gui(const ControlState* state) {
     if (!state || !state->valid) return;
-    if (!state->hasGpuOffset && !state->hasMemOffset &&
-        !state->hasPowerLimit && !state->hasFan) {
+    ControlState merged = {};
+    if (!control_state_merge_update(g_app.serviceControlStateValid,
+            &g_app.serviceControlState, state, &merged)) {
         debug_log("apply_control_state_to_gui: ignoring empty service control update\n");
         return;
-    }
-
-    ControlState merged = {};
-    if (g_app.serviceControlStateValid) merged = g_app.serviceControlState;
-    merged.valid = true;
-    // Each readback-valid bit travels with the value it describes.  Carrying a
-    // stale "true" from the previous merge into a domain this update did not
-    // refresh would be the exact failure protocol v14 exists to prevent.
-    if (state->hasGpuOffset) {
-        merged.hasGpuOffset = true;
-        merged.gpuOffsetMHz = state->gpuOffsetMHz;
-        merged.gpuOffsetReadbackValid = state->gpuOffsetReadbackValid;
-        merged.gpuOffsetExcludeLowCount = (state->gpuOffsetExcludeLowCount > 0 && state->gpuOffsetMHz != 0) ? state->gpuOffsetExcludeLowCount : 0;
-    }
-    if (state->hasMemOffset) {
-        merged.hasMemOffset = true;
-        merged.memOffsetMHz = state->memOffsetMHz;
-        merged.memOffsetReadbackValid = state->memOffsetReadbackValid;
-    }
-    if (state->hasPowerLimit) {
-        merged.hasPowerLimit = true;
-        merged.powerLimitPct = state->powerLimitPct;
-        merged.powerLimitReadbackValid = state->powerLimitReadbackValid;
-    }
-    if (state->hasFan) {
-        merged.hasFan = true;
-        merged.fanMode = state->fanMode;
-        merged.fanFixedPercent = state->fanFixedPercent;
-        merged.fanCurrentPercent = state->fanCurrentPercent;
-        merged.fanCurrentTemperatureC = state->fanCurrentTemperatureC;
-        merged.fanPolicyReadbackValid = state->fanPolicyReadbackValid;
-        merged.fanTargetReadbackValid = state->fanTargetReadbackValid;
-        copy_fan_curve(&merged.fanCurve, &state->fanCurve);
-        ensure_valid_fan_curve_config(&merged.fanCurve);
-    }
-    if (state->hasXbarOffset) {
-        merged.hasXbarOffset = true;
-        merged.xbarOffsetKhz = state->xbarOffsetKhz;
-        merged.xbarOffsetReadbackValid = state->xbarOffsetReadbackValid;
-    }
-    if (state->hasXbarMsvddOffset) {
-        merged.hasXbarMsvddOffset = true;
-        merged.xbarMsvddOffsetUv = state->xbarMsvddOffsetUv;
-        merged.xbarMsvddOffsetReadbackValid = state->xbarMsvddOffsetReadbackValid;
     }
     g_app.serviceControlStateValid = true;
     g_app.serviceControlState = merged;
@@ -795,9 +754,9 @@ static void apply_control_state_to_gui(const ControlState* state) {
     if (state->hasPowerLimit) {
         g_app.powerLimitPct = state->powerLimitPct;
     }
-    // XBAR and fan are independent control domains.  In particular, a partial
-    // ControlState may prove XBAR without carrying fan telemetry, so XBAR
-    // adoption must not be nested inside the fan branch.
+    // Auxiliary clocks and fan are independent control domains.  In particular,
+    // a partial ControlState may prove XBAR/SYS/VIDEO without carrying fan
+    // telemetry, so adoption must not be nested inside the fan branch.
     if (state->hasXbarOffset) {
         g_app.xbarFreqOffsetKhz = state->xbarOffsetKhz;
         g_app.xbarFreqReadbackValid = state->xbarOffsetReadbackValid;
@@ -807,6 +766,16 @@ static void apply_control_state_to_gui(const ControlState* state) {
         g_app.xbarMsvddOffsetUv = state->xbarMsvddOffsetUv;
         g_app.xbarMsvddReadbackValid = state->xbarMsvddOffsetReadbackValid;
         if (updateGui) g_app.guiXbarMsvddOffsetUv = state->xbarMsvddOffsetUv;
+    }
+    if (state->hasSysClkOffset) {
+        g_app.sysClkFreqOffsetKhz = state->sysClkOffsetKhz;
+        g_app.sysClkFreqReadbackValid = state->sysClkOffsetReadbackValid;
+        if (updateGui) g_app.guiSysClkOffsetKhz = state->sysClkOffsetKhz;
+    }
+    if (state->hasVideoClkOffset) {
+        g_app.videoClkFreqOffsetKhz = state->videoClkOffsetKhz;
+        g_app.videoClkFreqReadbackValid = state->videoClkOffsetReadbackValid;
+        if (updateGui) g_app.guiVideoClkOffsetKhz = state->videoClkOffsetKhz;
     }
     if (state->hasFan) {
         g_app.activeFanMode = state->fanMode;
