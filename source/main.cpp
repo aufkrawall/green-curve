@@ -417,7 +417,7 @@ static bool curve_targets_match_request(const DesiredSettings* desired, const bo
 static void apply_system_titlebar_theme(HWND hwnd);
 static void show_license_dialog(HWND parent);
 static void layout_bottom_buttons(HWND hParent);
-static void debug_log(const char* fmt, ...);
+static void debug_log(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 static void debug_log_session_marker(const char* phase, const char* kind, const char* extra = nullptr);
 static void close_debug_log_file();
 static void debug_log_set_route_path(const char* path, HANDLE userToken = nullptr);
@@ -498,7 +498,7 @@ static bool write_probe_report(const char* path, char* err, size_t errSize);
 static bool write_error_report_log(const char* summary, const char* details, char* err, size_t errSize);
 static void clear_last_operation_details();
 static void set_pending_operation_source(const char* source);
-static void record_ui_action(const char* fmt, ...);
+static void record_ui_action(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 static void build_recent_ui_actions_text(char* out, size_t outSize);
 static void build_point_list_from_flags(const bool* flags, char* out, size_t outSize, int maxItems = 24);
 static void build_point_list_from_flags(const gc_bool8* flags, char* out, size_t outSize, int maxItems = 24);

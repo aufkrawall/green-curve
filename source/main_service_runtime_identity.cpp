@@ -509,14 +509,17 @@ public:
     explicit ScopedPipeClientImpersonation(HANDLE pipe)
         : active_(pipe && ImpersonateNamedPipeClient(pipe) != FALSE) {}
     ~ScopedPipeClientImpersonation() {
-        if (active_ && !RevertToSelf())
-            debug_log("service auth: RAII RevertToSelf failed error=%lu\n",
-                GetLastError());
+        if (active_ && !RevertToSelf()) {
+            fail_closed_revert("RAII", GetLastError());
+        }
     }
     bool active() const { return active_; }
     bool revert() {
         if (!active_) return true;
-        if (!RevertToSelf()) return false;
+        if (!RevertToSelf()) {
+            fail_closed_revert("explicit", GetLastError());
+            return false;
+        }
         active_ = false;
         return true;
     }
@@ -524,6 +527,15 @@ public:
     ScopedPipeClientImpersonation& operator=(
         const ScopedPipeClientImpersonation&) = delete;
 private:
+    static void fail_closed_revert(const char* site, DWORD error) {
+        // Never allow a LocalSystem service thread to continue executing under
+        // an un-reverted client impersonation token.
+        OutputDebugStringA("[GreenCurve] FATAL: pipe client impersonation RevertToSelf failed; terminating\n");
+        debug_log("service auth: FATAL %s RevertToSelf failed error=%lu; terminating\n",
+            site, (unsigned long)error);
+        TerminateProcess(GetCurrentProcess(), ERROR_CANNOT_IMPERSONATE);
+        ExitProcess(ERROR_CANNOT_IMPERSONATE);
+    }
     bool active_;
 };
 
@@ -660,7 +672,7 @@ static bool service_captured_identity_passes_session_rule(
                                 sizeof(lifecycleUserToken));
         gc_log_u64_token(lifecycleIdentity->authenticationId,
                          lifecycleAuthToken, sizeof(lifecycleAuthToken));
-        debug_log("service auth: accepted settings-free lifecycle handoff before active-session gating session=%lu user=%s auth=%llu\n",
+        debug_log("service auth: accepted settings-free lifecycle handoff before active-session gating session=%lu user=%s auth=%s\n",
             (unsigned long)callerSessionId,
             lifecycleUserToken,
             lifecycleAuthToken);

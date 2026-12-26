@@ -125,8 +125,10 @@ static void debug_log_session_marker(const char* phase, const char* kind, const 
     DWORD pid = GetCurrentProcessId();
     DWORD sessionId = 0;
     ProcessIdToSessionId(pid, &sessionId);
+    char configPath[MAX_PATH] = {};
+    copy_current_config_path_locked(configPath, ARRAY_COUNT(configPath));
     char configToken[32] = {};
-    gc_log_path_token(g_app.configPath, configToken, sizeof(configToken));
+    gc_log_path_token(configPath, configToken, sizeof(configToken));
     debug_log("\n===== SESSION %s =====\n", phase ? phase : "MARK");
     debug_log("time=%04u-%02u-%02u %02u:%02u:%02u.%03u pid=%lu session=%lu kind=%s version=%s build=%lu protocol=%lu elevated=%d serviceProcess=%d serviceInstalled=%d serviceRunning=%d serviceAvailable=%d config=%s\n",
         now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond, now.wMilliseconds,

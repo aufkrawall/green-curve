@@ -28,7 +28,8 @@
 #include "debug_log_queue_policy.h"
 
 static CRITICAL_SECTION g_debugLogFileLock = {};
-static bool g_debugLogLocksReady = false;
+static INIT_ONCE g_debugLogLocksOnce = INIT_ONCE_STATIC_INIT;
+static volatile LONG g_debugLogLocksReady = 0;
 static HANDLE g_debugLogFileUserToken = nullptr;
 static bool g_debugLogFileUserDestination = false;
 
@@ -51,10 +52,14 @@ static volatile LONG g_debugLogWriterStopping = 0;
 static volatile LONG g_debugLogCloseRequested = 0;
 static volatile LONG g_debugLogWriterStartGuard = 0;
 
-static void debug_log_initialize_locks() {
-    if (g_debugLogLocksReady) return;
+static BOOL CALLBACK debug_log_init_locks_once(PINIT_ONCE, PVOID, PVOID*) {
     InitializeCriticalSection(&g_debugLogFileLock);
-    g_debugLogLocksReady = true;
+    InterlockedExchange(&g_debugLogLocksReady, 1);
+    return TRUE;
+}
+
+static void debug_log_initialize_locks() {
+    InitOnceExecuteOnce(&g_debugLogLocksOnce, debug_log_init_locks_once, nullptr, nullptr);
 }
 
 // ---------------------------------------------------------------------------
@@ -407,7 +412,7 @@ static void debug_log_writer_drain() {
     char line[gc_debug_log_queue::kMaxRecordBytes + 1] = {};
     GcDebugLogRoute route;
     bool wroteAny = false;
-    if (!g_debugLogLocksReady) return;
+    if (InterlockedCompareExchange(&g_debugLogLocksReady, 0, 0) == 0) return;
     EnterCriticalSection(&g_debugLogFileLock);
     LONG64 dropped = InterlockedExchange64(&g_debugLogDroppedLines, 0);
     if (dropped > 0) {
@@ -529,7 +534,7 @@ static void debug_log_writer_stop() {
     // what the join bound above exists to prevent. Losing the tail of the log
     // to a wedged volume is the correct trade; the crash paths have their own
     // lock-free drain for the case that actually matters.
-    if (!joined || !g_debugLogLocksReady) return;
+    if (!joined || InterlockedCompareExchange(&g_debugLogLocksReady, 0, 0) == 0) return;
     debug_log_writer_drain();
     // The event handle is deliberately NOT closed. A producer reads it without
     // holding anything (SetEvent after committing a record), so closing it here

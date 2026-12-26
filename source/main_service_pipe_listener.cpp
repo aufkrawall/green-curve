@@ -76,26 +76,28 @@ void publish_readiness(DWORD error) {
     }
 }
 
-// Create one server pipe instance. The first-pipe-instance claim flag is
-// used exactly once per process so a foreign squatting listener still fails
-// startup loudly, while later instances (and respawns) attach regardless.
-HANDLE create_pipe_instance(const WCHAR* pipeName) {
+// Create one server pipe instance. Only the primary startup claim passes
+// the first-pipe-instance flag, and secondary workers are not spawned until
+// that claim succeeds -- guaranteeing a foreign squatter always fails startup
+// with ERROR_ACCESS_DENIED and can never be bypassed by a racing worker.
+HANDLE create_pipe_instance(const WCHAR* pipeName, bool claimFirst) {
     PSECURITY_DESCRIPTOR securityDescriptor = nullptr;
     SECURITY_ATTRIBUTES sa = {};
     sa.nLength = sizeof(sa);
     if (!create_restricted_pipe_security_descriptor(&securityDescriptor)) {
-        debug_log("pipe_server: cannot create restricted ACL, failing listener closed\n");
+        debug_log("pipe_server: cannot create restricted ACL, failing listener closed (first=%d)\n",
+            claimFirst ? 1 : 0);
+        if (claimFirst) publish_readiness(ERROR_ACCESS_DENIED);
         return INVALID_HANDLE_VALUE;
     }
     if (!securityDescriptor) {
-        debug_log("pipe_server: restricted ACL creation returned no descriptor, failing listener closed\n");
+        debug_log("pipe_server: restricted ACL creation returned no descriptor, failing listener closed (first=%d)\n",
+            claimFirst ? 1 : 0);
+        if (claimFirst) publish_readiness(ERROR_ACCESS_DENIED);
         return INVALID_HANDLE_VALUE;
     }
     sa.lpSecurityDescriptor = securityDescriptor;
 
-    bool claimFirst =
-        InterlockedCompareExchange(&g_servicePipeFirstInstanceClaimed, 1,
-                                   0) == 0;
     HANDLE pipe = CreateNamedPipeW(
         pipeName,
         PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED |
@@ -121,10 +123,32 @@ HANDLE create_pipe_instance(const WCHAR* pipeName) {
         }
         return INVALID_HANDLE_VALUE;
     }
+    if (claimFirst) {
+        debug_log("pipe_server: claimed first pipe instance\n");
+    }
     return pipe;
 }
 
 } // namespace gc_pipe_listener
+
+static DWORD WINAPI service_pipe_worker_thread_proc(void* parameter);
+
+// Spawn additional capacity workers only AFTER worker 0 has exclusively
+// claimed the first pipe instance and BEFORE readiness is signaled to
+// service_main (so g_servicePipeWorkerThreads[1..N-1] are published before
+// service_main enters its watchdog or shutdown path).
+static void service_pipe_listener_spawn_secondary_workers() {
+    for (int i = 1; i < SERVICE_PIPE_WORKER_COUNT; ++i) {
+        DWORD threadId = 0;
+        g_servicePipeWorkerThreads[i] = CreateThread(nullptr, kWorkerStackBytes,
+            service_pipe_worker_thread_proc, (void*)(intptr_t)i,
+            STACK_SIZE_PARAM_IS_A_RESERVATION, &threadId);
+        if (!g_servicePipeWorkerThreads[i]) {
+            debug_log("service_main: pipe worker %d deferred (error %lu); watchdog will respawn\n",
+                i, GetLastError());
+        }
+    }
+}
 
 // One transport worker: create instance -> listen -> serve connection ->
 // repeat on the SAME handle (DisconnectNamedPipe + fresh ConnectNamedPipe),
@@ -133,10 +157,15 @@ HANDLE create_pipe_instance(const WCHAR* pipeName) {
 static DWORD WINAPI service_pipe_worker_thread_proc(void* parameter) {
     const int index = (int)(intptr_t)parameter;
     service_runtime_lock_set_thread_role("pipe worker");
+    const bool claimFirst = (index == 0) &&
+        (InterlockedCompareExchange(&g_servicePipeFirstInstanceClaimed, 1, 0) == 0);
     WCHAR pipeName[128] = {};
-    if (!background_service_pipe_name(pipeName, ARRAY_COUNT(pipeName))) return 1;
+    if (!background_service_pipe_name(pipeName, ARRAY_COUNT(pipeName))) {
+        if (claimFirst) gc_pipe_listener::publish_readiness(ERROR_INVALID_NAME);
+        return 1;
+    }
 
-    HANDLE pipe = gc_pipe_listener::create_pipe_instance(pipeName);
+    HANDLE pipe = gc_pipe_listener::create_pipe_instance(pipeName, claimFirst);
     if (pipe == INVALID_HANDLE_VALUE) {
         // A claimed-first failure already published its fatal startup error;
         // any other instance failure is non-fatal (the watchdog respawns this
@@ -147,16 +176,21 @@ static DWORD WINAPI service_pipe_worker_thread_proc(void* parameter) {
     OVERLAPPED ov = {};
     ov.hEvent = CreateEventA(nullptr, TRUE, FALSE, nullptr);
     if (!ov.hEvent) {
+        DWORD eventErr = GetLastError();
         CloseHandle(pipe);
-        gc_pipe_listener::publish_readiness(GetLastError());
+        if (claimFirst) gc_pipe_listener::publish_readiness(eventErr);
         return 1;
     }
 
-    // This instance is now accepting connections; open the startup gate.
-    // Idempotent: exactly the first publication wins.
-    gc_pipe_listener::publish_readiness(ERROR_SUCCESS);
-
     gc_pipe_listener::publish_worker_pipe(index, pipe);
+
+    if (claimFirst) {
+        // First-instance ownership is proven; bring up the remaining capacity
+        // workers before opening the startup gate so no worker can race the
+        // first-instance claim or race service_main's slot reads.
+        service_pipe_listener_spawn_secondary_workers();
+        gc_pipe_listener::publish_readiness(ERROR_SUCCESS);
+    }
 
     while (true) {
         ResetEvent(ov.hEvent);
@@ -213,9 +247,9 @@ static DWORD WINAPI service_pipe_worker_thread_proc(void* parameter) {
     return 0;
 }
 
-// Start the listener pool. Returns false only when the primary worker thread
-// could not be created at all (the host treats that as fatal startup, exactly
-// like the historical single-thread CreateThread failure).
+// Start the primary listener worker. Secondary capacity workers are launched
+// by worker 0 only after it proves exclusive ownership of the first pipe
+// instance.
 static bool service_pipe_listener_start() {
     gc_pipe_dispatch::ensure_transport_locks();
     DWORD threadId = 0;
@@ -227,39 +261,30 @@ static bool service_pipe_listener_start() {
             GetLastError());
         return false;
     }
-    // Additional capacity workers are best-effort at startup: a transient
-    // failure here reduces parallelism until the watchdog respawns the slot.
-    for (int i = 1; i < SERVICE_PIPE_WORKER_COUNT; ++i) {
-        g_servicePipeWorkerThreads[i] = CreateThread(nullptr, kWorkerStackBytes,
-            service_pipe_worker_thread_proc, (void*)(intptr_t)i,
-            STACK_SIZE_PARAM_IS_A_RESERVATION, &threadId);
-        if (!g_servicePipeWorkerThreads[i]) {
-            debug_log("service_main: pipe worker %d deferred (error %lu); watchdog will respawn\n",
-                i, GetLastError());
-        }
-    }
     return true;
 }
 
 // Host watchdog tick: reclaim and respawn workers whose threads died (VEH
-// kills a thread stuck in NVML on a transitional driver). Same CAS-reclaim
-// contract as the historical single g_servicePipeHandle slot, generalized to
-// the fixed slot array.
+// kills a thread stuck in NVML on a transitional driver) or were deferred on a
+// transient startup failure. Same CAS-reclaim contract as the historical
+// single g_servicePipeHandle slot, generalized to the fixed slot array.
 static void service_pipe_listener_reap_and_respawn() {
     for (int i = 0; i < SERVICE_PIPE_WORKER_COUNT; ++i) {
         HANDLE thread = g_servicePipeWorkerThreads[i];
-        if (!thread) continue;
-        DWORD wait = WaitForSingleObject(thread, 0);
-        if (wait != WAIT_OBJECT_0 && wait != WAIT_FAILED) continue;
-        gc_pipe_listener::retire_worker_pipe(i);
-        CloseHandle(thread);
-        g_servicePipeWorkerThreads[i] = nullptr;
+        if (thread) {
+            DWORD wait = WaitForSingleObject(thread, 0);
+            if (wait != WAIT_OBJECT_0 && wait != WAIT_FAILED) continue;
+            gc_pipe_listener::retire_worker_pipe(i);
+            CloseHandle(thread);
+            g_servicePipeWorkerThreads[i] = nullptr;
+        }
         DWORD threadId = 0;
         g_servicePipeWorkerThreads[i] = CreateThread(nullptr, kWorkerStackBytes,
             service_pipe_worker_thread_proc, (void*)(intptr_t)i,
             STACK_SIZE_PARAM_IS_A_RESERVATION, &threadId);
-        debug_log("service_main: pipe worker %d died; respawned=%d\n",
-            i, g_servicePipeWorkerThreads[i] ? 1 : 0);
+        debug_log("service_main: pipe worker %d %s; respawned=%d\n",
+            i, thread ? "died" : "missing",
+            g_servicePipeWorkerThreads[i] ? 1 : 0);
     }
 }
 

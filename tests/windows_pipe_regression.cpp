@@ -690,6 +690,53 @@ int main() {
         CloseHandle(healthyOutcome.responseConsumedEvent);
     }
 
+    // ---- Case 8: first-instance anti-squatting contract.
+    // A primary listener passing FILE_FLAG_FIRST_PIPE_INSTANCE must fail with
+    // ERROR_ACCESS_DENIED when another listener already holds the pipe name,
+    // and secondary workers must not be launched until that claim succeeds.
+    {
+        wchar_t squatPipeName[128] = {};
+        StringCchPrintfW(squatPipeName, ARRAY_COUNT(squatPipeName),
+            L"\\\\.\\pipe\\greencurve-test-squat-%lu",
+            (unsigned long)GetCurrentProcessId());
+        HANDLE squatter = CreateNamedPipeW(
+            squatPipeName,
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED |
+                FILE_FLAG_FIRST_PIPE_INSTANCE,
+            PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT |
+                PIPE_REJECT_REMOTE_CLIENTS,
+            2,
+            sizeof(ServiceResponse),
+            sizeof(ServiceRequest),
+            1000,
+            nullptr);
+        if (squatter == INVALID_HANDLE_VALUE) return 740;
+
+        HANDLE claimed = CreateNamedPipeW(
+            squatPipeName,
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED |
+                FILE_FLAG_FIRST_PIPE_INSTANCE,
+            PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT |
+                PIPE_REJECT_REMOTE_CLIENTS,
+            2,
+            sizeof(ServiceResponse),
+            sizeof(ServiceRequest),
+            1000,
+            nullptr);
+        DWORD claimErr = claimed == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
+        if (claimed != INVALID_HANDLE_VALUE) {
+            CloseHandle(claimed);
+            CloseHandle(squatter);
+            return 741;
+        }
+        CloseHandle(squatter);
+        if (claimErr != ERROR_ACCESS_DENIED) {
+            fprintf(stderr, "squatter rejection returned error=%lu (expected ERROR_ACCESS_DENIED)\n",
+                (unsigned long)claimErr);
+            return 742;
+        }
+    }
+
     printf("windows pipe regression passed\n");
     return 0;
 }

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 //
 // The Windows config transaction lock (source/config_storage_lock_win32.h),
-// assertion codes 15100-15119. 15114-15118 cover the two policies for files
+// assertion codes 15100-15120. 15114-15118 cover the two policies for files
 // that lock does not serialize and run on every platform; the rest is
 // Windows only.
 //
@@ -524,6 +524,43 @@ int run_cases(HANDLE processToken, PSID accountSid) {
             enter_config_storage_lock_for_account(processToken, nullptr, nullptr, err, sizeof(err)))
             failure = 15109;
         leave_config_storage_lock_for_account(nullptr);
+    }
+
+    // 15120: holding a ConfigLockWaiter on the current thread must not prevent
+    // a subsequent enter_config_storage_lock_for_account() on the SAME thread
+    // (each call needs a unique private-namespace alias, not just the TID).
+    if (!failure) {
+        PeerHolder peer = {held, release, false};
+        ResetEvent(held);
+        ResetEvent(release);
+        HANDLE thread = start(peer_holder, &peer);
+        WaitForSingleObject(held, 10000);
+        config_storage_lock_set_test_timeout_ms(0);
+        ConfigAccountLock firstLock = {};
+        ConfigLockWaiter busy = {};
+        char err[192] = {};
+        bool enteredFirst = enter_config_storage_lock_for_account(
+            processToken, nullptr, &firstLock, err, sizeof(err), &busy);
+        config_storage_lock_set_test_timeout_ms(-1);
+        finish(thread, release);
+        if (!peer.acquired || enteredFirst || !busy.lock.mutex || !busy.lock.ns) {
+            if (enteredFirst) leave_config_storage_lock_for_account(&firstLock);
+            config_lock_waiter_close(&busy);
+            failure = 15120;
+        } else {
+            // Keep `busy` open (its private namespace alias is still live on
+            // this thread) and acquire the account lock again on the SAME thread.
+            ConfigAccountLock secondLock = {};
+            err[0] = 0;
+            bool enteredSecond = enter_config_storage_lock_for_account(
+                processToken, nullptr, &secondLock, err, sizeof(err));
+            if (enteredSecond) {
+                leave_config_storage_lock_for_account(&secondLock);
+            } else {
+                failure = 15120;
+            }
+            config_lock_waiter_close(&busy);
+        }
     }
 
     config_storage_lock_set_test_timeout_ms(-1);

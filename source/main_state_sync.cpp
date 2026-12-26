@@ -359,8 +359,8 @@ static void apply_service_snapshot_to_app(const ServiceSnapshot* snapshot,
     if (previousCapabilityPacked !=
             snapshot->health.capabilityDomainsPacked ||
         previousMemoryTopology != g_app.gpuCapability.memoryTopology) {
-        debug_log("service snapshot capability: packed=0x%04X topology=%s\n",
-            snapshot->health.capabilityDomainsPacked,
+        debug_log("service snapshot capability: packed=0x%04lX topology=%s\n",
+            (unsigned long)snapshot->health.capabilityDomainsPacked,
             gpu_memory_topology_name(g_app.gpuCapability.memoryTopology));
     }
     g_app.loaded = snapshot->loaded;
@@ -859,11 +859,11 @@ static void apply_ready_service_envelope_to_app(
         // after this must not keep naming the last state that was READY.
         if (service_client_identity_complete(&g_syncClientStateIdentity)) {
             debug_log("sync client state: dropping the stamped identity "
-                "instance=%llu generation=%llu (envelope phase=%u valid=0x%02X is not usable)\n",
+                "instance=%llu generation=%llu (envelope phase=%lu valid=0x%02lX is not usable)\n",
                 (unsigned long long)g_syncClientStateIdentity.serviceInstanceId,
                 (unsigned long long)g_syncClientStateIdentity.gpuGeneration,
-                response ? response->state.gpuPhase : 0u,
-                response ? response->state.validSections : 0u);
+                (unsigned long)(response ? response->state.gpuPhase : 0u),
+                (unsigned long)(response ? response->state.validSections : 0u));
         }
         service_client_identity_clear(&g_syncClientStateIdentity);
         return;
