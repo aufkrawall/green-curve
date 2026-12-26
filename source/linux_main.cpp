@@ -454,10 +454,10 @@ static int linux_main_impl(int argc, char** argv) {
         load_linux_debug_enabled(configPath, LINUX_DEBUG_DEFAULT_ENABLED)));
     linux_debug_log_set_stderr_mirror(opts.daemon);
     linux_debug_log_configure(configPath, opts.daemon, debugRole);
-    // A fatal signal now leaves its breadcrumb in the log file as well as on
-    // stderr, which is the only copy a desktop-launched client ever has.
-    linux_set_crash_log_fd(linux_debug_log_raw_fd());
-    // ...and in a crash report next to config.ini.  Only the path is published;
+    // A fatal signal leaves its breadcrumb in the log file as well as on stderr;
+    // the log publishes the descriptor for it.  A desktop-launched client has no
+    // other copy than that one...
+    // ...and a crash report next to config.ini.  Only the path is published;
     // the file is created by the handler if and only if a crash writes to it,
     // so a normal run leaves nothing behind (linux_crash_breadcrumb.h).  One
     // call arms the whole program, the daemon role included.

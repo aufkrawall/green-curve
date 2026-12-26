@@ -38,11 +38,42 @@ bool g_stderrMirror = false;
 int g_fd = -1;
 char g_path[4096] = {};
 
+// The descriptor the fatal-signal handler writes to. A handler on another
+// thread can hold a copy of the number at any moment, so clearing the published
+// slot before a close protects nothing: the write that follows would land in
+// whatever file or socket reused the number. This number is therefore opened
+// once, published once and never closed; dup3() atomically changes what it
+// refers to -- the open log, or /dev/null while there is none.
+int g_crashFd = -1;
+int g_nullFd = -1;
+
+bool crash_sink_ready_locked() {
+    if (g_crashFd >= 0) return true;
+    const int null = open("/dev/null", O_WRONLY | O_CLOEXEC);
+    if (null < 0) return false;
+    const int slot = fcntl(null, F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
+    if (slot < 0) {
+        close(null);
+        return false;
+    }
+    g_nullFd = null;
+    g_crashFd = slot;
+    linux_set_crash_log_fd(slot);
+    return true;
+}
+
+// `logFd` < 0 points the crash descriptor away from any log.
+void point_crash_sink_locked(int logFd) {
+    if (!crash_sink_ready_locked()) return;  // stderr and the crash report remain
+    // EBUSY is the kernel's transient answer while another thread allocates a
+    // descriptor. Any other failure keeps the previous log, still a safe target.
+    while (dup3(logFd >= 0 ? logFd : g_nullFd, g_crashFd, O_CLOEXEC) < 0 &&
+           (errno == EINTR || errno == EBUSY)) {}
+}
+
 void close_fd_locked() {
     if (g_fd < 0) return;
-    // Detach BEFORE closing so a fatal signal can never write /proc/self/maps
-    // into an unrelated socket or file descriptor that reuses this fd number.
-    linux_set_crash_log_fd(-1);
+    point_crash_sink_locked(-1);
     close(g_fd);
     g_fd = -1;
 }
@@ -61,11 +92,9 @@ bool write_all(int fd, const char* data, size_t length) {
 // Keep exactly one previous generation.  An always-on log that a user never
 // clears must not fill the partition the daemon writes its state to.
 //
-// The descriptor *number* is deliberately preserved across a rotation with
-// dup3(..., O_CLOEXEC): linux_crash_breadcrumb.h publishes it and writes to it
-// from a signal handler, so a closed-and-reallocated fd could later point at
-// the daemon's control socket. Reusing the number with O_CLOEXEC keeps both
-// the descriptor slot and close-on-exec intact.
+// The log keeps its descriptor number across a rotation; dup3(..., O_CLOEXEC)
+// keeps close-on-exec with it. The crash descriptor then follows to the fresh
+// file, so a later crash is not appended to the previous generation.
 void rotate_if_oversized_locked() {
     if (g_fd < 0) return;
     struct stat status = {};
@@ -92,6 +121,7 @@ void rotate_if_oversized_locked() {
     // which remains a safe logging destination.
     (void)dup3(fresh, g_fd, O_CLOEXEC);
     close(fresh);
+    point_crash_sink_locked(g_fd);
 }
 
 void open_locked() {
@@ -106,8 +136,8 @@ void open_locked() {
         g_fd = -1;
         return;
     }
+    point_crash_sink_locked(g_fd);
     rotate_if_oversized_locked();
-    if (g_fd >= 0) linux_set_crash_log_fd(g_fd);
 }
 
 }  // namespace
@@ -124,8 +154,6 @@ bool linux_debug_log_is_enabled() { return g_enabled; }
 void linux_debug_log_set_stderr_mirror(bool mirror) { g_stderrMirror = mirror; }
 
 const char* linux_debug_log_path() { return g_enabled ? g_path : ""; }
-
-int linux_debug_log_raw_fd() { return g_fd; }
 
 void linux_debug_log_configure(const char* configPath, bool daemonRole,
                                const char* role) {

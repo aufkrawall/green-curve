@@ -358,8 +358,8 @@ def check_debug_log(ctx, require_text, forbid_text):
 
     The daemon cannot log next to its own binary: systemd mounts /usr read-only
     for the unit (ProtectSystem=full), so its log goes to the state directory
-    instead.  The fatal-signal breadcrumb reuses the already-open descriptor,
-    which is why rotation must preserve the descriptor number."""
+    instead.  The fatal-signal breadcrumb writes through one descriptor number the
+    log opens once and never closes."""
     log_h = _p(ctx, "linux_debug_log.h")
     log_cpp = _p(ctx, "linux_debug_log.cpp")
     main_cpp = _p(ctx, "linux_main.cpp")
@@ -377,10 +377,18 @@ def check_debug_log(ctx, require_text, forbid_text):
                  "pre-existing permissive debug logs are tightened on open")
     require_text(main_cpp, "linux_debug_log_enabled_for(",
                  "debug logging honours [debug] enabled and GREEN_CURVE_DEBUG")
-    require_text(main_cpp, "linux_set_crash_log_fd(linux_debug_log_raw_fd())",
-                 "a fatal signal leaves a breadcrumb in the log file too")
-    require_text(daemon_cpp, "linux_set_crash_log_fd(linux_debug_log_raw_fd())",
-                 "the daemon publishes the log descriptor to its own breadcrumb copy")
+    # The published number is opened once and never closed: a handler on another
+    # thread may already hold it, so nothing may publish the log's own number.
+    ctx.require_text_in_operation(log_cpp, "bool crash_sink_ready_locked(",
+        "linux_set_crash_log_fd(slot);",
+        "a fatal signal leaves a breadcrumb in the log file too, through the lifetime descriptor")
+    ctx.require_order_in_operation(log_cpp, "void close_fd_locked(",
+        "point_crash_sink_locked(-1);", "close(g_fd);",
+        "the crash descriptor leaves the log before the log closes")
+    forbid_text(log_cpp, "close(g_crashFd)", "the crash descriptor is never closed")
+    for path in (main_cpp, daemon_cpp):
+        forbid_text(path, "linux_set_crash_log_fd(",
+                    "only the debug log publishes a crash descriptor")
     require_text(daemon_cpp, "if (!linux_debug_log_is_enabled()) return;",
                  "daemon diagnostics route through the shared debug sink")
     # Per-request lines are summarized, not repeated once per client poll.

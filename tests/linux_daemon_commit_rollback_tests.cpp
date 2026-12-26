@@ -232,7 +232,6 @@ LinuxBootEndShutdownOutcome linux_boot_end_mark_shutdown(const char*, const char
 // --- debug log -------------------------------------------------------------
 bool linux_debug_log_is_enabled() { return false; }
 const char* linux_debug_log_path() { return ""; }
-int linux_debug_log_raw_fd() { return -1; }
 void linux_debug_logf(const char*, ...) {}
 
 namespace {

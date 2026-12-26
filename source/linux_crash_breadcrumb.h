@@ -74,8 +74,8 @@
 
 // Process-wide crash-breadcrumb slots.  Every translation unit (linux_main,
 // linux_daemon, linux_debug_log, linux_crash_report) shares ONE instance via
-// non-static inline functions so detaching a closed debug-log descriptor in
-// linux_debug_log.cpp immediately updates every installed fatal handler.
+// non-static inline functions, so what one publishes every installed fatal
+// handler sees.
 // `volatile sig_atomic_t` / pointer with a constant initialiser is
 // constant-initialised (no guard emitted), staying async-signal-safe.
 inline volatile sig_atomic_t& gc_crash_breadcrumb_installed_slot() {
@@ -134,8 +134,10 @@ static inline void linux_set_crash_phase(const char* phase) {
     if (phase) gc_crash_phase_slot() = phase;
 }
 
-// Publish the debug-log descriptor so a fatal signal leaves a record in the
-// file too.  Pass -1 to detach before the log is closed.
+// Publish the descriptor that lets a fatal signal leave a record in the debug
+// log too.  The number must stay open for the rest of the process: a handler on
+// another thread may already have read it, and unpublishing cannot recall that
+// copy.  linux_debug_log.cpp owns the one such descriptor.
 static inline void linux_set_crash_log_fd(int fd) {
     gc_crash_log_fd_slot() = (sig_atomic_t)fd;
 }

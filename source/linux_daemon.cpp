@@ -623,10 +623,6 @@ static int daemon_run_owned(const char* configPath) {
     // Re-label the breadcrumbs installed in main(): this process is the root
     // daemon, and its crashes are the ones that matter most in the journal.
     linux_install_crash_breadcrumbs("daemon");
-    // Re-published for this translation unit: linux_crash_breadcrumb.h keeps
-    // its state in `static` storage, so the daemon's copy needs the descriptors
-    // too or a daemon crash would only reach the journal.
-    linux_set_crash_log_fd(linux_debug_log_raw_fd());
     linux_set_crash_phase("daemon-init");
     char daemonConfigToken[32] = {};
     char daemonLogToken[32] = {};
