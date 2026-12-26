@@ -29,7 +29,7 @@ NO_ACTIVE_EXIT_CODE = 4
 EXPORT_TIMEOUT_S = 20
 REAPPLY_TIMEOUT_S = 180
 # installer_util.cpp gc_create_private_temp_directory()
-SCRATCH_SDDL = "D:P(A;;FA;;;SY)(A;;FA;;;BA)"
+SCRATCH_SDDL = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
 SNAPSHOT_NAME = "greencurve-teardown-settings.ini"
 
 CAPTURE_SAVED = "saved"

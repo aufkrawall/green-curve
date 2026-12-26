@@ -443,6 +443,51 @@ static bool is_profile_slot_saved(const char* path, int slot) {
     return false;
 }
 
+// Copy an unmodified INI section into the save/clear output buffer without
+// silently truncating large sections (e.g. a 128-point curve with provenance
+// keys can exceed 16 KB) and without emitting injected newlines.
+template <typename EmitFn>
+static bool copy_preserved_ini_section_keys(const char* path, const char* section,
+    EmitFn emitKv, char* err, size_t errSize) {
+    size_t cap = 32768;
+    const size_t kMaxKeysCap = 262144;
+    std::vector<char> keys;
+    DWORD keysLen = 0;
+    EnterCriticalSection(&g_configLock);
+    for (;;) {
+        keys.assign(cap, '\0');
+        keysLen = gc_GetPrivateProfileStringUtf8(
+            section, nullptr, "", keys.data(), (DWORD)keys.size(), path);
+        if (keysLen < keys.size() - 2) break;
+        if (cap >= kMaxKeysCap) {
+            LeaveCriticalSection(&g_configLock);
+            set_message(err, errSize,
+                "Config section [%s] has too many keys to preserve safely", section);
+            return false;
+        }
+        cap *= 2;
+    }
+    char val[4096] = {};
+    const char* kp = keys.data();
+    while (*kp) {
+        DWORD valLen = gc_GetPrivateProfileStringUtf8(
+            section, kp, "", val, sizeof(val), path);
+        if (valLen >= sizeof(val) - 1) {
+            LeaveCriticalSection(&g_configLock);
+            set_message(err, errSize,
+                "Config value [%s] %s is too long to preserve safely", section, kp);
+            return false;
+        }
+        if (!strchr(kp, '\r') && !strchr(kp, '\n') &&
+            !strchr(val, '\r') && !strchr(val, '\n')) {
+            emitKv(kp, val);
+        }
+        kp += strlen(kp) + 1;
+    }
+    LeaveCriticalSection(&g_configLock);
+    return true;
+}
+
 static bool save_profile_to_config(const char* path, int slot, const DesiredSettings* desired, char* err, size_t errSize) {
     if (!path || !desired || slot < 1 || slot > CONFIG_NUM_SLOTS) {
         set_message(err, errSize, "Invalid profile save arguments");
@@ -678,21 +723,11 @@ static bool save_profile_to_config(const char* path, int slot, const DesiredSett
                     free(cfg); free(existingBuf); return false;
                 }
                 if (documentFound) { appendf("%s\r\n", documentBody.c_str()); p += strlen(p) + 1; continue; }
-                char keys[16384] = {};
-                char val[4096] = {};
-                EnterCriticalSection(&g_configLock);
-                gc_GetPrivateProfileStringUtf8(p, nullptr, "", keys, sizeof(keys), path);
-                const char* kp = keys;
-                while (*kp) {
-                    gc_GetPrivateProfileStringUtf8(p, kp, "", val, sizeof(val), path);
-                    if (strchr(kp, '\r') || strchr(kp, '\n') || strchr(val, '\r') || strchr(val, '\n')) {
-                        kp += strlen(kp) + 1;
-                        continue;
-                    }
-                    appendf("%s=%s\r\n", kp, val);
-                    kp += strlen(kp) + 1;
+                if (!copy_preserved_ini_section_keys(path, p,
+                        [&](const char* kp, const char* val) { appendf("%s=%s\r\n", kp, val); },
+                        err, errSize)) {
+                    free(cfg); free(existingBuf); return false;
                 }
-                LeaveCriticalSection(&g_configLock);
                 appendf("\r\n");
             }
             p += strlen(p) + 1;
@@ -826,17 +861,11 @@ static bool clear_profile_from_config(const char* path, int slot, char* err, siz
                 free(cfg); free(existingBuf); return false;
             }
             if (documentFound) { appendf("%s\r\n", documentBody.c_str()); p += strlen(p) + 1; continue; }
-            char keys[16384] = {};
-            char val[4096] = {};
-            EnterCriticalSection(&g_configLock);
-            gc_GetPrivateProfileStringUtf8(p, nullptr, "", keys, sizeof(keys), path);
-            const char* kp = keys;
-            while (*kp) {
-                gc_GetPrivateProfileStringUtf8(p, kp, "", val, sizeof(val), path);
-                appendf("%s=%s\r\n", kp, val);
-                kp += strlen(kp) + 1;
+            if (!copy_preserved_ini_section_keys(path, p,
+                    [&](const char* kp, const char* val) { appendf("%s=%s\r\n", kp, val); },
+                    err, errSize)) {
+                free(cfg); free(existingBuf); return false;
             }
-            LeaveCriticalSection(&g_configLock);
             appendf("\r\n");
         }
         p += strlen(p) + 1;

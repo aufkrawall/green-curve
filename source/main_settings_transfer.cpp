@@ -84,7 +84,7 @@ static bool settings_transfer_export(const char* path, char* result, size_t resu
         curvePoints,
         projectedPoints,
         active.hasFan ? active.fanMode : -1,
-        path);
+        gc_log_path(path));
 
     if (!save_profile_to_config(path, SETTINGS_TRANSFER_SLOT, &active, err, sizeof(err))) {
         set_message(result, resultSize, "%s", err[0] ? err : "Failed writing the settings snapshot");
@@ -252,7 +252,7 @@ static bool settings_transfer_apply(const char* path, char* result, size_t resul
         curvePoints,
         projectedPoints,
         desired.hasFan ? desired.fanMode : -1,
-        path);
+        gc_log_path(path));
 
     set_pending_operation_source("CLI settings transfer");
     // The snapshot describes absolute intent, so legacy configs return the GPU

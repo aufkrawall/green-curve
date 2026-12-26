@@ -66,7 +66,7 @@ static void gui_update_note_response(const ServiceResponse* response) {
     //
     // One-shot: the flag stays set for the whole shutdown window, and asking
     // twice would post a second Exit into a window that is already going away.
-    static bool s_shutdownPosted = false;
+    static volatile LONG s_shutdownPosted = 0;
     ServiceUpdateState current = {};
     bool haveCurrent = false;
     {
@@ -75,9 +75,8 @@ static void gui_update_note_response(const ServiceResponse* response) {
         haveCurrent = g_guiUpdate.valid;
         ReleaseSRWLockShared(&g_guiUpdateLock);
     }
-    if (haveCurrent && current.guiShutdownRequested && !s_shutdownPosted &&
-        g_app.hMainWnd) {
-        s_shutdownPosted = true;
+    if (haveCurrent && current.guiShutdownRequested && g_app.hMainWnd &&
+        InterlockedCompareExchange(&s_shutdownPosted, 1, 0) == 0) {
         debug_log("gui update: service requested shutdown for an install; closing\n");
         PostMessageA(g_app.hMainWnd, WM_COMMAND,
                      MAKEWPARAM((WORD)TRAY_MENU_EXIT_ID, 0), 0);

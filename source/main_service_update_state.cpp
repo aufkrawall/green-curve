@@ -213,12 +213,15 @@ static void service_update_save_settings() {
 
     int mode, interval, failures;
     long long lastCheck;
+    char highestSeen[SERVICE_UPDATE_VERSION_CHARS] = {};
     {
         GcUpdateStateLock guard;
         mode = (int)g_updateState.autoCheck;
         interval = g_updateState.intervalSeconds;
         failures = g_updateState.consecutiveFailures;
         lastCheck = g_updateState.lastCheckUnix;
+        StringCchCopyA(highestSeen, ARRAY_COUNT(highestSeen),
+                       g_updateState.highestSeenVersion);
     }
     // Held across the writes AND the re-hardening: the bank's content proof
     // runs under this lock, and a first write creates the file with the
@@ -231,9 +234,9 @@ static void service_update_save_settings() {
     set_config_int(path, GC_UPDATE_CONFIG_SECTION, "auto_check", mode);
     set_config_int(path, GC_UPDATE_CONFIG_SECTION, "interval_seconds", interval);
     set_config_int(path, GC_UPDATE_CONFIG_SECTION, "consecutive_failures", failures);
-    if (g_updateState.highestSeenVersion[0]) {
+    if (highestSeen[0]) {
         set_config_string(path, GC_UPDATE_CONFIG_SECTION, "highest_seen_version",
-                          g_updateState.highestSeenVersion);
+                          highestSeen);
     }
     int lastCheckHigh = 0, lastCheckLow = 0;
     gc_update_split_timestamp(lastCheck, &lastCheckHigh, &lastCheckLow);

@@ -3225,7 +3225,10 @@ def run_source_regression_checks():
                               "bool update_logon_profile_selection_transaction",
                               "gc_WritePrivateProfileStringUtf8(nullptr, nullptr, nullptr, path)",
                               "atomic logon selection flushes the Win32 INI cache before readback")
-    require_text(secure_write_cpp, "config_section_header_matches_ascii",
+    require_text(secure_write_cpp, "config_sections_merge_text(",
+                 "atomic section replacement delegates to the shared merge policy")
+    require_text(os.path.join(SOURCE_DIR, "config_sections_merge.h"),
+                 "config_section_header_matches_ascii",
                  "atomic section replacement follows case-insensitive Win32 INI semantics")
     require_text_in_operation(config_profiles_cpp,
                               "static bool load_profile_record_from_config",

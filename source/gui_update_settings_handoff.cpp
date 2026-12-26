@@ -249,6 +249,7 @@ void gui_update_replay_pending_restore() {
     if (!gc_GetModuleFileNameUtf8(nullptr, exePath, ARRAY_COUNT(exePath)) ||
         !exePath[0]) {
         debug_log("update handoff: cannot resolve our own path; restore skipped\n");
+        gc_DeleteFileUtf8(applying);
         return;
     }
     char commandLine[MAX_PATH * 2 + 64] = {};
@@ -256,11 +257,15 @@ void gui_update_replay_pending_restore() {
                                 "\"%s\" --apply-settings-file \"%s\"",
                                 exePath, applying))) {
         debug_log("update handoff: restore command line is too long\n");
+        gc_DeleteFileUtf8(applying);
         return;
     }
 
     Win32Utf8Path wideCommand(commandLine);
-    if (!wideCommand.valid_for(commandLine)) return;
+    if (!wideCommand.valid_for(commandLine)) {
+        gc_DeleteFileUtf8(applying);
+        return;
+    }
     STARTUPINFOW si = {};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi = {};
@@ -268,6 +273,7 @@ void gui_update_replay_pending_restore() {
                         CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
         debug_log("update handoff: could not start the restore helper (error %lu)\n",
                   GetLastError());
+        gc_DeleteFileUtf8(applying);
         return;
     }
     // Detached on purpose: the helper waits for the service to reach READY on
