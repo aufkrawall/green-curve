@@ -594,8 +594,11 @@ static int run_standby_stash_cases() {
 }
 
 static int run() {
+    struct ScopedAppLockInit {
+        ScopedAppLockInit() { InitializeCriticalSection(&g_appLock); }
+        ~ScopedAppLockInit() { DeleteCriticalSection(&g_appLock); }
+    } appLockInit;
     if (int failure = run_reset_handoff_cases()) return failure;
-    InitializeCriticalSection(&g_appLock);
     // Repeated failures in the service: the driver takes the fan back, the
     // owned intent stops claiming the curve, and the clients get a record.
     reset(true);
@@ -727,7 +730,6 @@ static int run() {
         return 12868;
     if (int stall = run_stall_cases()) return stall;
     if (int standby = run_standby_stash_cases()) return standby;
-    DeleteCriticalSection(&g_appLock);
     return 0;
 }
 } // namespace fan_handback_fixture

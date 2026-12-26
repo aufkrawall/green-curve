@@ -339,7 +339,7 @@ int main() {
         snprintf(opPath, sizeof(opPath), "%s.op", scratch.path);
         LinuxDaemonOperationRecord op = {};
         linux_daemon_operation_initialize(&op, 99, SERVICE_OPERATION_SUCCEEDED,
-                                          SERVICE_STATUS_OK, SERVICE_OUTCOME_SEVERITY_OK,
+                                          SERVICE_STATUS_OK, SERVICE_OUTCOME_SEVERITY_SUCCESS,
                                           "ok");
         LinuxDaemonOperationRecord loadedOp = {};
         if (!linux_daemon_operation_store(opPath, &op, why, sizeof(why)) ||
