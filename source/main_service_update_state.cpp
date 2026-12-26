@@ -170,31 +170,35 @@ static void service_update_load_settings() {
         debug_log("update settings: cannot resolve the machine config path; using defaults\n");
         return;
     }
+    // Read before the state lock is taken. Each read enters the config lock,
+    // and the order is config lock, then state lock (service_update_save_settings).
+    const int mode = get_config_int(path, GC_UPDATE_CONFIG_SECTION, "auto_check",
+                                    GC_UPDATE_AUTO_CHECK_UNSET);
+    const int interval = get_config_int(path, GC_UPDATE_CONFIG_SECTION, "interval_seconds",
+                                        GC_UPDATE_INTERVAL_DEFAULT_SECONDS);
+    const int lastCheckHigh = get_config_int(path, GC_UPDATE_CONFIG_SECTION, "last_check_high", 0);
+    const int lastCheckLow = get_config_int(path, GC_UPDATE_CONFIG_SECTION, "last_check_low", 0);
+    const int failures = get_config_int(path, GC_UPDATE_CONFIG_SECTION, "consecutive_failures", 0);
+    char highestSeen[GC_UPDATE_VERSION_MAX_CHARS] = {};
+    get_config_string(path, GC_UPDATE_CONFIG_SECTION, "highest_seen_version", "",
+                      highestSeen, sizeof(highestSeen));
+
     GcUpdateStateLock guard;
-    int mode = get_config_int(path, GC_UPDATE_CONFIG_SECTION, "auto_check",
-                              GC_UPDATE_AUTO_CHECK_UNSET);
     // An out-of-range value in a hand-edited file falls back to UNSET rather
     // than to ON: a file we cannot read confidently must not be what turns on
     // outbound network traffic.
     g_updateState.autoCheck = (mode == GC_UPDATE_AUTO_CHECK_ON) ? GC_UPDATE_AUTO_CHECK_ON
                             : (mode == GC_UPDATE_AUTO_CHECK_OFF) ? GC_UPDATE_AUTO_CHECK_OFF
                             : GC_UPDATE_AUTO_CHECK_UNSET;
-    g_updateState.intervalSeconds = gc_update_clamp_interval(
-        get_config_int(path, GC_UPDATE_CONFIG_SECTION, "interval_seconds",
-                       GC_UPDATE_INTERVAL_DEFAULT_SECONDS));
+    g_updateState.intervalSeconds = gc_update_clamp_interval(interval);
     // Stored as seconds since the epoch in two halves: get_config_int is an
     // int, and a 64-bit timestamp does not fit one.  The join is pure and
     // asserted (4360-4369) because getting it wrong silently stops the updater
     // checking rather than failing anywhere visible.
-    g_updateState.lastCheckUnix = gc_update_join_timestamp(
-        get_config_int(path, GC_UPDATE_CONFIG_SECTION, "last_check_high", 0),
-        get_config_int(path, GC_UPDATE_CONFIG_SECTION, "last_check_low", 0));
-    g_updateState.consecutiveFailures = get_config_int(
-        path, GC_UPDATE_CONFIG_SECTION, "consecutive_failures", 0);
-    get_config_string(path, GC_UPDATE_CONFIG_SECTION, "highest_seen_version", "",
-                      g_updateState.highestSeenVersion,
-                      sizeof(g_updateState.highestSeenVersion));
-    if (g_updateState.consecutiveFailures < 0) g_updateState.consecutiveFailures = 0;
+    g_updateState.lastCheckUnix = gc_update_join_timestamp(lastCheckHigh, lastCheckLow);
+    g_updateState.consecutiveFailures = failures < 0 ? 0 : failures;
+    StringCchCopyA(g_updateState.highestSeenVersion,
+                   sizeof(g_updateState.highestSeenVersion), highestSeen);
 
     debug_log("update settings: autoCheck=%d interval=%ds lastCheck=%lld failures=%d\n",
               (int)g_updateState.autoCheck, g_updateState.intervalSeconds,
@@ -211,6 +215,18 @@ static void service_update_save_settings() {
         return;
     }
 
+    // Held across the snapshot, the writes AND the re-hardening. The snapshot
+    // belongs inside: the update worker and a policy save run on two threads,
+    // and one that captured its values before waiting here would write them over
+    // what the other stored meanwhile, a raised version mark included. The
+    // re-hardening does too: the bank's content proof runs under this lock, and
+    // a first write creates the file with the directory's inherited ACL, which
+    // the proof would discard as unproven.
+    HANDLE configMutex = nullptr;
+    if (!enter_config_storage_lock(&configMutex)) {
+        debug_log("update settings: the config lock is unavailable; settings not saved\n");
+        return;
+    }
     int mode, interval, failures;
     long long lastCheck;
     char highestSeen[SERVICE_UPDATE_VERSION_CHARS] = {};
@@ -222,14 +238,6 @@ static void service_update_save_settings() {
         lastCheck = g_updateState.lastCheckUnix;
         StringCchCopyA(highestSeen, ARRAY_COUNT(highestSeen),
                        g_updateState.highestSeenVersion);
-    }
-    // Held across the writes AND the re-hardening: the bank's content proof
-    // runs under this lock, and a first write creates the file with the
-    // directory's inherited ACL, which the proof would discard as unproven.
-    HANDLE configMutex = nullptr;
-    if (!enter_config_storage_lock(&configMutex)) {
-        debug_log("update settings: the config lock is unavailable; settings not saved\n");
-        return;
     }
     set_config_int(path, GC_UPDATE_CONFIG_SECTION, "auto_check", mode);
     set_config_int(path, GC_UPDATE_CONFIG_SECTION, "interval_seconds", interval);

@@ -1044,6 +1044,9 @@ int run_config_lock_scope_tests();
 // The service's restart request, its supersession and the one helper
 // preparation (tests/service_restart_coordination_tests.cpp, 15170-15189).
 int run_service_restart_coordination_tests();
+// The updater's settings under two writers
+// (tests/update_settings_order_tests.cpp, 15190-15195).
+int run_update_settings_order_tests(const char* configPath);
 // Linux serve-loop stall rationing (tests/peer_stall_tests.cpp, 7240-7279).
 int run_peer_stall_tests();
 // Durable GPU selection across PCI bus renumbering
@@ -2161,6 +2164,10 @@ static int run_all_tests(int argc, char** argv) {
     if (int restartFailure = run_service_restart_coordination_tests()) {
         fprintf(stderr, "regression assertion failed: code %d\n", restartFailure);
         return restartFailure;
+    }
+    if (int updateSettingsFailure = run_update_settings_order_tests(argv[1])) {
+        fprintf(stderr, "regression assertion failed: code %d\n", updateSettingsFailure);
+        return updateSettingsFailure;
     }
 
     if (int responseFailure = run_service_stateless_refusal_tests())
