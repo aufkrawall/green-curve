@@ -34,6 +34,9 @@ BIN_DIR="/usr/local/bin"
 BIN_PATH="$BIN_DIR/greencurve"
 STATE_DIR="/var/lib/greencurve"
 SOCKET_PATH="/run/greencurve/greencurve.sock"
+# Shared with the binary (GC_SETUP_LOCK_PATH, GC_SETUP_LOCK_UNAVAILABLE_EXIT).
+SETUP_LOCK_PATH="/run/greencurve-setup.lock"
+SETUP_LOCK_UNAVAILABLE=75
 
 PURGE=0
 
@@ -49,6 +52,22 @@ require_root() {
 require_binary() {
     [ -x "$BINARY" ] || die "cannot find an executable greencurve at '$BINARY'.
 Run this script from the extracted archive, or set GREENCURVE_BINARY=/path/to/greencurve."
+}
+
+# One installation or removal at a time, this script's own steps included.  The
+# lock is held on descriptor 9 until the script exits; the binary is handed the
+# same descriptor, so it neither conflicts with it nor releases it.  Commands
+# run as another account close it (9>&-): they must not be able to unlock it.
+acquire_setup_lock() {
+    command -v flock >/dev/null 2>&1 ||
+        die "'flock' (util-linux) is required to $1 safely; nothing was changed."
+    local previous_umask
+    previous_umask="$(umask)"
+    umask 077
+    exec 9>>"$SETUP_LOCK_PATH"
+    umask "$previous_umask"
+    flock -n 9 ||
+        die "another Green Curve installation or removal is in progress; nothing was changed."
 }
 
 # A candidate must be a real, existing, non-root login account.  Enrolling an
@@ -111,6 +130,7 @@ target_user() {
 cmd_install() {
     require_root install
     require_binary
+    acquire_setup_lock install
 
     local user
     user="$(target_user)"
@@ -126,10 +146,10 @@ cmd_install() {
     # print immediately before this script ran usermod.  Claim ownership of that
     # message whenever we actually have an account to enroll.
     if [ -n "$user" ]; then
-        GREENCURVE_SETUP_OWNS_GROUP=1 "$BINARY" --service-install ||
+        GREENCURVE_SETUP_LOCK_FD=9 GREENCURVE_SETUP_OWNS_GROUP=1 "$BINARY" --service-install ||
             die "daemon installation failed; see the rollback status above."
     else
-        "$BINARY" --service-install ||
+        GREENCURVE_SETUP_LOCK_FD=9 "$BINARY" --service-install ||
             die "daemon installation failed; see the rollback status above."
     fi
 
@@ -191,7 +211,7 @@ install_desktop_entries() {
     # Everything below runs with the target account's privileges. The desktop
     # tree is user-controlled, so a root shell must never follow a planted
     # directory or file symlink while creating this convenience launcher.
-    if ! runuser -u "$user" -- install -d -m 0755 "$apps"; then
+    if ! runuser -u "$user" -- install -d -m 0755 "$apps" 9>&-; then
         warn "could not create '$apps' as '$user'; skipping desktop entry"
         return 0
     fi
@@ -204,7 +224,7 @@ install_desktop_entries() {
         chmod 0644 "$temporary"
         mv -fT -- "$temporary" "$directory/greencurve.desktop"
         trap - EXIT
-    ' sh "$apps" <<EOF
+    ' sh "$apps" 9>&- <<EOF
 [Desktop Entry]
 Type=Application
 Version=1.0
@@ -227,7 +247,7 @@ remove_user_desktop_entry() {
     local user="$1" home="$2"
     command -v runuser >/dev/null 2>&1 ||
         { warn "runuser is unavailable; skipping desktop entry cleanup"; return 0; }
-    if runuser -u "$user" -- rm -f -- "$home/.local/share/applications/greencurve.desktop"; then
+    if runuser -u "$user" -- rm -f -- "$home/.local/share/applications/greencurve.desktop" 9>&-; then
         info "removed desktop entry for '$user'"
     else
         warn "could not remove the desktop entry as '$user'; leaving it for that account"
@@ -237,9 +257,14 @@ remove_user_desktop_entry() {
 cmd_uninstall() {
     require_root uninstall
     require_binary
+    acquire_setup_lock uninstall
 
     say "Removing the Green Curve daemon..."
-    "$BINARY" --service-remove || warn "--service-remove reported a failure; continuing with cleanup"
+    local status=0
+    GREENCURVE_SETUP_LOCK_FD=9 "$BINARY" --service-remove || status=$?
+    [ "$status" -ne "$SETUP_LOCK_UNAVAILABLE" ] ||
+        die "the setup lock is not available; nothing was removed."
+    [ "$status" -eq 0 ] || warn "--service-remove reported a failure; continuing with cleanup"
 
     # The binary removes all units; fall back to removing all three unit files
     # in case --service-remove could not finish.

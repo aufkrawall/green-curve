@@ -693,6 +693,23 @@ def check_release_packaging(ctx, require_text, forbid_text):
                  "the Linux archive manifest includes the setup script")
     require_text(setup_script, "--service-install",
                  "the setup script defers privileged work to the verified binary path")
+    # Installing and removing are one transaction each, the script's steps
+    # included: script and binary name the same lock and the same refusal.
+    install_files_h = _p(ctx, "linux_service_install_files.h")
+    install_cpp = _p(ctx, "linux_service_install.cpp")
+    for definition, constant in (
+            ('#define GC_SETUP_LOCK_PATH "/run/greencurve-setup.lock"',
+             'SETUP_LOCK_PATH="/run/greencurve-setup.lock"'),
+            ("#define GC_SETUP_LOCK_UNAVAILABLE_EXIT 75", "SETUP_LOCK_UNAVAILABLE=75"),
+            ('#define GC_SETUP_LOCK_FD_ENV "GREENCURVE_SETUP_LOCK_FD"',
+             'GREENCURVE_SETUP_LOCK_FD=9 "$BINARY" --service-remove')):
+        require_text(install_files_h, definition, "the binary's half of the setup lock contract")
+        require_text(setup_script, constant, "the script's half of the setup lock contract")
+    for operation, first_change in (("int linux_service_install(", "validate_install_parent_chain("),
+                                    ("int linux_service_remove(", "run_systemctl(")):
+        ctx.require_order_in_operation(install_cpp, operation,
+            "LinuxServiceInstallLock installLock(GC_SETUP_LOCK_PATH,", first_change,
+            "the setup lock is taken before anything changes")
     require_text(setup_script, "usermod -aG",
                  "the setup script performs the group enrollment the binary refuses to do")
     require_text(setup_script, 'runuser -u "$user" -- sh -c',

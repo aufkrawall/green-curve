@@ -75,10 +75,54 @@ static bool stage_installer_fixture(LinuxInstallFile& file, char contents) {
     return close(fd) == 0 && wrote;
 }
 
+// The setup lock, as the binary alone and as a child of greencurve-setup.sh.
+static int run_setup_lock_fixture() {
+    const std::string lockPath = std::string(fixtureRoot) + "/setup.lock";
+    const std::string otherPath = std::string(fixtureRoot) + "/other.lock";
+    const auto available = [&] {
+        return LinuxServiceInstallLock(lockPath.c_str(), -1, geteuid()).locked();
+    };
+    int outcome = 0;
+    {
+        LinuxServiceInstallLock first(lockPath.c_str(), -1, geteuid());
+        LinuxServiceInstallLock second(lockPath.c_str(), -1, geteuid());
+        struct stat info = {};
+        if (!first.locked() || second.locked() || errno != EWOULDBLOCK ||
+            stat(lockPath.c_str(), &info) != 0 || (info.st_mode & 0777) != 0600) outcome = 12;
+    }
+    if (!outcome && !available()) outcome = 40;
+    // The script's descriptor: the binary's copy takes the same lock and leaves
+    // it held when it is done, so the script's own cleanup is still covered.
+    const int script = open(lockPath.c_str(), O_RDWR | O_CLOEXEC);
+    if (!outcome && (script < 0 || flock(script, LOCK_EX | LOCK_NB) != 0)) outcome = 41;
+    if (!outcome) {
+        LinuxServiceInstallLock child(lockPath.c_str(), dup(script), geteuid());
+        if (!child.locked() || available()) outcome = 42;
+    }
+    if (!outcome && available()) outcome = 43;
+    // Another file's descriptor proves nothing about this lock.
+    if (!outcome) {
+        const int other = open(otherPath.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+        if (other < 0 || LinuxServiceInstallLock(lockPath.c_str(), other, geteuid()).locked() ||
+            errno != EPERM) outcome = 44;
+    }
+    if (script >= 0) close(script);
+    if (!outcome && !available()) outcome = 45;
+    // A value that names no usable descriptor refuses; it is not "no script".
+    if (!outcome && (linux_setup_lock_inherited_fd(nullptr) != -1 ||
+                     linux_setup_lock_inherited_fd("") != -1 ||
+                     linux_setup_lock_inherited_fd("9") != 9 ||
+                     linux_setup_lock_inherited_fd("2") != -2 ||
+                     linux_setup_lock_inherited_fd("9x") != -2 ||
+                     linux_setup_lock_inherited_fd("-1") != -2 ||
+                     LinuxServiceInstallLock(lockPath.c_str(), -2, geteuid()).locked())) outcome = 46;
+    unlink(lockPath.c_str());
+    unlink(otherPath.c_str());
+    return outcome;
+}
+
 static int run_install_files_fixture(const char* path) {
-    LinuxServiceInstallLock first(fixtureRoot);
-    LinuxServiceInstallLock second(fixtureRoot);
-    if (!first.locked() || second.locked()) return 12;
+    if (const int failure = run_setup_lock_fixture()) return failure;
     const std::string newPath = std::string(path) + ".resume";
     if (!write_fixture(path, 'o')) return 13;
     LinuxInstallFile existing(path, geteuid(), getegid());
