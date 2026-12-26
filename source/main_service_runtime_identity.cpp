@@ -234,7 +234,7 @@ static ServiceRuntimeLockHolderText service_runtime_lock_holder_text() {
     // Only the service main thread may prepare/commit the helper.  Wake it and
     // retire this worker before it can continue from an acquisition whose
     // protected invariants are no longer trustworthy.
-    if (g_serviceStopEvent) SetEvent(g_serviceStopEvent);
+    if (g_serviceMainWakeEvent) SetEvent(g_serviceMainWakeEvent);
     ExitThread(ERROR_ABANDONED_WAIT_0);
     __builtin_unreachable();
 }
@@ -262,7 +262,7 @@ static ServiceRuntimeLockHolderText service_runtime_lock_holder_text() {
                 "uncorroborated poisoned runtime",
             corroborated);
     }
-    if (g_serviceStopEvent) SetEvent(g_serviceStopEvent);
+    if (g_serviceMainWakeEvent) SetEvent(g_serviceMainWakeEvent);
     ExitThread(ERROR_PROCESS_ABORTED);
     __builtin_unreachable();
 }

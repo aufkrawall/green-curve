@@ -460,17 +460,18 @@ static bool service_launch_controlled_restart_helper(const char* nonceHex,
     return true;
 }
 
+// `busyWaitMs` bounds the wait for a preparation another thread has in flight;
+// its live helper is then reused instead of failing this request.
 static bool service_prepare_controlled_restart(const char* reason,
-    char* err, size_t errSize) {
-    if (InterlockedCompareExchange(&g_serviceRestartPreparing, 1, 0) != 0) {
+    char* err, size_t errSize, DWORD busyWaitMs) {
+    if (!service_restart_preparation_begin(&g_serviceRestartPreparation, busyWaitMs)) {
+        debug_log("controlled recovery: another preparation is still in flight after %lu ms\n",
+            (unsigned long)busyWaitMs);
         set_message(err, errSize, "A controlled restart is already being prepared");
         return false;
     }
-    HANDLE prepareDoneEvent = service_restart_prepare_done_event();
-    if (prepareDoneEvent) ResetEvent(prepareDoneEvent);
-    auto finish_preparing = [&]() {
-        InterlockedExchange(&g_serviceRestartPreparing, 0);
-        if (prepareDoneEvent) SetEvent(prepareDoneEvent);
+    auto finish_preparing = [] {
+        service_restart_preparation_end(&g_serviceRestartPreparation);
     };
     if (InterlockedExchangeAdd(&g_serviceExternalStopRequested, 0) != 0) {
         finish_preparing();
@@ -502,7 +503,7 @@ static bool service_prepare_controlled_restart(const char* reason,
     if (InterlockedExchangeAdd(&g_serviceExternalStopRequested, 0) != 0) {
         service_abort_controlled_restart(
             "external SCM stop/shutdown arrived during helper preparation");
-        if (prepareDoneEvent) SetEvent(prepareDoneEvent);
+        finish_preparing();
         SecureZeroMemory(nonceHex, sizeof(nonceHex));
         set_message(err, errSize,
             "External SCM stop/shutdown superseded controlled recovery");
@@ -540,10 +541,8 @@ static bool service_prepare_controlled_restart(const char* reason,
             SERVICE_RECOVERY_EVIDENCE_DRIVER, &diagnosticEvidence);
     if (plan == SERVICE_POISONED_EXIT_CONTROLLED_RESTART && evidenceRecorded &&
         InterlockedExchangeAdd(&g_serviceExternalStopRequested, 0) == 0) {
-        prepared = service_wait_and_adopt_prepared_helper(
+        prepared = service_prepare_controlled_restart(reason, err, sizeof(err),
             SERVICE_CONTROLLED_HELPER_READY_TIMEOUT_MS + 1000);
-        if (!prepared && InterlockedExchangeAdd(&g_serviceExternalStopRequested, 0) == 0)
-            prepared = service_prepare_controlled_restart(reason, err, sizeof(err));
     } else if (plan == SERVICE_POISONED_EXIT_CONTROLLED_RESTART && !evidenceRecorded) {
         set_message(err, sizeof(err), "Recovery evidence could not be persisted");
     }
@@ -611,9 +610,10 @@ static bool service_prepare_controlled_restart(const char* reason,
     ExitProcess(ERROR_PROCESS_ABORTED);
 }
 
+// Withdraws the request and its helper. A preparation still in flight stays
+// owned by the thread running it, which ends its own claim.
 static void service_abort_controlled_restart(const char* reason) {
     InterlockedExchange(&g_serviceRestartRequested, 0);
-    InterlockedExchange(&g_serviceRestartPreparing, 0);
     // A helper that merely loses our handle keeps waiting on its inherited
     // parent handle and can later delete a fresh snapshot written by an
     // explicit Apply. Stop and join this private child before clearing its

@@ -22,7 +22,10 @@
 //   7. the server disconnects only after the client consumed the response
 //      (DisconnectNamedPipe discards unread buffered data, so an unsequenced
 //      disconnect turns into a spurious client ERROR_BROKEN_PIPE), and the
-//      client verifies the answer it received rather than ignoring it.
+//      client verifies the answer it received rather than ignoring it;
+//   8. the production listener refuses a name somebody else already serves
+//      without starting a second worker, keeps serving through a restart that
+//      is called off, and ends on the stop event (windows_pipe_listener_cases.h).
 //
 // Sequencing between server and client threads is event-driven (the server
 // signals instance-ready and client-connected), so there are no blind sleeps;
@@ -114,6 +117,8 @@ static bool fixture_io_exact(HANDLE pipe, bool write, void* data,
     CloseHandle(ov.hEvent);
     return ok;
 }
+
+#include "windows_pipe_listener_cases.h"
 
 // Client half of one exchange.
 static DWORD WINAPI client_thread_proc(void* parameter) {
@@ -690,52 +695,8 @@ int main() {
         CloseHandle(healthyOutcome.responseConsumedEvent);
     }
 
-    // ---- Case 8: first-instance anti-squatting contract.
-    // A primary listener passing FILE_FLAG_FIRST_PIPE_INSTANCE must fail with
-    // ERROR_ACCESS_DENIED when another listener already holds the pipe name,
-    // and secondary workers must not be launched until that claim succeeds.
-    {
-        wchar_t squatPipeName[128] = {};
-        StringCchPrintfW(squatPipeName, ARRAY_COUNT(squatPipeName),
-            L"\\\\.\\pipe\\greencurve-test-squat-%lu",
-            (unsigned long)GetCurrentProcessId());
-        HANDLE squatter = CreateNamedPipeW(
-            squatPipeName,
-            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED |
-                FILE_FLAG_FIRST_PIPE_INSTANCE,
-            PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT |
-                PIPE_REJECT_REMOTE_CLIENTS,
-            2,
-            sizeof(ServiceResponse),
-            sizeof(ServiceRequest),
-            1000,
-            nullptr);
-        if (squatter == INVALID_HANDLE_VALUE) return 740;
-
-        HANDLE claimed = CreateNamedPipeW(
-            squatPipeName,
-            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED |
-                FILE_FLAG_FIRST_PIPE_INSTANCE,
-            PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT |
-                PIPE_REJECT_REMOTE_CLIENTS,
-            2,
-            sizeof(ServiceResponse),
-            sizeof(ServiceRequest),
-            1000,
-            nullptr);
-        DWORD claimErr = claimed == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
-        if (claimed != INVALID_HANDLE_VALUE) {
-            CloseHandle(claimed);
-            CloseHandle(squatter);
-            return 741;
-        }
-        CloseHandle(squatter);
-        if (claimErr != ERROR_ACCESS_DENIED) {
-            fprintf(stderr, "squatter rejection returned error=%lu (expected ERROR_ACCESS_DENIED)\n",
-                (unsigned long)claimErr);
-            return 742;
-        }
-    }
+    // ---- Case 8: the production listener's startup claim and its end.
+    if (int failure = run_pipe_listener_cases()) return failure;
 
     printf("windows pipe regression passed\n");
     return 0;

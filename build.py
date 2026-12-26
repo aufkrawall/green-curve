@@ -106,6 +106,7 @@ import pe_layout  # noqa: E402  (same one-way dependency; post-link debug layout
 import xbar_gates  # noqa: E402  (same one-way dependency as security_gates)
 import linux_gates  # noqa: E402  (same one-way dependency as security_gates)
 import readback_gates  # noqa: E402  (same one-way dependency as security_gates)
+import service_restart_gates  # noqa: E402  (same one-way dependency as security_gates)
 import apply_ceiling_gates  # noqa: E402  (same one-way dependency as security_gates)
 import log_gates  # noqa: E402  (same one-way dependency as security_gates)
 import persistence_gates  # noqa: E402  (same one-way dependency as security_gates)
@@ -4202,6 +4203,9 @@ def run_source_regression_checks():
     # plus the power-domain control-surface rules, live in
     # tools/readback_gates.py.
     readback_gates.check_all(_gate_ctx(), require_text, forbid_text)
+    # Which event a Windows service restart raises, and who prepares its helper.
+    # Lives in tools/service_restart_gates.py.
+    service_restart_gates.check_all(_gate_ctx(), require_text, forbid_text)
     # F-APPLY-CEILING: the transition clock ceiling an apply holds while it
     # rewrites the VF curve, plus the sibling power-target ordering.  Every rule
     # there guards an ordering whose loss is invisible except as a driver crash
@@ -4681,7 +4685,7 @@ def run_source_regression_checks():
         "ExitProcess(SERVICE_CONTROLLED_RECOVERY_EXIT_CODE);",
         "poisoned-runtime controlled exit leaves authoritative STOPPED publication to SCM")
     require_order_in_operation(service_host_cpp,
-        "if (InterlockedExchangeAdd(&g_serviceRestartRequested, 0) != 0",
+        "if (stopDecision == SERVICE_STOP_RESTART)",
         "g_serviceStatus.dwCurrentState = SERVICE_STOP_PENDING;",
         "ExitProcess(SERVICE_CONTROLLED_RECOVERY_EXIT_CODE);",
         "serialized controlled exit leaves authoritative STOPPED publication to SCM")

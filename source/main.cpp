@@ -125,7 +125,10 @@ static char g_jsonPath[MAX_PATH] = {};
 static char g_errorLogPath[MAX_PATH] = {};
 static char g_lastApplyPhase[128] = {};
 static ULONGLONG g_fanTelemetryBoostUntilTickMs = 0;
+// Irreversible: every worker exits on the stop event. The main-wake event only
+// asks service_main to look at its flags (service_stop_coordination.h).
 static HANDLE g_serviceStopEvent = nullptr;
+static HANDLE g_serviceMainWakeEvent = nullptr;
 static HANDLE g_serviceFanStopEvent = nullptr;
 static HANDLE g_serviceFanThread = nullptr;
 static HANDLE g_serviceRuntimeLock = nullptr;
@@ -181,6 +184,8 @@ static char g_serviceTelemetryLastPollSource[64] = {};
 // (Removed in 0.18: g_serviceVfDrift* state for the continuous VF-drift monitor.)
 
 #include "service_gate_progress.h"
+#include "service_restart_preparation.h"
+#include "service_stop_coordination.h"
 // Set while the one lifecycle worker owns a validated controlled-recovery
 // continuation.  Cleared after its sole write succeeds/fails or the
 // continuation is cancelled.  No separate retry/reapply thread exists.
@@ -307,7 +312,7 @@ static void service_write_restart_reapply_snapshot();
 static void service_clear_restart_reapply_snapshot();
 static bool service_auto_restore_is_locked_out(DWORD* reasonOut);
 static bool service_prepare_controlled_restart(const char* reason,
-    char* err, size_t errSize);
+    char* err, size_t errSize, DWORD busyWaitMs = 0);
 [[noreturn]] static void service_emergency_restart_from_poisoned_runtime(
     const char* reason, bool corroboratedDriverFailure);
 static void service_abort_controlled_restart(const char* reason);
@@ -479,9 +484,11 @@ static void request_service_restart(const char* reason) {
         unlock_service_runtime();
         return;
     }
-    debug_log("request_service_restart: helper validated for %s; committing dedicated clean restart\n",
+    // Not the stop event: until service_main commits, an explicit Apply/Reset
+    // may still supersede this restart and needs the workers it would end.
+    debug_log("request_service_restart: helper validated for %s; asking the main thread to commit\n",
         reason ? reason : "GPU driver recovery");
-    if (g_serviceStopEvent) SetEvent(g_serviceStopEvent);
+    if (g_serviceMainWakeEvent) SetEvent(g_serviceMainWakeEvent);
     unlock_service_runtime();
 }
 static HMODULE load_system_library_a(const char* name);

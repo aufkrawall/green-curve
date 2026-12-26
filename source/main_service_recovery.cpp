@@ -279,20 +279,8 @@ static void service_yield_to_controlled_recovery_helper_if_pending(DWORD argc, L
     ExitProcess(ERROR_RETRY);
 }
 
-static INIT_ONCE g_serviceRestartPrepareEventOnce = INIT_ONCE_STATIC_INIT;
-static HANDLE g_serviceRestartPrepareDoneEvent = nullptr;
-
-static BOOL CALLBACK service_init_restart_prepare_event_once(PINIT_ONCE, PVOID, PVOID*) {
-    // Manual-reset, initially signaled ("idle / not currently preparing").
-    g_serviceRestartPrepareDoneEvent = CreateEventW(nullptr, TRUE, TRUE, nullptr);
-    return TRUE;
-}
-
-static HANDLE service_restart_prepare_done_event() {
-    InitOnceExecuteOnce(&g_serviceRestartPrepareEventOnce,
-        service_init_restart_prepare_event_once, nullptr, nullptr);
-    return g_serviceRestartPrepareDoneEvent;
-}
+static ServiceRestartPreparation g_serviceRestartPreparation = {
+    SRWLOCK_INIT, CONDITION_VARIABLE_INIT, &g_serviceRestartPreparing};
 
 static bool service_has_live_restart_helper() {
     HANDLE helper = (HANDLE)InterlockedCompareExchangePointer(
@@ -314,20 +302,29 @@ static bool service_stop_or_restart_requested() {
         InterlockedExchangeAdd(&g_serviceRestartRequested, 0) != 0;
 }
 
-static bool service_wait_and_adopt_prepared_helper(DWORD timeoutMs) {
-    if (InterlockedExchangeAdd(&g_serviceRestartPreparing, 0) != 0) {
-        if (HANDLE prepareDone = service_restart_prepare_done_event()) {
-            debug_log("controlled recovery: poisoned runtime waiting for in-flight helper preparation\n");
-            WaitForSingleObject(prepareDone, timeoutMs);
-        }
+// service_main's verdict once it was woken to stop. The caller holds the runtime
+// lock, which an explicit Apply/Reset holds while it withdraws a restart.
+static ServiceStopDecision service_decide_stop_locked(bool lifecycleWorkerFailed) {
+    const bool externalStop =
+        InterlockedExchangeAdd(&g_serviceExternalStopRequested, 0) != 0;
+    const bool restartRequested =
+        InterlockedExchangeAdd(&g_serviceRestartRequested, 0) != 0;
+    const ServiceStopDecision decision = service_stop_decide(
+        lifecycleWorkerFailed, externalStop, restartRequested);
+    debug_log("service_main: woken to stop -> %s (externalStop=%d workerFailed=%d restartRequested=%d)\n",
+        service_stop_decision_name(decision), externalStop ? 1 : 0,
+        lifecycleWorkerFailed ? 1 : 0, restartRequested ? 1 : 0);
+    if (decision == SERVICE_STOP_SHUTDOWN &&
+        (restartRequested ||
+         InterlockedExchangeAdd(&g_serviceRestartPreparing, 0) != 0 ||
+         InterlockedCompareExchangePointer(
+             (PVOID volatile*)&g_serviceRestartHelperProcess,
+             nullptr, nullptr) != nullptr)) {
+        service_abort_controlled_restart(externalStop
+            ? "external SCM stop/shutdown superseded controlled recovery"
+            : "lifecycle worker failure superseded controlled recovery");
     }
-    if (InterlockedExchangeAdd(&g_serviceExternalStopRequested, 0) == 0 &&
-        InterlockedExchangeAdd(&g_serviceRestartRequested, 0) != 0 &&
-        service_has_live_restart_helper()) {
-        debug_log("controlled recovery: poisoned runtime adopting already-prepared live helper\n");
-        return true;
-    }
-    return false;
+    return decision;
 }
 
 static void service_replace_restart_helper_handle(HANDLE nextHelper) {
