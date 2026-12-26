@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "linux_tui_internal.h"
+#include "linux_tui_input_policy.h"
 #include "linux_tui_capture_input.h"
 #include "linux_tui_transfer.h"
 #include "linux_tui_small_terminal.h"
@@ -286,41 +287,6 @@ int edit_step(TuiField field) {
     }
 }
 
-bool parse_mouse_sequence(const std::string& sequence, TuiInputEvent* event) {
-    if (!event || sequence.size() < 6) return false;
-    const char* p = sequence.c_str();
-    if (p[0] != '\x1b' || p[1] != '[' || p[2] != '<') return false;
-    p += 3;
-    char* end = nullptr;
-    errno = 0;
-    long button = strtol(p, &end, 10);
-    if (!end || *end != ';' || errno != 0) return false;
-    p = end + 1;
-    errno = 0;
-    long x = strtol(p, &end, 10);
-    if (!end || *end != ';' || errno != 0) return false;
-    p = end + 1;
-    errno = 0;
-    long y = strtol(p, &end, 10);
-    if (!end || (*end != 'M' && *end != 'm') || errno != 0) return false;
-    if (end[1] != '\0') return false;
-    // F-04-003: errno catches only values outside long, so on a 64-bit host a
-    // terminal reporting a coordinate between INT_MAX and LONG_MAX would be
-    // silently truncated into a plausible-looking int. No real terminal does
-    // that, but this parses untrusted terminal input, and refusing an
-    // unrepresentable sequence is cheaper than reasoning about what the
-    // truncated value would hit.
-    if (button < 0 || button > 0xFFFF) return false;
-    if (x < 0 || x > 0xFFFF) return false;
-    if (y < 0 || y > 0xFFFF) return false;
-    event->type = TUI_INPUT_MOUSE;
-    event->mouseX = (int)x;
-    event->mouseY = (int)y;
-    event->mouseButton = (int)button;
-    event->mousePress = (*end == 'M');
-    return true;
-}
-
 }  // namespace
 
 int tui_clamp_vf_scroll(const TuiState& state, int candidate) {
@@ -433,60 +399,35 @@ bool tui_read_input(TuiState* state) {
     FD_SET(STDIN_FILENO, &readSet);
     timeval timeout = {0, 100000};
     int ready = select(STDIN_FILENO + 1, &readSet, nullptr, nullptr, &timeout);
-    if (ready <= 0) return false;
+    if (ready < 0) {
+        if (errno != EINTR) {
+            linux_debug_logf("tui: stdin select failed (%s); exiting", strerror(errno));
+            state->running = false;
+        }
+        return false;
+    }
+    if (ready == 0) return false;
     char bytes[256] = {};
     ssize_t count = read(STDIN_FILENO, bytes, sizeof(bytes));
-    if (count <= 0) return false;
+    if (count == 0) {
+        // Closed terminal / EOF: exit cleanly instead of spinning select() at 100% CPU.
+        linux_debug_logf("tui: stdin EOF; exiting cleanly");
+        state->running = false;
+        return false;
+    }
+    if (count < 0) {
+        if (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK) {
+            linux_debug_logf("tui: stdin read failed (%s); exiting", strerror(errno));
+            state->running = false;
+        }
+        return false;
+    }
     state->inputBuffer.append(bytes, (size_t)count);
     return true;
 }
 
 bool tui_parse_next_event(std::string* buffer, TuiInputEvent* event) {
-    if (!buffer || !event || buffer->empty()) return false;
-    *event = TuiInputEvent{};
-    unsigned char first = (unsigned char)(*buffer)[0];
-    if (first != 27) {
-        buffer->erase(0, 1);
-        if (first == '\r' || first == '\n') event->type = TUI_INPUT_ENTER;
-        else if (first == '\t') event->type = TUI_INPUT_TAB;
-        else if (first == 8 || first == 127) event->type = TUI_INPUT_BACKSPACE;
-        else if (first == 3) event->type = TUI_INPUT_ESCAPE;
-        else { event->type = TUI_INPUT_CHARACTER; event->character = (char)first; }
-        return true;
-    }
-    if (buffer->size() == 1) {
-        return false;
-    }
-    if (buffer->size() >= 3 && (*buffer)[1] == '[' && (*buffer)[2] == '<') {
-        size_t end = buffer->find_first_of("Mm", 3);
-        if (end == std::string::npos) return false;
-        std::string sequence = buffer->substr(0, end + 1);
-        buffer->erase(0, end + 1);
-        return parse_mouse_sequence(sequence, event);
-    }
-    size_t end = 2;
-    while (end < buffer->size()) {
-        unsigned char value = (unsigned char)(*buffer)[end];
-        if (value >= 0x40 && value <= 0x7E) break;
-        ++end;
-    }
-    if (end >= buffer->size()) return false;
-    std::string sequence = buffer->substr(0, end + 1);
-    buffer->erase(0, end + 1);
-    if (sequence == "\x1b[A" || sequence == "\x1bOA") event->type = TUI_INPUT_UP;
-    else if (sequence == "\x1b[B" || sequence == "\x1bOB") event->type = TUI_INPUT_DOWN;
-    else if (sequence == "\x1b[C" || sequence == "\x1bOC") event->type = TUI_INPUT_RIGHT;
-    else if (sequence == "\x1b[D" || sequence == "\x1bOD") event->type = TUI_INPUT_LEFT;
-    else if (sequence == "\x1b[Z") event->type = TUI_INPUT_SHIFT_TAB;
-    else if (sequence == "\x1b[5~") event->type = TUI_INPUT_PAGE_UP;
-    else if (sequence == "\x1b[6~") event->type = TUI_INPUT_PAGE_DOWN;
-    else if (sequence == "\x1b[5;5~") event->type = TUI_INPUT_CTRL_PAGE_UP;
-    else if (sequence == "\x1b[6;5~") event->type = TUI_INPUT_CTRL_PAGE_DOWN;
-    else if (sequence == "\x1b[H" || sequence == "\x1b[1~") event->type = TUI_INPUT_HOME;
-    else if (sequence == "\x1b[F" || sequence == "\x1b[4~") event->type = TUI_INPUT_END;
-    else if (sequence == "\x1bOP" || sequence == "\x1b[11~") event->type = TUI_INPUT_F1;
-    else event->type = TUI_INPUT_NONE;
-    return true;
+    return tui_parse_next_input_event(buffer, event);
 }
 
 // Index of the action rectangle under the pointer, or -1.  Shared by the

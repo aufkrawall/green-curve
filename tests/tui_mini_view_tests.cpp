@@ -6,6 +6,7 @@
 // nothing but leaving works.
 
 #include "linux_tui_internal.h"
+#include "linux_tui_input_policy.h"
 #include "linux_tui_small_terminal.h"
 
 #include <cstdio>
@@ -182,11 +183,83 @@ int too_small() {
     return 0;
 }
 
+int input_and_fan_edit_guards() {
+    // 14883: Alt+key sequence must NOT wedge input; it is consumed as a no-op
+    // and the following keypress parses immediately.
+    {
+        std::string buf = "\x1bxq";
+        TuiInputEvent ev = {};
+        if (!tui_parse_next_input_event(&buf, &ev) || ev.type != TUI_INPUT_NONE) return 14883;
+        if (!tui_parse_next_input_event(&buf, &ev) ||
+            ev.type != TUI_INPUT_CHARACTER || ev.character != 'q' || !buf.empty()) return 14883;
+    }
+    // 14884: Double-ESC emits Escape without wedging.
+    {
+        std::string buf = "\x1b\x1b";
+        TuiInputEvent ev = {};
+        if (!tui_parse_next_input_event(&buf, &ev) || ev.type != TUI_INPUT_ESCAPE ||
+            buf.size() != 1 || buf[0] != '\x1b') return 14884;
+    }
+    // 14885: Malformed/unterminated CSI and SGR sequences exceeding 64 bytes
+    // discard ESC instead of wedging input forever.
+    {
+        std::string badCsi = std::string("\x1b[") + std::string(70, '1');
+        TuiInputEvent ev = {};
+        if (!tui_parse_next_input_event(&badCsi, &ev) || ev.type != TUI_INPUT_NONE ||
+            badCsi.size() != 71) return 14885;
+        std::string badMouse = std::string("\x1b[<") + std::string(70, '1');
+        if (!tui_parse_next_input_event(&badMouse, &ev) || ev.type != TUI_INPUT_NONE ||
+            badMouse.size() != 72) return 14885;
+        // Malformed terminated SGR mouse does not block subsequent keys.
+        std::string badMouseTerm = "\x1b[<badMq";
+        if (!tui_parse_next_input_event(&badMouseTerm, &ev) || ev.type != TUI_INPUT_NONE) return 14885;
+        if (!tui_parse_next_input_event(&badMouseTerm, &ev) ||
+            ev.type != TUI_INPUT_CHARACTER || ev.character != 'q') return 14885;
+    }
+    // 14886: Valid arrows, SS3, Shift+Tab, F1, and SGR mouse still parse accurately.
+    {
+        std::string seq = "\x1b[A\x1bOB\x1b[Z\x1bOP\x1b[<0;12;7M";
+        TuiInputEvent ev = {};
+        if (!tui_parse_next_input_event(&seq, &ev) || ev.type != TUI_INPUT_UP) return 14886;
+        if (!tui_parse_next_input_event(&seq, &ev) || ev.type != TUI_INPUT_DOWN) return 14886;
+        if (!tui_parse_next_input_event(&seq, &ev) || ev.type != TUI_INPUT_SHIFT_TAB) return 14886;
+        if (!tui_parse_next_input_event(&seq, &ev) || ev.type != TUI_INPUT_F1) return 14886;
+        if (!tui_parse_next_input_event(&seq, &ev) || ev.type != TUI_INPUT_MOUSE ||
+            ev.mouseButton != 0 || ev.mouseX != 12 || ev.mouseY != 7 || !ev.mousePress ||
+            !seq.empty()) return 14886;
+    }
+    // 14887: Fan curve temperature edit refuses when adjacent enabled points
+    // are only 1 C apart (minimum > maximum), and succeeds when space exists.
+    {
+        FanCurveConfig curve = {};
+        curve.points[0] = {1, 50, 40};
+        curve.points[1] = {0, 50, 50};
+        curve.points[2] = {1, 51, 60};
+        int lo = 0, hi = 0;
+        if (tui_fan_curve_temperature_bounds(&curve, 1, &lo, &hi) || lo <= hi) return 14887;
+        curve.points[2].temperatureC = 52;
+        if (!tui_fan_curve_temperature_bounds(&curve, 1, &lo, &hi) || lo != 51 || hi != 51)
+            return 14887;
+    }
+    // 14888: Disabling a fan point is refused once only 2 enabled points remain.
+    {
+        FanCurveConfig curve = {};
+        curve.points[0] = {1, 40, 40};
+        curve.points[1] = {1, 70, 70};
+        if (tui_fan_curve_can_disable_point(&curve, 0) ||
+            tui_fan_curve_can_disable_point(&curve, 1)) return 14888;
+        curve.points[2] = {1, 80, 90};
+        if (!tui_fan_curve_can_disable_point(&curve, 1)) return 14888;
+    }
+    return 0;
+}
+
 }  // namespace
 
 int run_tui_mini_view_tests() {
     if (int failure = controls()) return failure;
     if (int failure = state_and_status()) return failure;
     if (int failure = dialogs()) return failure;
-    return too_small();
+    if (int failure = too_small()) return failure;
+    return input_and_fan_edit_guards();
 }

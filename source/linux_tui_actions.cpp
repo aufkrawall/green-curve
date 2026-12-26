@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "linux_tui_internal.h"
+#include "linux_tui_input_policy.h"
 
 #include "linux_debug_log.h"
 #include "linux_cli_profile_load.h"
@@ -226,16 +227,20 @@ void set_field_value(TuiState* state, TuiField field, int index, int value) {
             break;
         case TUI_FIELD_FAN_TEMPERATURE: {
             if (index < 0 || index >= FAN_CURVE_MAX_POINTS) return;
+            int minimum = 0, maximum = 100;
+            if (!tui_fan_curve_temperature_bounds(&desired.fanCurve, index,
+                                                  &minimum, &maximum)) {
+                desired = previousSettings;
+                linux_debug_logf("tui: refused fan point %d temperature edit (adjacent points 1 C apart: min=%d max=%d)",
+                                 index + 1, minimum, maximum);
+                snprintf(state->status, sizeof(state->status),
+                         "Cannot edit fan point %d temperature: adjacent enabled points are 1 C apart",
+                         index + 1);
+                return;
+            }
             desired.hasFan = true;
             desired.fanMode = FAN_MODE_CURVE;
             desired.fanCurve.points[index].enabled = true;
-            int minimum = 0, maximum = 100;
-            int previous = previous_enabled_fan_point(desired, index);
-            int next = next_enabled_fan_point(desired, index);
-            if (previous >= 0)
-                minimum = desired.fanCurve.points[previous].temperatureC + 1;
-            if (next >= 0)
-                maximum = desired.fanCurve.points[next].temperatureC - 1;
             desired.fanCurve.points[index].temperatureC =
                 clamp_int(value, minimum, maximum);
             break;
@@ -628,6 +633,12 @@ void tui_apply_action(TuiState* state, const ClickAction& action) {
                     (state->service.snapshot.health.availableMutationDomains &
                         SERVICE_MUTATION_DOMAIN_FAN) == 0) {
                     set_gpu_health_status(state, "Fan editing disabled");
+                    break;
+                }
+                if (state->desired.fanCurve.points[action.index].enabled &&
+                    !tui_fan_curve_can_disable_point(&state->desired.fanCurve, action.index)) {
+                    snprintf(state->status, sizeof(state->status),
+                             "Fan curve requires at least 2 enabled points");
                     break;
                 }
                 state->desired.hasFan = true;
