@@ -1,5 +1,80 @@
 # Windows Architecture
 
+## Service pipe startup, lifecycle coordination, and state-locking invariants (2026-12-26)
+
+Source anchors: `source/main_service_pipe_listener.cpp`,
+`source/main_service_runtime_identity.cpp`, `source/main_debug_log_writer.cpp`,
+`source/config_utils.cpp`, `source/main_data_paths.cpp`,
+`source/main_diagnostics.cpp`, `source/main_service_host.cpp`,
+`source/main_service_controlled_restart.cpp`,
+`source/main_service_recovery.cpp`, `source/service_lifecycle_policy.h`,
+`source/main_service_lifecycle_events.cpp`,
+`source/service_session_note_policy.h`, `source/main_service_session_note.cpp`,
+`source/main_service_recovery_ledger.cpp`,
+`source/main_service_operation_persist.cpp`,
+`source/main_service_apply_runtime.cpp`,
+`source/main_service_driver_recovery.cpp`,
+`source/main_service_fan_fault.cpp`, `source/main_service_reset_fan.h`,
+`source/main_service_state_envelope.cpp`,
+`source/main_service_pipe_switch.cpp`, `source/control_state_merge_policy.h`,
+`source/main_state_sync.cpp`, `source/config_sections_merge.h`,
+`source/main_secure_write.cpp`, `source/config_profiles.cpp`,
+`source/config_profiles_machine.cpp`,
+`source/main_service_update_worker_thread.cpp`,
+`source/main_service_update_commands.cpp`,
+`source/main_service_update_state.cpp`, `source/installer_util.cpp`,
+`source/installer_launch.cpp`, `source/xbar_dialog.cpp`.
+
+- **Exclusive first-instance pipe claim:** worker 0 creates the initial pipe
+  instance with `FILE_FLAG_FIRST_PIPE_INSTANCE` before workers 1..5 are spawned
+  and before readiness is signalled, rejecting pre-existing squatted pipe names
+  deterministically. The host watchdog respawns any deferred or exited secondary
+  workers.
+- **Fail-closed impersonation revert:** `ScopedPipeClientImpersonation` checks
+  `RevertToSelf()` and terminates the service process (`ERROR_CANNOT_IMPERSONATE`)
+  if reverting fails, rather than continuing to execute under a client token.
+- **Initialization and lock discipline:** the debug-log file `CRITICAL_SECTION`
+  initializes once through `INIT_ONCE` (`InitOnceExecuteOnce`) with an atomic
+  readiness flag; account config locks assign a monotonic atomic sequence suffix
+  to each private namespace alias so a same-thread `ConfigLockWaiter` and a
+  second acquisition cannot collide; `g_app.configPath` reads go through
+  `copy_current_config_path_locked()` under `g_appLock`; service user-path
+  switches stage into locals and publish globals only after log-directory
+  redirection succeeds; and `g_serviceActiveDesired*`, profile metadata,
+  `stop_fan_curve_runtime()` resets, fixed-fan timestamps, and pipe response
+  copies synchronize under `g_appLock`.
+- **Stop/restart, session-note, ledger, and inbox coordination:** the service
+  watchdog re-checks stop and restart flags at loop top and after clearing
+  `g_serviceStopEvent` on a superseded wake; poisoned-runtime emergency restart
+  waits on `g_serviceRestartPrepareDoneEvent` (`INIT_ONCE`) or reuses an
+  already-prepared live helper while clearing `dwCheckPoint`/`dwWaitHint` on
+  terminal `SERVICE_STOPPED` transitions;
+  `service_lifecycle_inbox_cancel_automatic_work()` cancels only automatic
+  applies while preserving PnP, suspend/resume, and logoff events;
+  `ServiceSessionNoteDiskState` distinguishes `UNKNOWN_OR_FOREIGN` files from
+  verified absent/present state and retries failed syncs on watchdog ticks;
+  recovery-ledger persistence fails closed (`SERVICE_AUTO_RESTORE_LOCKOUT_TDR_SPAM`)
+  if its outer mutex cannot be acquired; and persisted operation loads reject
+  trailing bytes.
+- **Config, profiles, updater, installer, and UI invariants:**
+  `config_sections_merge_text()` inserts `\r\n` when preserved INI text lacks a
+  trailing newline and splits parent paths on the rightmost `\` or `/`;
+  `copy_preserved_ini_section_keys()` grows dynamically up to 256 KB (failing
+  closed on overflow) and strips `\r`/`\n`; machine slot copies load with
+  `PROFILE_READ_FOR_OWNERSHIP`; `control_state_merge_policy.h` preserves
+  `hasSysClkOffset` / `hasVideoClkOffset` and readback validity into `g_app` and
+  `xbar_dialog.cpp` enables XBAR/SYS/VIDEO independently; updater worker startup
+  captures `requestingSessionId` and snapshots `highestSeenVersion` under
+  `GcUpdateStateLock`; installer scratch DACLs carry `OICI`; and post-update
+  GUI relaunch drops `TokenElevationTypeFull` tokens to `TokenLinkedToken`.
+- **Diagnostics / verification:** compile-time printf format checks guard
+  `debug_log`, `record_ui_action`, and `debug_log_on_change`; logon task names
+  and transfer/capture paths redact through `gc_log_identifier()` /
+  `gc_log_path()`. Verified by pure/native regressions (`15120`, pipe Case 8
+  `740-742`, `14990-14992`, `7740-7742`, `6287-6289`), ASan/UBSan, `clang-tidy`,
+  and full deliverable builds; live SCM service and elevated installer runs
+  remain software-verified only.
+
 ## Steady-state config.ini telemetry isolation (2026-11-28)
 
 Source anchors: `source/config_steady_state_policy.h`,

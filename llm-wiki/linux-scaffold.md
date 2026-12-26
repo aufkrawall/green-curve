@@ -1,5 +1,54 @@
 # Linux Backend
 
+## Daemon persistence, crash-log fd safety, service removal, and TUI input guards (2026-12-26)
+
+Source anchors: `source/linux_daemon.cpp`, `source/linux_crash_breadcrumb.h`,
+`source/linux_debug_log.cpp`, `source/linux_daemon_serve.h`,
+`source/linux_daemon_state.cpp`, `source/linux_port.cpp`,
+`source/linux_backend_vf_write.h`, `source/linux_backend_clock_offsets.h`,
+`source/linux_service_install.cpp`, `tools/greencurve-setup.sh`,
+`source/linux_systemd_notify.cpp`, `source/linux_daemon_transport.cpp`,
+`source/linux_crash_report.cpp`, `source/linux_tui_input_policy.h`,
+`source/linux_tui_render.cpp`, `source/linux_tui_actions.cpp`,
+`source/linux_tui_mutation_actions.cpp`.
+
+- **Reset uncertainty persistence and exact operation reads:** `SERVICE_CMD_RESET`
+  now persists `LINUX_DAEMON_RECORD_UNCERTAIN` when both state removal and
+  hardware rollback fail (matching `SERVICE_CMD_APPLY`), so restart recovery does
+  not treat uncertain hardware as clean. `linux_daemon_operation_load()` requires
+  `status.st_size == (off_t)sizeof(loaded)` to reject trailing bytes, and
+  `getrandom()` retries `EINTR`.
+- **Crash-log fd safety and process-wide breadcrumb state:** crash breadcrumb
+  slots live in process-wide inline storage across translation units, the debug-
+  log mutex uses `PTHREAD_MUTEX_INITIALIZER`, rotation uses
+  `dup3(fresh, g_fd, O_CLOEXEC)` to preserve close-on-exec, and every close path
+  detaches `linux_set_crash_log_fd(-1)` before `close(g_fd)` so a concurrent
+  signal handler cannot write into a recycled descriptor. Crash-report rotation
+  removes the oldest file via `unlinkat(dirfd(dir), oldest, 0)`.
+- **Daemon loop, backend, and service-removal hardening:** an unrecoverable
+  `EMFILE`/`ENFILE` in the accept loop without a reserve fd exits cleanly
+  non-zero instead of spinning; `linux_backend_vf_write.h` returns `false` on
+  control-table bounds overflow; `setGpcClkVfOffset` verifies via
+  `nvml_exact_clock_read(..., CLOCK_OFFSET_SURFACE_GLOBAL)`; systemd watchdog
+  ping failures deduplicate via `g_watchdogPingFailed`;
+  `process_has_supplementary_group()` checks `getegid()`; startup topology
+  refresh populates `result` on incomplete refreshes; `linux_service_remove()`
+  acquires `LinuxServiceInstallLock` and redacts account names in group advice;
+  and `tools/greencurve-setup.sh` removes daemon, resume, and boot-end units in
+  its uninstall fallback.
+- **Linux TUI input and editing guards:** `linux_tui_input_policy.h` drives
+  clean exit on stdin EOF / fatal `read`/`select` errors instead of spinning,
+  handles Alt+key and double-ESC without wedging, caps malformed CSI/SGR mouse
+  sequences at 64 bytes, and recovers cleanly from malformed terminated SGR
+  sequences. `linux_tui_actions.cpp` refuses `TUI_FIELD_FAN_TEMPERATURE` edits
+  when `minimum > maximum` and refuses disabling fan points below 2 enabled
+  points; `export_live()` checks `ferror(file)` before `fflush()`/`fclose()`.
+- **Verification:** pure/native tests `15084`, `14234-14235`, `9209`, `39`,
+  `test_crash_log_fd_detach_prevents_stale_writes`, `14883-14888`, and
+  `tools/linux_setup_tests.py` executed natively under WSL (`clang++` +
+  `libstdc++`) and cross-linked on Windows. Live GPU hardware and live systemd
+  activation were not run.
+
 ## Fanless Reset and failed daemon upgrades (2026-11-21)
 
 Reset schedules no fan phase on a GPU whose driver answered with zero fans.

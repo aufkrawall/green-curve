@@ -1,5 +1,37 @@
 # Fan Control
 
+## Windows fan hysteresis re-verify and Linux fan-ownership hardening (2026-12-26)
+
+Source anchors: `source/fan_runtime_policy.h` (`fan_curve_windows_tick_target()`),
+`source/main_fan_runtime.cpp`, `source/linux_fan_ownership.h`,
+`source/linux_auto_restore_runtime.h`, `source/linux_fan_runtime.h`,
+`tests/fan_intent_tests.cpp` (`12770-12772`),
+`tests/linux_fan_ownership_tests.cpp` (`14234-14235`),
+`tests/fan_handback_runtime_tests.cpp`.
+
+- **Windows 15 s re-verify preserves hysteresis:** periodic fan-curve re-verify
+  ticks previously evaluated raw curve duty and replaced `fanCurveLastAppliedTempC`
+  even when temperature had not dropped by the hysteresis margin, overriding
+  hysteresis early. `fan_curve_windows_tick_target()` now holds
+  `targetPercent = lastAppliedPercent` and keeps `nextAppliedTempC = lastAppliedTempC`
+  while hysteresis blocks a drop, updating the duty/anchor only when hysteresis
+  allows movement or temperature rises.
+- **Windows fan runtime locking:** `stop_fan_curve_runtime()` state resets and
+  fixed-fan `fanRuntimeLastApplyTickMs` updates execute under `g_appLock` so
+  concurrent pipe snapshot readers observe coherent state.
+- **Linux fan ownership and timed-wait safety:** when a fan-ownership handback
+  fails to store its in-flight attempt marker on disk,
+  `daemon_fan_ownership_handback_at_start()` now latches `HANDBACK_INCOMPLETE`
+  instead of proceeding without a persisted attempt count; successful return
+  synchronizes `ctl.fanOwnershipRecord = inFlight` after resetting
+  `handbackAttempts = 0`. Scoped `bootProfile` auto-restore that omits the fan
+  domain retires any inherited fan ownership marker once hardware commits. The
+  Linux fan worker timed-wait loop checks `waitResult == 0` and logs unexpected
+  non-`ETIMEDOUT` `pthread_cond_timedwait()` errors.
+- **Verification:** pure/native tests `12770-12772` and `14234-14235`, ASan/UBSan,
+  WSL Linux regression harness, and source gates (`build.py` pinning
+  `fan_curve_windows_tick_target`). No live GPU fan hardware replay was run.
+
 ## Windows verified fan handback (2026-11-21)
 
 Source anchors: `source/control_readback_policy.h` (`FanReadbackValidity::policyUnsupported`),
