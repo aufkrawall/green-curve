@@ -171,7 +171,7 @@ GC_NOINLINE static void reset_curve() {
     if (!gui_service_model_ready(&g_app.guiServiceModel) ||
         !g_app.guiDraft.attached || g_app.guiDraft.detached) return;
     char gpuSelectionErr[256] = {};
-    if (!validate_configured_gpu_selection_for_client(
+    if (!validate_reset_gpu_selection_for_client(
             gpuSelectionErr, sizeof(gpuSelectionErr))) {
         gc_message_box(g_app.hMainWnd,
             gpuSelectionErr[0] ? gpuSelectionErr :

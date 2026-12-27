@@ -783,12 +783,14 @@ static bool service_discard_validated_controlled_recovery_locked(
     g_serviceControlledRecoveryProfileSource = SERVICE_PROFILE_SOURCE_NONE;
     g_serviceControlledRecoveryProfileSlot = 0;
     InterlockedExchange(&g_serviceReapplyInProgress, 0);
+    EnterCriticalSection(&g_appLock);
     g_serviceHasActiveDesired = false;
     memset(&g_serviceActiveDesired, 0, sizeof(g_serviceActiveDesired));
     memset(&g_serviceActiveDesiredGpu, 0,
         sizeof(g_serviceActiveDesiredGpu));
     g_serviceActiveProfileSource = SERVICE_PROFILE_SOURCE_NONE;
     g_serviceActiveProfileSlot = 0;
+    LeaveCriticalSection(&g_appLock);
     service_clear_controlled_recovery_files();
     debug_log("controlled recovery: validated provisional intent discarded by %s\n",
         reason && reason[0] ? reason : "explicit supersession");

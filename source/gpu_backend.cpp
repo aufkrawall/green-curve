@@ -89,12 +89,18 @@ static void close_nvapi() {
     // after a GPU driver restart (VEH crash), the cached pointer points
     // to unmapped memory and causes an access violation.
     g_nvapiQi = nullptr;
-    // Clear adapter cache so re-enumeration is clean
+    // Clear adapter cache under g_appLock so concurrent route and snapshot
+    // readers never observe a half-cleared inventory.
+    EnterCriticalSection(&g_appLock);
     g_app.selectedGpuIndex = 0;
+    g_app.selectedNvmlIndex = 0;
+    memset(&g_app.selectedGpu, 0, sizeof(g_app.selectedGpu));
     g_app.selectedGpuIdentityValid = false;
     g_app.selectedGpuExplicit = false;
+    g_app.selectedGpuOrdinalFallback = false;
     memset(g_app.adapters, 0, sizeof(g_app.adapters));
     g_app.adapterCount = 0;
+    LeaveCriticalSection(&g_appLock);
     // Clear GPU handle and hardware-init guards so the next call to
     // hardware_initialize() fully re-enumerates GPUs instead of returning
     // early with stale handles from the previous driver session.
@@ -145,9 +151,13 @@ static void reset_gpu_runtime_selection() {
     g_app.vfBackend = nullptr;
     g_app.vfFrequenciesHzValid = g_app.vfOffsetsHzValid = false;
     g_app.gpuName[0] = 0;
+    EnterCriticalSection(&g_appLock);
     g_app.adapterCount = 0;
     memset(g_app.adapters, 0, sizeof(g_app.adapters));
     memset(&g_app.selectedGpu, 0, sizeof(g_app.selectedGpu));
+    g_app.selectedGpuIdentityValid = false;
+    g_app.selectedGpuOrdinalFallback = false;
+    LeaveCriticalSection(&g_appLock);
     service_clear_lock_markers(&g_app);
     g_app.observedLockValid = false;
     g_app.observedLockCi = -1;
@@ -171,15 +181,19 @@ static bool nvapi_enum_gpu() {
         debug_log("nvapi_enum_gpu: rejected enum result ret=%d count=%d\n", ret, count);
         return false;
     }
+    EnterCriticalSection(&g_appLock);
+    unsigned int selectedIndex = g_app.selectedGpuIndex;
+    bool unresolved = g_app.configuredGpuSelectionUnresolved;
+    bool selectedExplicit = g_app.selectedGpuExplicit;
+    LeaveCriticalSection(&g_appLock);
     ConfiguredGpuSelection configured = {};
-    bool selectionCoherent = load_selected_gpu_from_config(&configured);
+    bool selectionCoherent = load_selected_gpu_from_config(&configured,
+        &selectedIndex, &selectedExplicit, &unresolved);
     unsigned int adapterCount = (unsigned int)nvmin(count, MAX_GPU_ADAPTERS);
-    memset(g_app.adapters, 0, sizeof(g_app.adapters));
-    g_app.adapterCount = adapterCount;
+    GpuAdapterInfo enumerated[MAX_GPU_ADAPTERS] = {};
     for (unsigned int i = 0; i < adapterCount; i++) {
         g_app.gpuHandle = handles[i];
-        GpuAdapterInfo* adapter = &g_app.adapters[i];
-        memset(adapter, 0, sizeof(*adapter));
+        GpuAdapterInfo* adapter = &enumerated[i];
         adapter->valid = true;
         adapter->nvapiIndex = i;
         adapter->nvmlIndex = i;
@@ -215,16 +229,15 @@ static bool nvapi_enum_gpu() {
     if (selectionCoherent) {
         unsigned int resolved = configured.legacyIndex;
         ConfiguredGpuResolveResult resolution = resolve_configured_gpu_selection(
-            &configured, g_app.adapters, adapterCount, &resolved);
+            &configured, enumerated, adapterCount, &resolved);
         char resolutionDetail[256] = {};
-        format_configured_gpu_resolution_detail(&configured, g_app.adapters,
+        format_configured_gpu_resolution_detail(&configured, enumerated,
             adapterCount, resolutionDetail, sizeof(resolutionDetail));
         if (resolution == CONFIGURED_GPU_RESOLVE_STABLE) {
-            g_app.selectedGpuIndex = resolved;
-            g_app.selectedNvmlIndex = resolved;
-            g_app.configuredGpuSelectionUnresolved = false;
+            selectedIndex = resolved;
+            unresolved = false;
             if (configured_gpu_selection_location_moved(
-                    &configured, &g_app.adapters[resolved])) {
+                    &configured, &enumerated[resolved])) {
                 debug_log("gpu selection: resolved durable identity to nvapi=%u (saved ordinal=%u) after the model moved from its stored PCI location (%s)\n",
                     resolved, configured.legacyIndex, resolutionDetail);
             } else {
@@ -233,31 +246,41 @@ static bool nvapi_enum_gpu() {
             }
         } else if (resolution == CONFIGURED_GPU_RESOLVE_LEGACY_ORDINAL &&
                    adapterCount > 1) {
-            g_app.configuredGpuSelectionUnresolved = true;
-            g_app.selectedGpuExplicit = false;
+            unresolved = true;
+            selectedExplicit = false;
             debug_log("gpu selection: legacy ordinal %u is unsafe with %u adapters; automatic writes are blocked until explicit reselection\n",
                 configured.legacyIndex, adapterCount);
         } else if (resolution == CONFIGURED_GPU_RESOLVE_NOT_FOUND ||
                    resolution == CONFIGURED_GPU_RESOLVE_AMBIGUOUS) {
-            g_app.configuredGpuSelectionUnresolved = true;
-            g_app.selectedGpuIndex = 0;
-            g_app.selectedNvmlIndex = 0;
-            g_app.selectedGpuExplicit = false;
+            unresolved = true;
+            selectedIndex = 0;
+            selectedExplicit = false;
             debug_log("gpu selection: durable identity %s; automatic writes are blocked until the user selects a GPU (%s)\n",
                 resolution == CONFIGURED_GPU_RESOLVE_AMBIGUOUS
                     ? "is ambiguous" : "is not present",
                 resolutionDetail);
         }
     }
-    if (g_app.selectedGpuIndex >= adapterCount) {
+    if (selectedIndex >= adapterCount) {
         debug_log("gpu selection: requested index %u outside adapter count %u, falling back to 0\n",
-            g_app.selectedGpuIndex,
+            selectedIndex,
             adapterCount);
-        g_app.selectedGpuIndex = 0;
+        selectedIndex = 0;
     }
-    g_app.gpuHandle = handles[g_app.selectedGpuIndex];
-    g_app.selectedGpu = g_app.adapters[g_app.selectedGpuIndex];
+    // Publish the full adapter inventory and selection atomically under
+    // g_appLock so route and snapshot readers observe one coherent view.
+    EnterCriticalSection(&g_appLock);
+    memset(g_app.adapters, 0, sizeof(g_app.adapters));
+    memcpy(g_app.adapters, enumerated, sizeof(enumerated[0]) * adapterCount);
+    g_app.adapterCount = adapterCount;
+    g_app.configuredGpuSelectionUnresolved = unresolved;
+    g_app.selectedGpuExplicit = selectedExplicit;
+    g_app.selectedGpuIndex = selectedIndex;
+    g_app.selectedNvmlIndex = selectedIndex;
+    g_app.selectedGpu = g_app.adapters[selectedIndex];
     g_app.selectedGpuIdentityValid = g_app.selectedGpu.valid;
+    LeaveCriticalSection(&g_appLock);
+    g_app.gpuHandle = handles[selectedIndex];
     nvapi_get_name();
     nvapi_read_gpu_metadata();
     return true;

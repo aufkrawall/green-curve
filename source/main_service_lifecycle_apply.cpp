@@ -294,17 +294,20 @@ static bool service_lifecycle_select_context_gpu(
             target.pciInfoValid ? 1 : 0,
             target.name[0] ? target.name : "<unnamed>");
         reset_gpu_runtime_selection();
-        g_app.selectedGpuIndex = target.nvapiIndex;
-        g_app.selectedNvmlIndex = target.nvmlIndex;
-        g_app.selectedGpuExplicit = true;
-        g_app.selectedGpu = target;
-        g_app.selectedGpuIdentityValid = true;
-        g_app.selectedGpuOrdinalFallback = !target.pciInfoValid;
     }
     // Freeze the immutable per-session target through the final apply.  This
     // prevents a concurrent/global g_app.configPath change from making a later
     // hardware_initialize() re-read another account's selected_index.
+    EnterCriticalSection(&g_appLock);
+    if (change) {
+        g_app.selectedGpuIndex = target.nvapiIndex;
+        g_app.selectedNvmlIndex = target.nvmlIndex;
+        g_app.selectedGpu = target;
+        g_app.selectedGpuIdentityValid = true;
+        g_app.selectedGpuOrdinalFallback = !target.pciInfoValid;
+    }
     g_app.selectedGpuExplicit = true;
+    LeaveCriticalSection(&g_appLock);
     if (targetOut) *targetOut = target;
     return true;
 }

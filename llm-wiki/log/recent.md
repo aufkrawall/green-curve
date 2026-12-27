@@ -5,6 +5,41 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2026-12-27: One GPU route for every command (protocol v42)
+
+- `ServiceRequest.targetGpu` now has one meaning on both platforms: the GPU a
+  command is about, absent meaning the served GPU. `service_gpu_route.h` holds
+  the command table (machine / required / optional / policy) read by the
+  shared validator and by both dispatchers; see [multi-gpu.md](../multi-gpu.md).
+- Wire: PING, LOGON_HANDOFF and GET_OPERATION_RESULT refuse a target; the
+  daemon-wide startup policy keeps its v41 target rules.
+- Dispatch: `daemon_route_admits()` (Linux) and `service_route_admits()`
+  (Windows) refuse any routed command naming a GPU other than the served one
+  with STALE_STATE before its handler, except GET_SNAPSHOT's guarded switch
+  and Apply/Reset, whose preconditions already bind the target. A route must
+  resolve to exactly one live adapter (`gpu_adapter_route_index()`). Linux
+  GET_TELEMETRY no longer switches GPUs.
+- Windows re-checks the route for file writes under the runtime lock right
+  before writing, and refuses (clearing capture) any other OK answer
+  published for another GPU after a retarget.
+- Windows restricted shared-slot flow: `SERVICE_CMD_GET_SNAPSHOT` accepts a
+  coherent `SERVICE_REQUEST_FLAG_SHARED_SLOT` selector so a non-admin caller
+  under the shared-only policy can perform an authorized read-only switch to
+  the published slot's GPU (still subject to the active-owner guard) and fetch
+  a fresh READY snapshot before Apply; Apply checks the published GPU binding
+  before `service_explicit_supersede_automatic_work_locked()` so a refused
+  request cannot cancel pending recovery.
+- Tests: `15600-15629`, `15637-15638`, `15641-15646`, `15652`, `15656` (route
+  table, wire rule including shared-slot snapshot selection, resolver, serving
+  decision, published binding, reset owner policy, and published answer),
+  `15647-15651`, `15654-15655`, `15657-15658` (Windows production route gate,
+  file-write recheck, restricted shared-slot client/service flow, and GUI
+  selection sync),
+  `15630-15636`, `15639-15640`, `15653` (production daemon handler: refused
+  routes never reach the handler or the backend; the state read still switches;
+  a boot profile may still bind another card; refresh binding; Linux refuses
+  Windows shared-slot selection flags).
+
 ## 2026-12-26: Correction pass on the audit fixes after an independent review
 
 All seven review findings were confirmed against the code and fixed at their

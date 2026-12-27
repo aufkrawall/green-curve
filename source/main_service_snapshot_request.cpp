@@ -60,69 +60,7 @@ static void service_state_read_report_turnaround(const char* command,
         service_state_read_response_timeout_ms(fullSync));
 }
 
-// A full state read that names a GPU asks the service to show that GPU
-// (gpu_selection_sync_policy.h); the Linux daemon honours the same field.
-// Called under the runtime lock. Switching follows the same rules as an
-// Apply retarget: validated identity and gpu_intent_owner_policy.h. A caller
-// the shared-only policy restricts may not choose the GPU at all; its GPU
-// follows the published profile binding. Returns false with the reason in
-// `err` when the service keeps its current GPU. Never writes hardware.
-static bool service_snapshot_select_requested_gpu(const ServiceRequest* request,
-    bool callerIsAdmin, char* err, size_t errSize) {
-    if (!request || !request->targetGpu.valid) return true;
-    const GpuAdapterInfo before = service_current_runtime_gpu();
-    // Asking for the GPU already shown is not a switch: no policy applies.
-    if (gpu_selection_sync_accepted(&request->targetGpu, &before,
-            g_app.adapterCount))
-        return true;
-    if (!callerIsAdmin) {
-        bool restrictShared = true;
-        bool policyReadable = false;
-        {
-            ServicePolicyConfigLockGuard policyLock;
-            policyReadable = policyLock.locked() &&
-                get_machine_restrict_policy(&restrictShared);
-        }
-        if (!policyReadable || restrictShared) {
-            set_message(err, errSize, policyReadable
-                ? "Your administrator restricts this PC to shared profiles; the GPU follows the shared profile."
-                : "The machine profile policy is temporarily unavailable; the GPU selection was not changed.");
-            debug_log("service snapshot: requested GPU nvapi=%u not selected for a non-admin caller (policyReadable=%d restricted=%d)\n",
-                request->targetGpu.nvapiIndex, policyReadable ? 1 : 0,
-                restrictShared ? 1 : 0);
-            return false;
-        }
-    }
-    // The same transitional states that defer an automatic Apply: a switch
-    // re-enumerates and re-reads the driver, which those owners need alone.
-    if (service_update_install_reserved() || nvml_crash_recovery_active() ||
-        InterlockedExchangeAdd(&g_serviceRestartRequested, 0) != 0 ||
-        InterlockedExchangeAdd(&g_serviceRestartPreparing, 0) != 0) {
-        set_message(err, errSize, "%s", GPU_SELECTION_TRANSITION_MESSAGE);
-        debug_log("service snapshot: requested GPU nvapi=%u deferred (update=%d nvmlRecovery=%d restart=%ld preparing=%ld)\n",
-            request->targetGpu.nvapiIndex,
-            service_update_install_reserved() ? 1 : 0,
-            nvml_crash_recovery_active() ? 1 : 0,
-            (long)InterlockedExchangeAdd(&g_serviceRestartRequested, 0),
-            (long)InterlockedExchangeAdd(&g_serviceRestartPreparing, 0));
-        return false;
-    }
-    if (!service_prepare_requested_gpu(request, false, err, errSize)) {
-        debug_log("service snapshot: requested GPU nvapi=%u not selected: %s\n",
-            request->targetGpu.nvapiIndex, err && err[0] ? err : "refused");
-        return false;
-    }
-    const GpuAdapterInfo after = service_current_runtime_gpu();
-    if (!gpu_adapter_is_same_write_target(&before, &after,
-            g_app.adapterCount)) {
-        service_refresh_selected_gpu_notification_best_effort(
-            &after, "snapshot-selected GPU");
-        debug_log("service snapshot: selected requested GPU nvapi=%u (was nvapi=%u valid=%d) adapters=%u\n",
-            after.nvapiIndex, before.nvapiIndex, before.valid ? 1 : 0,
-            g_app.adapterCount);
-    }
-    return true;
-}
+#include "main_service_shared_slot_select.h"
 
 // Perform a serialized full hardware refresh. READY is published only after
 // curve, offset, global-control, and telemetry reads all succeed in one pass.
@@ -135,7 +73,8 @@ static void service_handle_snapshot_request(const ServiceRequest* request,
             "serving cached globals", &lockWaitMs)) {
         response->status = SERVICE_STATUS_OK;
         StringCchCopyA(response->message, ARRAY_COUNT(response->message),
-            request && request->targetGpu.valid
+            request && (request->targetGpu.valid ||
+                        (request->flags & SERVICE_REQUEST_FLAG_SHARED_SLOT))
                 ? GPU_SELECTION_BUSY_MESSAGE
                 : "snapshot cached");
         populate_service_snapshot(&response->snapshot);

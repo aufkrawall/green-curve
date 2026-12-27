@@ -4,11 +4,12 @@
 // Durable selected-GPU config I/O. Included by gpu_backend.cpp after the shared
 // PCI identity helpers have been defined.
 
-static bool load_selected_gpu_from_config(ConfiguredGpuSelection* configured) {
-    if (!configured) return false;
+static bool load_selected_gpu_from_config(ConfiguredGpuSelection* configured,
+    unsigned int* selectedIndex, bool* selectedExplicit, bool* unresolved) {
+    if (!configured || !selectedIndex || !selectedExplicit || !unresolved) return false;
     memset(configured, 0, sizeof(*configured));
-    if (g_app.selectedGpuExplicit) {
-        configured->legacyIndex = g_app.selectedGpuIndex;
+    if (*selectedExplicit) {
+        configured->legacyIndex = *selectedIndex;
         return true;
     }
     char err[256] = {};
@@ -16,12 +17,11 @@ static bool load_selected_gpu_from_config(ConfiguredGpuSelection* configured) {
             err, sizeof(err))) {
         debug_log("gpu selection: config is incoherent: %s\n",
             err[0] ? err : "unknown error");
-        g_app.configuredGpuSelectionUnresolved = true;
+        *unresolved = true;
         return false;
     }
-    g_app.selectedGpuIndex = configured->legacyIndex;
-    g_app.selectedNvmlIndex = configured->legacyIndex;
-    g_app.selectedGpuExplicit = true;
+    *selectedIndex = configured->legacyIndex;
+    *selectedExplicit = true;
     return true;
 }
 
@@ -159,6 +159,89 @@ static bool validate_configured_gpu_selection_for_client(
     g_app.configuredGpuSelectionUnresolved = false;
     return true;
 }
+
+#ifndef GREEN_CURVE_SERVICE_BINARY
+// Validate that the GPU currently shown in the client matches the published
+// GPU binding of an unmodified admin-shared slot before sending Apply, so
+// restricted users do not get blocked by a personal [gpu] pointing elsewhere.
+static bool validate_published_shared_slot_gpu_for_client(int slot,
+    char* err, size_t errSize) {
+    if (err && errSize) err[0] = 0;
+    char machinePath[MAX_PATH] = {};
+    if (slot < 1 || slot > CONFIG_NUM_SLOTS ||
+        !resolve_machine_config_path(machinePath, sizeof(machinePath)) ||
+        !is_machine_profile_slot_saved(slot)) {
+        set_message(err, errSize,
+            "That shared profile is no longer available. Ask your administrator.");
+        return false;
+    }
+    if (!g_app.serviceSnapshotAuthoritative ||
+        g_app.selectedGpuIndex >= g_app.adapterCount ||
+        g_app.selectedGpuIndex >= MAX_GPU_ADAPTERS ||
+        !g_app.adapters[g_app.selectedGpuIndex].valid) {
+        set_message(err, errSize,
+            "Refresh the background service state before applying a shared profile.");
+        return false;
+    }
+    char gpuSection[32] = {};
+    StringCchPrintfA(gpuSection, ARRAY_COUNT(gpuSection), "profile%d_gpu", slot);
+    if (!config_section_has_keys(machinePath, gpuSection)) {
+        if (g_app.adapterCount != 1) {
+            set_message(err, errSize,
+                "This legacy shared profile has no safe GPU binding on a multi-adapter system; ask an administrator to republish it.");
+            return false;
+        }
+        return true;
+    }
+    ConfiguredGpuSelection publishedBinding = {};
+    if (!load_machine_profile_gpu_selection(slot, &publishedBinding, err, errSize))
+        return false;
+    unsigned int resolved = publishedBinding.legacyIndex;
+    const ConfiguredGpuResolveResult res = resolve_configured_gpu_selection(
+        &publishedBinding, g_app.adapters, g_app.adapterCount, &resolved);
+    if ((res == CONFIGURED_GPU_RESOLVE_LEGACY_ORDINAL && g_app.adapterCount > 1) ||
+        res == CONFIGURED_GPU_RESOLVE_NOT_FOUND ||
+        res == CONFIGURED_GPU_RESOLVE_AMBIGUOUS ||
+        resolved >= g_app.adapterCount || resolved >= MAX_GPU_ADAPTERS ||
+        !g_app.adapters[resolved].valid) {
+        set_message(err, errSize,
+            "The GPU bound to this shared profile is missing or ambiguous; ask an administrator to republish it.");
+        return false;
+    }
+    if (resolved != g_app.selectedGpuIndex) {
+        set_message(err, errSize,
+            "Shared profile %d is bound to GPU %u, not the currently shown GPU %u. Reload the shared profile to switch GPUs before Apply.",
+            slot, resolved, g_app.selectedGpuIndex);
+        return false;
+    }
+    g_app.selectedGpu = g_app.adapters[resolved];
+    g_app.selectedGpuIdentityValid = true;
+    return true;
+}
+
+// Validate the target GPU before GUI Reset: restricted non-admin users (who
+// cannot change personal [gpu]) and active shared-profile owners reset the
+// authoritative currently shown service GPU; other resets validate personal [gpu].
+static bool validate_reset_gpu_selection_for_client(char* err, size_t errSize) {
+    if (err && errSize) err[0] = 0;
+    if (!gpu_reset_uses_shown_shared_owner(g_app.restrictPolicyActive,
+            g_app.currentUserIsLocalAdmin, g_app.serviceActiveDesiredValid,
+            (unsigned int)g_app.serviceActiveProfileSource)) {
+        return validate_configured_gpu_selection_for_client(err, errSize);
+    }
+    if (!g_app.serviceSnapshotAuthoritative ||
+        g_app.selectedGpuIndex >= g_app.adapterCount ||
+        g_app.selectedGpuIndex >= MAX_GPU_ADAPTERS ||
+        !g_app.adapters[g_app.selectedGpuIndex].valid) {
+        set_message(err, errSize,
+            "Refresh the background service state before resetting settings.");
+        return false;
+    }
+    g_app.selectedGpu = g_app.adapters[g_app.selectedGpuIndex];
+    g_app.selectedGpuIdentityValid = true;
+    return true;
+}
+#endif
 
 #ifndef GREEN_CURVE_SERVICE_BINARY
 // Keeps [gpu] in step with live enumeration; GUI only, because the account

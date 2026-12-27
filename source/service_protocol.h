@@ -91,7 +91,8 @@ enum {
     // v39 appends ServiceFanFault (a fan the runtime handed back) to ServiceSnapshot.
     // v40 appends ServiceLiveSensors (clocks, power draw, utilization) to it.
     // v41 appends ServiceVfTailFloor (the measured flatten-tail depth).
-    SERVICE_PROTOCOL_VERSION = 41,
+    // v42 gives targetGpu one routing meaning for every command (service_gpu_route.h).
+    SERVICE_PROTOCOL_VERSION = 42,
 };
 
 // ServiceRequest.flags bits. Bit 0 = interactive apply; on a state read it

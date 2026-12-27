@@ -66,6 +66,7 @@ static bool nvml_select_device_for_selected_gpu(char* detail, size_t detailSize)
         if (matchedDevice && (haveLocation || (selectedModelUnique && observed == count &&
                 (haveCount || !multiple)))) {
             g_app.nvmlDevice = matchedDevice;
+            EnterCriticalSection(&g_appLock);
             g_app.selectedNvmlIndex = matchedIndex;
             g_app.selectedGpu = matchedIdentity;
             if (g_app.selectedGpuIndex < g_app.adapterCount) {
@@ -76,6 +77,7 @@ static bool nvml_select_device_for_selected_gpu(char* detail, size_t detailSize)
                 adapter.pciFunction = matchedIdentity.pciFunction;
             }
             g_app.selectedGpuOrdinalFallback = false;
+            LeaveCriticalSection(&g_appLock);
             debug_log("nvml_select_device: matched NVAPI index %u to NVML index %u by PCI identity\n",
                 g_app.selectedGpuIndex, matchedIndex);
             return true;
@@ -102,8 +104,10 @@ static bool nvml_select_device_for_selected_gpu(char* detail, size_t detailSize)
         return false;
     }
     g_app.nvmlDevice = candidate;
+    EnterCriticalSection(&g_appLock);
     g_app.selectedNvmlIndex = fallback;
     g_app.selectedGpuOrdinalFallback = multiple;
+    LeaveCriticalSection(&g_appLock);
     if (multiple) {
         debug_log("nvml_select_device: WARNING using ordinal fallback index %u on %u-device system (no PCI identity)\n",
             fallback, count);

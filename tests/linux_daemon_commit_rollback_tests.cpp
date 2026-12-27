@@ -5,9 +5,13 @@
 // over fake backend, persistence and log functions. Covers commit/rollback
 // ceiling transaction fidelity (14260-14270) and SERVICE_CMD_RESUME_RESTORE
 // standby fan stash replay, uncertainty waiver, explicit Apply/Reset window
-// closing and stall exclusion (14400-14415), and the boot-end record's
+// closing and stall exclusion (14400-14415), the boot-end record's
 // request-level hooks (15080-15083), and the record a failed hardware rollback
 // leaves on disk (15084, 15140-15153). No driver, socket or GPU is used.
+// Codes 15630-15636 and 15639-15640 drive the same handler
+// with routed requests (service_gpu_route.h): only the full state read may
+// move the daemon, and any other command naming a GPU it is not serving is
+// refused before its handler runs.
 #if !defined(_WIN32)
 #include <ctime>
 #include <new>
@@ -65,6 +69,9 @@ struct DaemonFixture {
     int applyCallsAtFirstBootEndStore;
     gc_u32 bootEndState;
     bool failBootEndStore;
+    int startupStores;
+    int selectCalls;
+    int captureCalls;
 };
 static DaemonFixture fixture;
 // Distinct values for every transaction field the rollback reads, so a
@@ -134,15 +141,23 @@ bool linux_backend_capture_snapshot(LinuxGpuState*, LinuxHardwareSnapshot* snaps
 }
 bool linux_backend_capture_current(const LinuxGpuState*, gc_u64, gc_u32, const DesiredSettings*,
     HardwareCaptureObservation*, char* why, size_t size) {
+    ++fixture.captureCalls;
     gc_strlcpy(why, size, "fixture");
     return false;
 }
 bool linux_backend_init(LinuxGpuState*, LinuxDriverContext*, const GpuAdapterInfo*, char*, size_t,
                         GpuLocationRole, const LinuxGpuUuid*) { return false; }
 void linux_backend_shutdown(LinuxGpuState*) {}
-bool linux_backend_select_target(LinuxGpuState* g, const GpuAdapterInfo*, char*, size_t,
+bool linux_backend_select_target(LinuxGpuState* g, const GpuAdapterInfo* target, char*, size_t,
                                  GpuLocationRole, const LinuxGpuUuid*, LinuxGpuUuidVerdict* verdict) {
     if (verdict) *verdict = LINUX_GPU_UUID_FALLBACK;
+    ++fixture.selectCalls;
+    // Binds the adapter it was asked for, as the real backend does.
+    for (unsigned int i = 0; target && g->writeIdentityResolved && i < g->adapterCount; ++i)
+        if (linux_gpu_identity_matches(target, &g->adapters[i])) {
+            g->selectedAdapterIndex = i;
+            g->selectedGpu = g->adapters[i];
+        }
     return g->writeIdentityResolved;
 }
 LinuxBackendRefreshResult linux_backend_refresh(LinuxGpuState* g) {
@@ -202,7 +217,10 @@ bool linux_daemon_state_remove(const char*, char* err, size_t errSize) {
 bool linux_daemon_operation_store(const char*, const LinuxDaemonOperationRecord*, char*, size_t) { return true; }
 bool linux_daemon_operation_load(const char*, LinuxDaemonOperationRecord*, char*, size_t) { return false; }
 bool linux_daemon_startup_load(const char*, LinuxDaemonStartupRecord*, bool*, char*, size_t, bool*) { return false; }
-bool linux_daemon_startup_store(const char*, const LinuxDaemonStartupRecord*, char*, size_t) { return true; }
+bool linux_daemon_startup_store(const char*, const LinuxDaemonStartupRecord*, char*, size_t) {
+    ++fixture.startupStores;
+    return true;
+}
 bool linux_daemon_guard_load(const char*, LinuxAutoRestoreGuard*, bool*, char*, size_t) { return false; }
 bool linux_daemon_guard_store(const char*, const LinuxAutoRestoreGuard*, char*, size_t) { return true; }
 bool linux_read_boot_id(char* out, size_t size) { gc_strlcpy(out, size, "fixture-boot"); return true; }
@@ -394,6 +412,8 @@ static int run_failed_rollback_record_cases(LinuxGpuController& ctl) {
         return 15153;
     return 0;
 }
+
+#include "linux_daemon_route_cases.h"
 
 int run_linux_daemon_commit_rollback_tests() {
     // daemon_run_owned() initializes the request lock; this fixture is the caller.
@@ -664,7 +684,6 @@ int run_linux_daemon_commit_rollback_tests() {
     handle_request(ctl, &req, &resp);
     if (resp.status != SERVICE_STATUS_ERROR || fixture.applyCalls != 0 ||
         !ctl.stateUncertain || ctl.standbyFanStash.valid) return 14415;
-
     // 15080-15083: the boot-end record at the request level.  An explicit
     // Apply records APPLIED before its hardware write; a record that cannot be
     // stored refuses the Apply with nothing written; a committed Reset
@@ -723,7 +742,8 @@ int run_linux_daemon_commit_rollback_tests() {
                      (unsigned int)fixture.lastStoredState);
         return 15084;
     }
-    return run_failed_rollback_record_cases(ctl);
+    if (int r = run_failed_rollback_record_cases(ctl)) return r;
+    return run_linux_daemon_route_cases(ctl, req, resp);
 }
 #else
 // The Linux daemon is not built for Windows.

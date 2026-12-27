@@ -45,7 +45,7 @@ static GuiMutationWork g_guiMutationPendingWork = {};
 static char g_guiFullSyncReason[96] = {};
 // The GPU every full state read asks the service to show while set
 // (gui_gpu_selection_sync.cpp owns it; gpu_selection_sync_policy.h).
-static GpuAdapterInfo g_guiFullSyncTarget = {};
+static GpuAdapterInfo g_guiFullSyncTarget = {}; static int g_guiFullSyncSharedSlot = 0;
 static volatile LONG g_guiMutationGpuEpoch = 1;
 static volatile LONGLONG g_guiServiceConnectionEpoch = 1;
 static volatile LONG g_guiServicePresentationEpoch = 1;
@@ -164,7 +164,7 @@ static gc_u64 gui_worker_record_connection_result(
 }
 
 static bool gui_worker_send_state_request(GuiServiceIoKind kind,
-    const GpuAdapterInfo* target, ServiceResponse* response,
+    const GpuAdapterInfo* target, int sharedSlot, ServiceResponse* response,
     char* err, size_t errSize, ServiceClientSendOutcome* outcome) {
     ServiceRequest request = {};
     request.magic = SERVICE_PROTOCOL_MAGIC;
@@ -175,6 +175,8 @@ static bool gui_worker_send_state_request(GuiServiceIoKind kind,
     ProcessIdToSessionId(request.callerPid, &request.callerSessionId);
     if (kind == GUI_SERVICE_IO_FULL_SYNC && target && target->valid)
         request.targetGpu = *target;
+    if (kind == GUI_SERVICE_IO_FULL_SYNC && sharedSlot >= 1)
+        service_request_set_shared_slot_select(&request, sharedSlot, target);
     StringCchCopyA(request.source, ARRAY_COUNT(request.source),
         kind == GUI_SERVICE_IO_FULL_SYNC
             ? "GUI async full sync" : "GUI async telemetry");
@@ -214,7 +216,7 @@ static DWORD WINAPI gui_mutation_worker_proc(void*) {
         GuiPassiveCaptureWork capture{};
         std::unique_ptr<GuiProfileTransferWork> transfer;
         GuiServiceIoKind ioKind = GUI_SERVICE_IO_FULL_SYNC;
-        GpuAdapterInfo readTarget = {};
+        GpuAdapterInfo readTarget = {}; int readSharedSlot = 0;
         bool executeMutation = false;
         bool executeRead = false;
         bool redrawControls = false;
@@ -254,7 +256,7 @@ static DWORD WINAPI gui_mutation_worker_proc(void*) {
             StringCchCopyA(reason, ARRAY_COUNT(reason),
                 g_guiFullSyncReason[0] ? g_guiFullSyncReason : "full sync");
             g_guiFullSyncReason[0] = '\0';
-            readTarget = g_guiFullSyncTarget;
+            readTarget = g_guiFullSyncTarget; readSharedSlot = g_guiFullSyncSharedSlot;
             g_guiWorkerBusy = true;
             ioKind = GUI_SERVICE_IO_FULL_SYNC;
             executeRead = true;
@@ -355,7 +357,7 @@ static DWORD WINAPI gui_mutation_worker_proc(void*) {
             continue;
         }
         completion->kind = ioKind;
-        completion->requestedTarget = readTarget;
+        completion->requestedTarget = readTarget; completion->requestedSharedSlot = readSharedSlot;
         completion->captureToken = capture.token;
         completion->redrawControls = redrawControls;
         completion->presentationEpoch = presentationEpoch;
@@ -401,7 +403,7 @@ static DWORD WINAPI gui_mutation_worker_proc(void*) {
                     &completion->response, true, completion->error, sizeof(completion->error), &completion->sendOutcome);
             } else {
                 completion->transportSuccess = gui_worker_send_state_request(ioKind,
-                    &readTarget, &completion->response, completion->error,
+                    &readTarget, readSharedSlot, &completion->response, completion->error,
                     sizeof(completion->error), &completion->sendOutcome);
             }
             completion->connectionEpoch = gui_worker_record_connection_result(
@@ -453,11 +455,12 @@ static bool gui_mutation_initialize(char* err, size_t errSize) {
 #include "gui_passive_capture_queue.cpp"
 #include "gui_profile_transfer_queue.cpp"
 
-static void gui_service_io_set_full_sync_target(const GpuAdapterInfo* target) {
+static void gui_service_io_set_full_sync_target(const GpuAdapterInfo* target, int sharedSlot) {
     char err[192] = {};
     if (!gui_mutation_initialize(err, sizeof(err))) return;
     EnterCriticalSection(&g_guiMutationLock);
     g_guiFullSyncTarget = target && target->valid ? *target : GpuAdapterInfo{};
+    g_guiFullSyncSharedSlot = (sharedSlot >= 1 && sharedSlot <= CONFIG_NUM_SLOTS) ? sharedSlot : 0;
     LeaveCriticalSection(&g_guiMutationLock);
 }
 

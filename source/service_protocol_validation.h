@@ -5,18 +5,18 @@
 // published state envelope, and the response.
 //
 // Split out of service_protocol.h to keep that file inside the source-size
-// ratchet; it is included from the bottom of service_protocol.h and is not
-// meant to be included directly.  Everything here is pure and header-only, so
-// the regression harness asserts it on both hosts.
+// ratchet; included from its bottom, not directly. Everything here is pure and
+// header-only, so the regression harness asserts it on both hosts.
 //
 // The rule these functions encode: a request and a response are each either
-// wholly coherent or rejected.  Partial acceptance is what let a half-populated
-// envelope be read as READY.
+// wholly coherent or rejected (partial acceptance let a half-populated envelope
+// be read as READY).
 
 #ifndef GREEN_CURVE_SERVICE_PROTOCOL_VALIDATION_H
 #define GREEN_CURVE_SERVICE_PROTOCOL_VALIDATION_H
 #include "hardware_capture_wire_validation.h"
 #include "service_update_state_validation.h"
+#include "service_gpu_route.h"
 static inline bool service_desired_settings_is_zero(const DesiredSettings& desired);
 
 static inline const char* service_control_preconditions_reject_reason(const ServiceRequest& r) {
@@ -115,8 +115,9 @@ static inline const char* service_request_reject_reason(
         (SERVICE_REQUEST_SHARED_SLOT_MASK <<
             SERVICE_REQUEST_SHARED_SLOT_SHIFT);
     if ((r->flags & ~allowedFlags) != 0) return "unknown request flags";
-    // Explicit state reads may retry backend discovery. No other read-only
-    // verb consumes this flag, and no state read may carry shared-slot bits.
+    // Explicit state reads may retry backend discovery, and GET_SNAPSHOT may
+    // carry coherent shared-slot selection flags. No other read-only verb
+    // consumes these flags.
     const gc_u32 allowedReadFlags =
         r->command == SERVICE_CMD_GET_SNAPSHOT ||
         r->command == SERVICE_CMD_GET_TELEMETRY
@@ -148,15 +149,9 @@ static inline const char* service_request_reject_reason(
         if (!service_apply_origin_is_client_apply(
                 (ServiceApplyOrigin)r->applyOrigin))
             return "apply origin is not a client apply";
-        if ((r->flags & SERVICE_REQUEST_FLAG_SHARED_SLOT) != 0) {
-            gc_u32 encodedSlot = (r->flags >>
-                SERVICE_REQUEST_SHARED_SLOT_SHIFT) &
-                SERVICE_REQUEST_SHARED_SLOT_MASK;
-            if (!encodedSlot ||
-                r->profileSource != SERVICE_PROFILE_SOURCE_SHARED_SLOT ||
-                r->profileSlot != encodedSlot)
-                return "shared-slot apply disagrees with its encoded slot";
-        }
+        if ((r->flags & SERVICE_REQUEST_FLAG_SHARED_SLOT) != 0 &&
+            !service_request_shared_slot_coherent(r))
+            return "shared-slot apply disagrees with its encoded slot";
     } else if (r->command == SERVICE_CMD_RESET) {
         if (!r->operationId) return "reset without an operation id";
         if (!basePreconditions || !r->expectedTopologySignature)
@@ -192,12 +187,12 @@ static inline const char* service_request_reject_reason(
             return "non-profile startup policy carries a slot or GPU";
         }
     } else if (r->command == SERVICE_CMD_REFRESH_STARTUP_PROFILE) {
-        // Content-only update of an already-bound policy. It must name the slot
-        // it claims to refresh. Live-mapped content carries the entire reviewed
-        // topology attachment. Its target is a precondition only.
+        // Content-only update of an already-bound policy naming its slot; mapped
+        // content carries the complete topology attachment. A target names the
+        // card the stored binding must be, checked by the daemon; never a re-bind.
         if (r->operationId || r->flags || r->resetOcBeforeApply ||
             r->applyOrigin || r->profileSource || r->startupMode ||
-            (r->targetGpu.valid != (anyPrecondition && r->expectedTopologySignature != 0)))
+            (anyPrecondition && r->expectedTopologySignature == 0))
             return "startup profile refresh requires a complete topology attachment";
         if (!r->profileSlot || r->profileSlot > (gc_u32)CONFIG_NUM_SLOTS)
             return "startup profile refresh without a real slot";
@@ -256,12 +251,25 @@ static inline const char* service_request_reject_reason(
         } else if (r->updateAutoCheck || r->updateIntervalSeconds) {
             return "update command carries policy fields";
         }
-    } else if (r->operationId || (r->flags & ~allowedReadFlags) || r->resetOcBeforeApply ||
-        r->applyOrigin || r->profileSource || r->profileSlot ||
-        r->startupMode || r->updateAutoCheck || r->updateIntervalSeconds ||
-        anyPrecondition) {
-        return "read-only command carries mutation fields";
+    } else {
+        const bool sharedSnapshotSelect = r->command == SERVICE_CMD_GET_SNAPSHOT &&
+            service_request_shared_slot_coherent(r);
+        const gc_u32 readFlags = sharedSnapshotSelect
+            ? (allowedReadFlags | SERVICE_REQUEST_FLAG_SHARED_SLOT |
+               (SERVICE_REQUEST_SHARED_SLOT_MASK << SERVICE_REQUEST_SHARED_SLOT_SHIFT))
+            : allowedReadFlags;
+        if (r->operationId || (r->flags & ~readFlags) || r->resetOcBeforeApply ||
+            r->applyOrigin || (!sharedSnapshotSelect && (r->profileSource || r->profileSlot)) ||
+            r->startupMode || r->updateAutoCheck || r->updateIntervalSeconds ||
+            anyPrecondition) {
+            return "read-only command carries mutation fields";
+        }
     }
+    // One route rule for every command (service_gpu_route.h).
+    if (r->targetGpu.valid && !service_command_accepts_target(r->command))
+        return r->command == SERVICE_CMD_GET_STARTUP_POLICY
+            ? "startup policy query carries a target GPU"
+            : "machine-wide command carries a target GPU";
     return nullptr;
 }
 
@@ -318,10 +326,8 @@ static inline bool service_control_bool_fields_valid(
 // Canonicalize every boolean and bounded field a published snapshot carries.
 //
 // Moved here from service_protocol.h (2026-08-14) when the v19 updater pushed
-// that file past its size limit.  This is where it belonged anyway: this header
-// is by its own description the trust-boundary validation for a request, the
-// published state envelope, and the response, and a snapshot validator is all
-// three's neighbour rather than a wire declaration.
+// that file past its size limit; a snapshot validator belongs next to the
+// request, envelope and response rules rather than the wire declaration.
 static inline void validate_service_snapshot_for_ipc(ServiceSnapshot* s) {
     if (!s) return;
     canonicalize_gc_bool8(&s->initialized);

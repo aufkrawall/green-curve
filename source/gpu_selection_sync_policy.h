@@ -131,3 +131,16 @@ static inline bool gpu_selection_saved_matches_shown(bool shownAuthoritative,
     if (!shownAuthoritative || adapterCount <= 1) return true;
     return savedIndex == shownIndex;
 }
+
+// Whether a GUI Reset targets the authoritative shown service GPU directly
+// instead of requiring a match against personal [gpu]: true under the
+// restricted shared-only policy for non-admins (who cannot edit [gpu]) or
+// while the shown GPU actively holds a shared profile. Server-side ownership
+// and reconnect preconditions remain enforced.
+static inline bool gpu_reset_uses_shown_shared_owner(bool restrictPolicyActive,
+    bool callerIsAdmin, bool activeDesiredValid,
+    unsigned int activeProfileSource) {
+    return (restrictPolicyActive && !callerIsAdmin) ||
+        (activeDesiredValid &&
+         activeProfileSource == SERVICE_PROFILE_SOURCE_SHARED_SLOT);
+}

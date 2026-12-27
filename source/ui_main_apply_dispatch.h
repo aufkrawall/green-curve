@@ -7,8 +7,15 @@ GC_NOINLINE static void apply_changes() {
     if (!gui_service_model_ready(&g_app.guiServiceModel) ||
         !g_app.guiDraft.attached || g_app.guiDraft.detached) return;
     char gpuSelectionErr[256] = {};
-    if (!validate_configured_gpu_selection_for_client(
-            gpuSelectionErr, sizeof(gpuSelectionErr))) {
+    const bool applyingUnmodifiedSharedSlot =
+        g_app.loadedSharedSlot >= 1 && g_app.loadedSharedSlot <= CONFIG_NUM_SLOTS &&
+        !g_app.guiHasUserModifiedValues;
+    const bool gpuSelectionOk = applyingUnmodifiedSharedSlot
+        ? validate_published_shared_slot_gpu_for_client(
+              g_app.loadedSharedSlot, gpuSelectionErr, sizeof(gpuSelectionErr))
+        : validate_configured_gpu_selection_for_client(
+              gpuSelectionErr, sizeof(gpuSelectionErr));
+    if (!gpuSelectionOk) {
         gc_message_box(g_app.hMainWnd,
             gpuSelectionErr[0] ? gpuSelectionErr :
                 "Select the intended GPU again before applying settings.",
