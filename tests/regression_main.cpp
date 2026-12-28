@@ -1916,7 +1916,9 @@ static int run_ownership_handback_tests() {
     return 0;
 }
 
-int main(int argc, char** argv) {
+#include "test_exit_status.h"
+
+static int run_regression_main_inner(int argc, char** argv) {
     if (argc == 2 && strcmp(argv[1], "--client-identity-failure") == 0)
         return run_service_client_identity_failure_child();
     bool vehFaultChild = false;
@@ -2140,11 +2142,12 @@ int main(int argc, char** argv) {
     int code = run_all_tests(argc, argv);
     if (code != 0) {
         fprintf(stderr, "regression assertion failed: code %d\n", code);
-#if !defined(_WIN32)
-        return code > 0 && code < 126 ? code : 1;
-#endif
     }
     return code;
+}
+
+int main(int argc, char** argv) {
+    return gc_test_exit_code(run_regression_main_inner(argc, argv), "regression_main: ");
 }
 
 static int run_all_tests(int argc, char** argv) {

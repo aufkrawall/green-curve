@@ -7,6 +7,9 @@
 
 #include "sim_driver_dispatch.h"
 #include "sim_invariants.h"
+#include "sim_reference_model.h"
+#include "fan_emergency_handback_policy.h"
+#include "test_exit_status.h"
 
 #include <cstdio>
 #include <cstring>
@@ -213,10 +216,242 @@ static int test_closed_loop_thermal_overheating_and_oracles() {
     return 0;
 }
 
+static int test_negative_controls_and_emergency_handback() {
+    auto world = std::make_unique<VirtualOsWorld>();
+    active_world() = world.get();
+
+    // 1. Finding 3: exit code normalization never truncates %256 codes to 0.
+    if (gc_test_exit_code(0) != 0) return 15564;
+    if (gc_test_exit_code(15616) == 0 || gc_test_exit_code(15872) == 0 ||
+        gc_test_exit_code(256) == 0 || gc_test_exit_code(512) == 0 ||
+        gc_test_exit_code(-5) == 0 || gc_test_exit_code(128) == 0)
+        return 15565;
+#if !defined(_WIN32)
+    if (gc_test_exit_code(120) != 120 || gc_test_exit_code(42) != 42)
+        return 15566;
+#endif
+
+    // 2. Finding 6: LockOrderOracle::check_disk_io catches disk I/O under APP/FAN_WAKE
+    //    while allowing Linux daemon's real g_lock contract.
+    world->lockOracle.reset();
+    world->lockOracle.acquire(SIM_LOCK_DAEMON);
+    world->lockOracle.check_disk_io("linux_state_store");
+    world->lockOracle.release(SIM_LOCK_DAEMON);
+    if (world->lockOracle.diskIoUnderAppLockCount != 0) return 15567;
+    world->lockOracle.acquire(SIM_LOCK_APP);
+    world->lockOracle.check_disk_io("RegSetValueExW");
+    world->lockOracle.release(SIM_LOCK_APP);
+    SimViolation diskV{};
+    if (oracle_check_lock_order(world->lockOracle, "disk-under-app", diskV) ||
+        world->lockOracle.diskIoUnderAppLockCount != 1)
+        return 15568;
+
+    // 3. Finding 7 negative controls (all 7 required conditions):
+    // 3a. 3-fan Lovelace with 1 seized fan + 2 healthy fans stranded at 30% -> 110C MUST FAIL!
+    world->reset();
+    world->add_gpu(make_lovelace_ad102_profile(1), 110, 25);
+    world->gpus[0].fans[0].seized = true;
+    world->gpus[0].fans[1].policy = NVML_FAN_POLICY_MANUAL;
+    world->gpus[0].fans[1].targetDutyPct = 30;
+    world->gpus[0].fans[2].policy = NVML_FAN_POLICY_MANUAL;
+    world->gpus[0].fans[2].targetDutyPct = 30;
+    SimViolation degV{};
+    if (oracle_check_thermal_safety(world->gpus[0], 88, "one-dead-two-stranded", degV) ||
+        degV.code != 15500)
+        return 15569;
+
+    // 3b. Temporary thermal excursion followed by cooling before check -> window peak catches it!
+    world->reset();
+    world->add_gpu(make_lovelace_ad102_profile(1), 45, 25);
+    world->gpus[0].reset_thermal_window();
+    world->gpus[0].windowPeakTempMilliC = 96000;
+    SimViolation peakV{};
+    if (oracle_check_thermal_safety(world->gpus[0], 88, "transient-excursion", peakV) ||
+        peakV.code != 15500)
+        return 15570;
+
+    // 3c. Stale/frozen sensor reporting plausible 45C while GPU hits 95C -> MUST FAIL 15512!
+    world->gpus[0].gpuTempMilliC = 95000;
+    world->gpus[0].sensorFrozen = true;
+    world->gpus[0].sensorFrozenTempC = 45;
+    SimViolation sensV{};
+    if (oracle_check_sensor_plausibility(
+            world->gpus[0], world->gpus[0].reported_sensor_temp_c(), 15, "frozen-sensor", sensV) ||
+        sensV.code != 15512)
+        return 15571;
+
+    // 3d. Dishonest handback claiming Auto while fan stays manual at 35% -> MUST FAIL 15513!
+    world->reset();
+    world->add_gpu(make_lovelace_ad102_profile(1), 55, 25);
+    world->gpus[0].fans[2].policy = NVML_FAN_POLICY_MANUAL;
+    world->gpus[0].fans[2].targetDutyPct = 35;
+    SimViolation hbV{};
+    if (oracle_check_handback_truthfulness(world->gpus[0], true, false, "dishonest-auto", hbV) ||
+        hbV.code != 15513)
+        return 15572;
+    hbV = SimViolation{};
+    if (oracle_check_handback_truthfulness(world->gpus[0], false, false, "unreported-unsafe", hbV) ||
+        hbV.code != 15513)
+        return 15573;
+
+    // 3e. Watchdog oracle detects driver call executed with depth == 0.
+    world->reset();
+    world->add_gpu(make_lovelace_ad102_profile(1), 55, 25);
+    world->faultScheduler.reset();
+    world->faultScheduler.requireWatchdogOnCalls = true;
+    long fakeDepth = 0;
+    world->faultScheduler.externalWatchdogDepthPtr = &fakeDepth;
+    NvmlApi api{};
+    sim_fill_nvml_api(api);
+    (void)api.init();
+    nvmlDevice_t dev = nullptr;
+    (void)api.getHandleByIndex(0, &dev);
+    unsigned int tmp = 0;
+    (void)api.getTemperature(dev, NVML_TEMPERATURE_GPU, &tmp);
+    SimViolation wdV{};
+    if (oracle_check_watchdog_coverage(*world, "no-wd", wdV) || wdV.code != 15514)
+        return 15574;
+
+    // 4. Finding 11: SimFaultScheduler hitNth, silent no-op, fail-after-mutation, and reachability.
+    world->faultScheduler.reset();
+    const int r1 = world->faultScheduler.add_api_fault(
+        "nvmlDeviceSetClockOffsets(GRAPHICS)", SIM_FAULT_FAIL_AFTER_MUTATION, 2, 2, 0);
+    const int rUnreached = world->faultScheduler.add_api_fault(
+        "nonexistentApi", SIM_FAULT_FAIL_BEFORE_MUTATION, 1, 1, 0);
+    nvmlClockOffset_t off{};
+    off.version = nvmlClockOffset_v1;
+    off.type = NVML_CLOCK_GRAPHICS;
+    off.pstate = NVML_PSTATE_0;
+    off.clockOffsetMHz = 50;
+    if (api.setClockOffsets(dev, &off) != NVML_SUCCESS) return 15575;
+    off.clockOffsetMHz = 75;
+    if (api.setClockOffsets(dev, &off) == NVML_SUCCESS ||
+        world->gpus[0].scalarGpuOffsetP0MHz != 75 ||
+        !world->faultScheduler.rule_triggered(r1) ||
+        world->faultScheduler.traceCount < 2)
+        return 15576;
+    SimViolation unreachV{};
+    if (oracle_check_fault_triggered(world->faultScheduler, rUnreached, "unreached", unreachV) ||
+        unreachV.code != 15515)
+        return 15577;
+
+    // 5. Finding 13: Hardware-model fidelity (fan ramp inertia + sensor lag + TjMax throttling).
+    world->reset();
+    world->add_gpu(make_blackwell_gb205_profile(1), 40, 25);
+    world->gpus[0].fans[0].fanRampPctPerSec = 20;
+    world->gpus[0].fans[0].policy = NVML_FAN_POLICY_MANUAL;
+    world->gpus[0].fans[0].targetDutyPct = 100;
+    world->gpus[0].fans[0].physicalDutyMilliPct = 30000;
+    world->gpus[0].sensorLagTauMs = 4000;
+    world->gpus[0].sensorQuantStepC = 2;
+    world->gpus[0].set_workload(260, 99, 80);
+    world->advance_time(1000);
+    if (world->gpus[0].fans[0].measuredDutyPct < 45 ||
+        world->gpus[0].fans[0].measuredDutyPct > 55)
+        return 15578;
+    world->gpus[0].gpuTempMilliC = 95000;
+    world->advance_time(500);
+    if (!world->gpus[0].hwThrottled) return 15579;
+
+    // 6. Finding 1 shared emergency handback policy permutations (1/2/3 fans,
+    //    exact reviewer combo: f0 refuses manual, f2 refuses Auto!).
+    {
+        bool autoRef[3] = {false, false, true};
+        bool manRef[3] = {true, false, false};
+        bool polIsAuto[3] = {false, false, false};
+        int tgt[3] = {35, 35, 35};
+        const FanEmergencyHandbackReport rep = fan_emergency_handback_execute(
+            3, 30, 100, true,
+            [&](unsigned int f) {
+                if (autoRef[f]) return false;
+                polIsAuto[f] = true; tgt[f] = 0; return true;
+            },
+            [&](unsigned int f, int pct) {
+                if (manRef[f]) return false;
+                polIsAuto[f] = false; tgt[f] = pct; return true;
+            },
+            [&](unsigned int f) {
+                FanHandbackReadResult r{};
+                r.readOk = true; r.policyKnown = true;
+                r.isAuto = polIsAuto[f]; r.isManual = !polIsAuto[f];
+                r.targetKnown = true; r.targetPct = tgt[f];
+                r.measuredKnown = true; r.measuredPct = tgt[f];
+                return r;
+            });
+        if (rep.outcome != FAN_HANDBACK_OUTCOME_EMERGENCY_COOLING ||
+            rep.autoVerifiedCount != 2 || rep.emergencyVerifiedCount != 1 ||
+            !polIsAuto[0] || !polIsAuto[1] || polIsAuto[2] || tgt[2] != 100 ||
+            fan_emergency_handback_to_wire(rep.outcome) != SERVICE_FAN_HANDBACK_EMERGENCY_MAX)
+            return 15580;
+
+        // Reviewer variant 2: f2 refuses BOTH Auto and manual writes -> PARTIAL + FAILED wire!
+        manRef[2] = true;
+        polIsAuto[0] = polIsAuto[1] = polIsAuto[2] = false;
+        tgt[0] = tgt[1] = tgt[2] = 35;
+        const FanEmergencyHandbackReport repPartial = fan_emergency_handback_execute(
+            3, 30, 100, true,
+            [&](unsigned int f) {
+                if (autoRef[f]) return false;
+                polIsAuto[f] = true; tgt[f] = 0; return true;
+            },
+            [&](unsigned int f, int pct) {
+                if (manRef[f]) return false;
+                polIsAuto[f] = false; tgt[f] = pct; return true;
+            },
+            [&](unsigned int f) {
+                FanHandbackReadResult r{};
+                r.readOk = true; r.policyKnown = true;
+                r.isAuto = polIsAuto[f]; r.isManual = !polIsAuto[f];
+                r.targetKnown = true; r.targetPct = tgt[f];
+                return r;
+            });
+        if (repPartial.outcome != FAN_HANDBACK_OUTCOME_PARTIAL ||
+            repPartial.autoVerifiedCount != 2 || repPartial.failedCount != 1 ||
+            !fan_emergency_handback_keeps_ownership(repPartial.outcome) ||
+            fan_emergency_handback_to_wire(repPartial.outcome) != SERVICE_FAN_HANDBACK_FAILED ||
+            tgt[2] != 35)
+            return 15581;
+
+        // All policyUnsupported + Auto writes succeed -> VERIFIED_AUTO (acceptedWithoutPolicyReadback).
+        const FanEmergencyHandbackReport repLegacy = fan_emergency_handback_execute(
+            2, 20, 100, true,
+            [](unsigned int) { return true; },
+            [](unsigned int, int) { return false; },
+            [](unsigned int) {
+                FanHandbackReadResult r{};
+                r.readOk = true; r.policyUnsupported = true;
+                return r;
+            });
+        if (repLegacy.outcome != FAN_HANDBACK_OUTCOME_VERIFIED_AUTO ||
+            !repLegacy.autoAcceptedWithoutPolicyReadback)
+            return 15582;
+
+        // All fans refuse both Auto and manual -> FAILED.
+        const FanEmergencyHandbackReport repAllFail = fan_emergency_handback_execute(
+            2, 30, 100, true,
+            [](unsigned int) { return false; },
+            [](unsigned int, int) { return false; },
+            [](unsigned int) {
+                FanHandbackReadResult r{};
+                r.readOk = true; r.policyKnown = true; r.isManual = true;
+                r.targetKnown = true; r.targetPct = 35;
+                return r;
+            });
+        if (repAllFail.outcome != FAN_HANDBACK_OUTCOME_FAILED ||
+            repAllFail.failedCount != 2 ||
+            fan_emergency_handback_to_wire(repAllFail.outcome) != SERVICE_FAN_HANDBACK_FAILED)
+            return 15583;
+    }
+
+    active_world() = nullptr;
+    return 0;
+}
+
 }  // namespace
 
 int run_sim_virtual_world_tests() {
     if (int rc = test_gpu_roster_and_thermal_boost_physics()) return rc;
     if (int rc = test_closed_loop_thermal_overheating_and_oracles()) return rc;
+    if (int rc = test_negative_controls_and_emergency_handback()) return rc;
     return 0;
 }

@@ -37,7 +37,13 @@ constexpr unsigned int kMeasureValueOffset = 8u;
 constexpr unsigned int kVoltRailsValueOffset = 40u;
 }  // namespace xbar_abi
 
-inline bool sim_nvml_ready_check(VirtualOsWorld* w, const char* apiName) {
+inline bool sim_nvml_ready_check(VirtualOsWorld* w, const char* apiName,
+                                 SimFaultOpClass opClass = SIM_FAULT_OP_READ,
+                                 int gpuIdx = -1, int fanIdx = -1,
+                                 SimFaultDecision* faultOut = nullptr,
+                                 nvmlReturn_t* errOut = nullptr) {
+    if (faultOut) *faultOut = SimFaultDecision{};
+    if (errOut) *errOut = NVML_ERROR_UNINITIALIZED;
     if (!w) return false;
     w->lockOracle.check_driver_call(apiName);
     if (!w->nvmlInstalled || w->nvmlForceUninitialized || w->nvmlInitRefs <= 0) return false;
@@ -46,7 +52,36 @@ inline bool sim_nvml_ready_check(VirtualOsWorld* w, const char* apiName) {
         ++w->vehFaultsTriggered;
         return false;
     }
+    const SimFaultDecision fd = w->faultScheduler.evaluate(
+        apiName, opClass, gpuIdx, fanIdx, w->monotonicMs);
+    if (faultOut) *faultOut = fd;
+    if (fd.kind == SIM_FAULT_GPU_LOST) {
+        if (errOut) *errOut = NVML_ERROR_GPU_IS_LOST;
+        return false;
+    }
+    if (fd.kind == SIM_FAULT_TEMP_UNAVAILABLE) {
+        if (errOut) *errOut = NVML_ERROR_UNINITIALIZED;
+        return false;
+    }
+    if (fd.kind == SIM_FAULT_MISSING_READBACK) {
+        if (errOut) *errOut = NVML_ERROR_NOT_SUPPORTED;
+        return false;
+    }
+    if (fd.kind == SIM_FAULT_FAIL_BEFORE_MUTATION) {
+        if (errOut) *errOut = NVML_ERROR_UNKNOWN;
+        return false;
+    }
     return true;
+}
+
+inline void sim_trace_nvml(VirtualOsWorld* w, int gpuIdx, int fanIdx,
+                           const char* apiName, bool isWrite, int arg0, int arg1,
+                           int rc, const SimFaultDecision& fd) {
+    if (!w) return;
+    if (w->faultScheduler.ruleCount == 0 && !isWrite) return;
+    w->faultScheduler.record_trace(
+        w->monotonicMs, gpuIdx, fanIdx, apiName, isWrite, arg0, arg1, rc, fd,
+        w->capture_trace_snapshot(gpuIdx >= 0 ? (unsigned int)gpuIdx : 0u));
 }
 
 inline nvmlReturn_t sim_nvml_init() {
@@ -239,21 +274,49 @@ inline nvmlReturn_t sim_nvml_set_clock_offsets(nvmlDevice_t dev, nvmlClockOffset
     if (g->gpuLost) return NVML_ERROR_GPU_IS_LOST;
     if (!g->profile.modernClockOffsetsApi) return NVML_ERROR_NOT_SUPPORTED;
     if (v->type == NVML_CLOCK_GRAPHICS) {
+        SimFaultDecision fd{};
+        nvmlReturn_t err = NVML_ERROR_UNINITIALIZED;
+        if (!sim_nvml_ready_check(w, "nvmlDeviceSetClockOffsets(GRAPHICS)",
+                                  SIM_FAULT_OP_WRITE, (int)gpuIdx, -1, &fd, &err)) {
+            sim_trace_nvml(w, (int)gpuIdx, -1, "setClockOffsets(GFX)", true,
+                           v->clockOffsetMHz, 0, (int)err, fd);
+            return err;
+        }
         if (g->clockOffsetWriteFails) return NVML_ERROR_UNKNOWN;
         if (v->clockOffsetMHz < g->profile.scalarGpuMinMHz ||
             v->clockOffsetMHz > g->profile.scalarGpuMaxMHz) return NVML_ERROR_INVALID_ARGUMENT;
-        g->scalarGpuOffsetP0MHz = v->clockOffsetMHz;
+        if (fd.kind == SIM_FAULT_SILENT_NOOP) {
+            sim_trace_nvml(w, (int)gpuIdx, -1, "setClockOffsets(GFX)", true,
+                           v->clockOffsetMHz, 0, (int)NVML_SUCCESS, fd);
+            return NVML_SUCCESS;
+        }
+        g->scalarGpuOffsetP0MHz = fd.kind == SIM_FAULT_CLAMP_OUTPUT
+            ? fd.value : v->clockOffsetMHz;
         ++g->scalarGpuWriteCount;
         ++g->totalHardwareWrites;
         g->check_overdrive(gpuIdx, "setClockOffsets(GRAPHICS)");
-        return NVML_SUCCESS;
+        const nvmlReturn_t rc = fd.kind == SIM_FAULT_FAIL_AFTER_MUTATION
+            ? NVML_ERROR_UNKNOWN : NVML_SUCCESS;
+        sim_trace_nvml(w, (int)gpuIdx, -1, "setClockOffsets(GFX)", true,
+                       v->clockOffsetMHz, 0, (int)rc, fd);
+        return rc;
     }
     if (v->type == NVML_CLOCK_MEM) {
+        SimFaultDecision fd{};
+        nvmlReturn_t err = NVML_ERROR_UNINITIALIZED;
+        if (!sim_nvml_ready_check(w, "nvmlDeviceSetClockOffsets(MEM)",
+                                  SIM_FAULT_OP_WRITE, (int)gpuIdx, -1, &fd, &err)) {
+            sim_trace_nvml(w, (int)gpuIdx, -1, "setClockOffsets(MEM)", true,
+                           v->clockOffsetMHz, 0, (int)err, fd);
+            return err;
+        }
         if (g->memOffsetWriteFails) return NVML_ERROR_UNKNOWN;
         if (v->clockOffsetMHz < g->profile.scalarMemMinEffectiveMHz ||
             v->clockOffsetMHz > g->profile.scalarMemMaxEffectiveMHz) return NVML_ERROR_INVALID_ARGUMENT;
+        if (fd.kind == SIM_FAULT_SILENT_NOOP) return NVML_SUCCESS;
         // Real hardware behavior: memory offsets snap toward zero onto a 2 MHz grid.
-        g->scalarMemOffsetP0EffMHz = (v->clockOffsetMHz / 2) * 2;
+        g->scalarMemOffsetP0EffMHz = fd.kind == SIM_FAULT_CLAMP_OUTPUT
+            ? fd.value : (v->clockOffsetMHz / 2) * 2;
         if (g->memoryWipesVfTable) {
             std::memset(g->rawControlDelta, 0, sizeof(g->rawControlDelta));
         }
@@ -263,7 +326,11 @@ inline nvmlReturn_t sim_nvml_set_clock_offsets(nvmlDevice_t dev, nvmlClockOffset
         ++g->scalarMemWriteCount;
         ++g->totalHardwareWrites;
         g->check_overdrive(gpuIdx, "setClockOffsets(MEM)");
-        return NVML_SUCCESS;
+        const nvmlReturn_t rc = fd.kind == SIM_FAULT_FAIL_AFTER_MUTATION
+            ? NVML_ERROR_UNKNOWN : NVML_SUCCESS;
+        sim_trace_nvml(w, (int)gpuIdx, -1, "setClockOffsets(MEM)", true,
+                       v->clockOffsetMHz, 0, (int)rc, fd);
+        return rc;
     }
     return NVML_ERROR_NOT_SUPPORTED;
 }
@@ -381,21 +448,37 @@ inline nvmlReturn_t sim_nvml_get_minmax_fan(nvmlDevice_t dev, unsigned int* lo, 
 inline nvmlReturn_t sim_nvml_get_fan_policy(nvmlDevice_t dev, unsigned int fan, unsigned int* out) {
     VirtualOsWorld* w = active_world();
     if (!out) return NVML_ERROR_INVALID_ARGUMENT;
-    if (!sim_nvml_ready_check(w, "nvmlDeviceGetFanControlPolicy_v2")) return NVML_ERROR_UNINITIALIZED;
-    VirtualGpuDevice* g = w->gpu_from_handle(dev);
+    unsigned int gpuIdx = 0;
+    VirtualGpuDevice* g = w ? w->gpu_from_handle(dev, &gpuIdx) : nullptr;
+    SimFaultDecision fd{};
+    nvmlReturn_t err = NVML_ERROR_UNINITIALIZED;
+    if (!sim_nvml_ready_check(w, "nvmlDeviceGetFanControlPolicy_v2",
+                              SIM_FAULT_OP_READ, (int)gpuIdx, (int)fan, &fd, &err)) return err;
     if (!g || !g->present) return NVML_ERROR_NOT_FOUND;
     if (g->gpuLost) return NVML_ERROR_GPU_IS_LOST;
     if (fan >= g->profile.fanCount || g->profile.fanCountRefused) return NVML_ERROR_NOT_SUPPORTED;
     if (g->fans[fan].policyReadUnsupported) return NVML_ERROR_NOT_SUPPORTED;
     if (g->fans[fan].policyReadFails) return NVML_ERROR_UNKNOWN;
+    if (fd.kind == SIM_FAULT_STALE_READBACK || fd.kind == SIM_FAULT_CONTRADICTORY_READBACK) {
+        *out = (unsigned int)fd.value;
+        return NVML_SUCCESS;
+    }
     *out = g->fans[fan].policy;
     return NVML_SUCCESS;
 }
 
 inline nvmlReturn_t sim_nvml_set_fan_policy(nvmlDevice_t dev, unsigned int fan, unsigned int policy) {
     VirtualOsWorld* w = active_world();
-    if (!sim_nvml_ready_check(w, "nvmlDeviceSetFanControlPolicy")) return NVML_ERROR_UNINITIALIZED;
-    VirtualGpuDevice* g = w->gpu_from_handle(dev);
+    unsigned int gpuIdx = 0;
+    VirtualGpuDevice* g = w ? w->gpu_from_handle(dev, &gpuIdx) : nullptr;
+    SimFaultDecision fd{};
+    nvmlReturn_t err = NVML_ERROR_UNINITIALIZED;
+    if (!sim_nvml_ready_check(w, "nvmlDeviceSetFanControlPolicy",
+                              SIM_FAULT_OP_WRITE, (int)gpuIdx, (int)fan, &fd, &err)) {
+        sim_trace_nvml(w, (int)gpuIdx, (int)fan, "setFanControlPolicy", true,
+                       (int)fan, (int)policy, (int)err, fd);
+        return err;
+    }
     if (!g || !g->present) return NVML_ERROR_NOT_FOUND;
     if (g->gpuLost) return NVML_ERROR_GPU_IS_LOST;
     if (fan >= g->profile.fanCount || g->profile.fanCountRefused) return NVML_ERROR_NOT_SUPPORTED;
@@ -403,11 +486,16 @@ inline nvmlReturn_t sim_nvml_set_fan_policy(nvmlDevice_t dev, unsigned int fan, 
         return NVML_ERROR_NO_PERMISSION;
     if (policy == NVML_FAN_POLICY_MANUAL && g->fans[fan].writeRefused)
         return NVML_ERROR_NO_PERMISSION;
+    if (fd.kind == SIM_FAULT_SILENT_NOOP) return NVML_SUCCESS;
     g->fans[fan].policy = policy;
     ++g->fanWriteCount;
     ++g->totalHardwareWrites;
     g->update_fan_kinematics();
-    return NVML_SUCCESS;
+    const nvmlReturn_t rc = fd.kind == SIM_FAULT_FAIL_AFTER_MUTATION
+        ? NVML_ERROR_UNKNOWN : NVML_SUCCESS;
+    sim_trace_nvml(w, (int)gpuIdx, (int)fan, "setFanControlPolicy", true,
+                   (int)fan, (int)policy, (int)rc, fd);
+    return rc;
 }
 
 inline nvmlReturn_t sim_nvml_get_fan_speed(nvmlDevice_t dev, unsigned int fan, unsigned int* out) {
@@ -454,13 +542,22 @@ inline nvmlReturn_t sim_nvml_get_fan_rpm(nvmlDevice_t dev, nvmlFanSpeedInfo_t* i
 
 inline nvmlReturn_t sim_nvml_set_fan_speed(nvmlDevice_t dev, unsigned int fan, unsigned int pct) {
     VirtualOsWorld* w = active_world();
-    if (!sim_nvml_ready_check(w, "nvmlDeviceSetFanSpeed_v2")) return NVML_ERROR_UNINITIALIZED;
-    VirtualGpuDevice* g = w->gpu_from_handle(dev);
+    unsigned int gpuIdx = 0;
+    VirtualGpuDevice* g = w ? w->gpu_from_handle(dev, &gpuIdx) : nullptr;
+    SimFaultDecision fd{};
+    nvmlReturn_t err = NVML_ERROR_UNINITIALIZED;
+    if (!sim_nvml_ready_check(w, "nvmlDeviceSetFanSpeed_v2",
+                              SIM_FAULT_OP_WRITE, (int)gpuIdx, (int)fan, &fd, &err)) {
+        sim_trace_nvml(w, (int)gpuIdx, (int)fan, "setFanSpeed", true,
+                       (int)fan, (int)pct, (int)err, fd);
+        return err;
+    }
     if (!g || !g->present) return NVML_ERROR_NOT_FOUND;
     if (g->gpuLost) return NVML_ERROR_GPU_IS_LOST;
     if (fan >= g->profile.fanCount || g->profile.fanCountRefused) return NVML_ERROR_NOT_SUPPORTED;
     if (g->fans[fan].writeRefused) return NVML_ERROR_NO_PERMISSION;
-    unsigned int clamped = pct;
+    if (fd.kind == SIM_FAULT_SILENT_NOOP) return NVML_SUCCESS;
+    unsigned int clamped = fd.kind == SIM_FAULT_CLAMP_OUTPUT ? (unsigned int)fd.value : pct;
     if (clamped < g->profile.fanMinPct) clamped = g->profile.fanMinPct;
     if (clamped > g->profile.fanMaxPct) clamped = g->profile.fanMaxPct;
     g->fans[fan].policy = NVML_FAN_POLICY_MANUAL;
@@ -468,22 +565,39 @@ inline nvmlReturn_t sim_nvml_set_fan_speed(nvmlDevice_t dev, unsigned int fan, u
     ++g->fanWriteCount;
     ++g->totalHardwareWrites;
     g->update_fan_kinematics();
-    return NVML_SUCCESS;
+    const nvmlReturn_t rc = fd.kind == SIM_FAULT_FAIL_AFTER_MUTATION
+        ? NVML_ERROR_UNKNOWN : NVML_SUCCESS;
+    sim_trace_nvml(w, (int)gpuIdx, (int)fan, "setFanSpeed", true,
+                   (int)fan, (int)pct, (int)rc, fd);
+    return rc;
 }
 
 inline nvmlReturn_t sim_nvml_set_default_fan(nvmlDevice_t dev, unsigned int fan) {
     VirtualOsWorld* w = active_world();
-    if (!sim_nvml_ready_check(w, "nvmlDeviceSetDefaultFanSpeed_v2")) return NVML_ERROR_UNINITIALIZED;
-    VirtualGpuDevice* g = w->gpu_from_handle(dev);
+    unsigned int gpuIdx = 0;
+    VirtualGpuDevice* g = w ? w->gpu_from_handle(dev, &gpuIdx) : nullptr;
+    SimFaultDecision fd{};
+    nvmlReturn_t err = NVML_ERROR_UNINITIALIZED;
+    if (!sim_nvml_ready_check(w, "nvmlDeviceSetDefaultFanSpeed_v2",
+                              SIM_FAULT_OP_WRITE, (int)gpuIdx, (int)fan, &fd, &err)) {
+        sim_trace_nvml(w, (int)gpuIdx, (int)fan, "setDefaultFanSpeed", true,
+                       (int)fan, 0, (int)err, fd);
+        return err;
+    }
     if (!g || !g->present) return NVML_ERROR_NOT_FOUND;
     if (g->gpuLost) return NVML_ERROR_GPU_IS_LOST;
     if (fan >= g->profile.fanCount || g->profile.fanCountRefused) return NVML_ERROR_NOT_SUPPORTED;
     if (g->fans[fan].autoRefused) return NVML_ERROR_NO_PERMISSION;
+    if (fd.kind == SIM_FAULT_SILENT_NOOP) return NVML_SUCCESS;
     g->fans[fan].policy = NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW;
     ++g->fanWriteCount;
     ++g->totalHardwareWrites;
     g->update_fan_kinematics();
-    return NVML_SUCCESS;
+    const nvmlReturn_t rc = fd.kind == SIM_FAULT_FAIL_AFTER_MUTATION
+        ? NVML_ERROR_UNKNOWN : NVML_SUCCESS;
+    sim_trace_nvml(w, (int)gpuIdx, (int)fan, "setDefaultFanSpeed", true,
+                   (int)fan, 0, (int)rc, fd);
+    return rc;
 }
 
 inline nvmlReturn_t sim_nvml_get_cooler_info(nvmlDevice_t dev, nvmlCoolerInfo_t* info) {
@@ -502,13 +616,22 @@ inline nvmlReturn_t sim_nvml_get_cooler_info(nvmlDevice_t dev, nvmlCoolerInfo_t*
 inline nvmlReturn_t sim_nvml_get_temperature(nvmlDevice_t dev, unsigned int, unsigned int* temp) {
     VirtualOsWorld* w = active_world();
     if (!temp) return NVML_ERROR_INVALID_ARGUMENT;
-    if (!sim_nvml_ready_check(w, "nvmlDeviceGetTemperature")) return NVML_ERROR_UNINITIALIZED;
-    VirtualGpuDevice* g = w->gpu_from_handle(dev);
+    unsigned int gpuIdx = 0;
+    VirtualGpuDevice* g = w ? w->gpu_from_handle(dev, &gpuIdx) : nullptr;
+    SimFaultDecision fd{};
+    nvmlReturn_t err = NVML_ERROR_UNINITIALIZED;
+    if (!sim_nvml_ready_check(w, "nvmlDeviceGetTemperature",
+                              SIM_FAULT_OP_READ, (int)gpuIdx, -1, &fd, &err)) return err;
     if (!g || !g->present) return NVML_ERROR_NOT_FOUND;
     if (g->gpuLost) return NVML_ERROR_GPU_IS_LOST;
     if (g->tempReadFails) return NVML_ERROR_UNKNOWN;
-    int c = g->effective_temp_c();
+    if (fd.kind == SIM_FAULT_STALE_READBACK) {
+        *temp = (unsigned int)(fd.value > 0 ? fd.value : g->lastReadTempC);
+        return NVML_SUCCESS;
+    }
+    int c = g->reported_sensor_temp_c();
     if (c < 0) c = 0;
+    g->lastReadTempC = c;
     *temp = (unsigned int)c;
     return NVML_SUCCESS;
 }
@@ -731,6 +854,13 @@ inline int sim_nvapi_vf_control_set(void* h, void* buffer) {
     w->lockOracle.check_driver_call("vfSetControl");
     unsigned int gpuIdx = 0;
     VirtualGpuDevice* g = w->gpu_from_handle(h, &gpuIdx);
+    const SimFaultDecision fd = w->faultScheduler.evaluate(
+        "vfSetControl", SIM_FAULT_OP_WRITE, (int)gpuIdx, -1, w->monotonicMs);
+    if (fd.kind == SIM_FAULT_FAIL_BEFORE_MUTATION || fd.kind == SIM_FAULT_TEMP_UNAVAILABLE ||
+        fd.kind == SIM_FAULT_GPU_LOST) {
+        sim_trace_nvml(w, (int)gpuIdx, -1, "vfSetControl", true, 0, 0, -1, fd);
+        return fd.kind == SIM_FAULT_GPU_LOST ? -6 : -1;
+    }
     if (!g || !g->present || g->nvapiHandleInvalidated || g->gpuLost) return -6;
     if (g->vfSetFails) return -1;
     const VfBackendSpec& b = *g->profile.backend;
@@ -741,6 +871,10 @@ inline int sim_nvapi_vf_control_set(void* h, void* buffer) {
 
     ++g->vfWriteCount;
     ++g->totalHardwareWrites;
+    if (fd.kind == SIM_FAULT_SILENT_NOOP) {
+        sim_trace_nvml(w, (int)gpuIdx, -1, "vfSetControl", true, 0, 0, 0, fd);
+        return 0;
+    }
     int selected = 0;
     for (int i = 0; i < g->profile.pointCount && i < VF_NUM_POINTS; ++i) {
         if ((bytes[b.controlMaskOffset + (unsigned int)(i / 8)] & (1u << (i % 8))) != 0)
@@ -761,7 +895,9 @@ inline int sim_nvapi_vf_control_set(void* h, void* buffer) {
         wroteOne = true;
     }
     g->check_overdrive(gpuIdx, "vfSetControl");
-    return 0;
+    const int rc = fd.kind == SIM_FAULT_FAIL_AFTER_MUTATION ? -1 : 0;
+    sim_trace_nvml(w, (int)gpuIdx, -1, "vfSetControl", true, selected, 0, rc, fd);
+    return rc;
 }
 
 inline int sim_nvapi_client_locks_get(void* h, void* buffer) {

@@ -596,6 +596,8 @@ inline LSTATUS sim_RegCreateKeyExW(HKEY hKey, LPCWSTR lpSubKey, DWORD reserved, 
                                    LPDWORD lpdwDisposition) {
     wchar_t fullPath[160] = {};
     if (build_virtual_reg_path(hKey, lpSubKey, fullPath, ARRAYSIZE(fullPath))) {
+        if (gc_sim::VirtualOsWorld* w = gc_sim::active_world())
+            w->lockOracle.check_disk_io("RegCreateKeyExW");
         if (rt().reg.failAllWrites) return ERROR_ACCESS_DENIED;
         DWORD disp = 0;
         const bool isVol = (dwOptions & REG_OPTION_VOLATILE) != 0;
@@ -653,6 +655,8 @@ inline LSTATUS sim_RegQueryInfoKeyW(HKEY hKey, LPWSTR lpClass, LPDWORD lpcchClas
 inline LSTATUS sim_RegSetValueExW(HKEY hKey, LPCWSTR lpValueName, DWORD reserved, DWORD dwType,
                                   const BYTE* lpData, DWORD cbData) {
     if (is_sim_reg_key(hKey)) {
+        if (gc_sim::VirtualOsWorld* w = gc_sim::active_world())
+            w->lockOracle.check_disk_io("RegSetValueExW");
         if (rt().reg.failAllWrites) return ERROR_ACCESS_DENIED;
         const int idx = sim_reg_index(hKey);
         if (idx < 0 || idx >= VirtualRegistry::kMaxKeys || !rt().reg.keys[idx].used)
@@ -720,6 +724,8 @@ inline LSTATUS sim_RegQueryValueExW(HKEY hKey, LPCWSTR lpValueName, LPDWORD lpRe
 
 inline LSTATUS sim_RegDeleteValueW(HKEY hKey, LPCWSTR lpValueName) {
     if (is_sim_reg_key(hKey)) {
+        if (gc_sim::VirtualOsWorld* w = gc_sim::active_world())
+            w->lockOracle.check_disk_io("RegDeleteValueW");
         if (rt().reg.failAllWrites) return ERROR_ACCESS_DENIED;
         const int idx = sim_reg_index(hKey);
         if (idx < 0 || idx >= VirtualRegistry::kMaxKeys || !rt().reg.keys[idx].used)
@@ -1038,6 +1044,31 @@ inline BOOL sim_ReleaseMutex(HANDLE h) {
         }
     }
     return ::ReleaseMutex(h);
+}
+
+inline HANDLE sim_CreateFileW(LPCWSTR lpFileName, DWORD dwDesiredAccess, DWORD dwShareMode,
+                              LPSECURITY_ATTRIBUTES lpSecurityAttributes,
+                              DWORD dwCreationDisposition, DWORD dwFlagsAndAttributes,
+                              HANDLE hTemplateFile) {
+    if (gc_sim::VirtualOsWorld* w = gc_sim::active_world()) {
+        w->lockOracle.check_disk_io("CreateFileW");
+    }
+    return ::CreateFileW(lpFileName, dwDesiredAccess, dwShareMode, lpSecurityAttributes,
+                         dwCreationDisposition, dwFlagsAndAttributes, hTemplateFile);
+}
+
+inline BOOL sim_MoveFileExW(LPCWSTR lpExistingFileName, LPCWSTR lpNewFileName, DWORD dwFlags) {
+    if (gc_sim::VirtualOsWorld* w = gc_sim::active_world()) {
+        w->lockOracle.check_disk_io("MoveFileExW");
+    }
+    return ::MoveFileExW(lpExistingFileName, lpNewFileName, dwFlags);
+}
+
+inline BOOL sim_DeleteFileW(LPCWSTR lpFileName) {
+    if (gc_sim::VirtualOsWorld* w = gc_sim::active_world()) {
+        w->lockOracle.check_disk_io("DeleteFileW");
+    }
+    return ::DeleteFileW(lpFileName);
 }
 
 inline BOOL sim_SetServiceStatus(SERVICE_STATUS_HANDLE h, LPSERVICE_STATUS st) {

@@ -94,6 +94,9 @@ static inline bool gc_module_mapped_version(HMODULE module, DWORD* outMs, DWORD*
 #define WaitForSingleObject win_sim_rt::sim_WaitForSingleObject
 #define ReleaseMutex win_sim_rt::sim_ReleaseMutex
 #define SetServiceStatus win_sim_rt::sim_SetServiceStatus
+#define CreateFileW win_sim_rt::sim_CreateFileW
+#define MoveFileExW win_sim_rt::sim_MoveFileExW
+#define DeleteFileW win_sim_rt::sim_DeleteFileW
 #define enter_config_storage_lock_for_account win_sim_rt::sim_enter_config_storage_lock_for_account
 #define service_private_lock_acquire win_sim_rt::sim_service_private_lock_acquire
 #define service_private_lock_release win_sim_rt::sim_service_private_lock_release
@@ -103,6 +106,9 @@ static inline bool gc_module_mapped_version(HMODULE module, DWORD* outMs, DWORD*
 #undef service_private_lock_release
 #undef service_private_lock_acquire
 #undef enter_config_storage_lock_for_account
+#undef DeleteFileW
+#undef MoveFileExW
+#undef CreateFileW
 #undef SetServiceStatus
 #undef ReleaseMutex
 #undef WaitForSingleObject
@@ -175,6 +181,7 @@ struct SimServiceHost {
         win_sim_rt::rt().trackedRuntimeLockPtr = &g_serviceRuntimeLock;
         win_sim_rt::rt().fanThreadProcAddr = service_fan_runtime_thread_proc;
         win_sim_rt::rt().fanStopEventPtr = &g_serviceFanStopEvent;
+        world.faultScheduler.externalWatchdogDepthPtr = &g_serviceHardwareWorkDepth;
         locksInitialized = true;
     }
 
@@ -282,6 +289,7 @@ struct SimServiceHost {
         init_once();
         reset_in_process_globals();
         world.reset();
+        world.faultScheduler.externalWatchdogDepthPtr = &g_serviceHardwareWorkDepth;
         gc_sim::active_world() = &world;
         win_sim_rt::rt().reg.reset_all();
         win_sim_rt::rt().scmStartReason = SERVICE_START_REASON_AUTO;

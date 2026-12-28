@@ -213,6 +213,21 @@ inline int sim_cond_broadcast(pthread_cond_t*) {
     return 0;
 }
 
+inline void linux_check_disk(const char* op) {
+    if (gc_sim::VirtualOsWorld* w = gc_sim::active_world()) {
+        w->lockOracle.check_disk_io(op);
+    }
+}
+
+inline int sim_mutex_lock(pthread_mutex_t* m) {
+    const int rc = ::pthread_mutex_lock(m);
+    return rc;
+}
+
+inline int sim_mutex_unlock(pthread_mutex_t* m) {
+    return ::pthread_mutex_unlock(m);
+}
+
 inline PlLib sim_open_driver_library(int kind) {
     gc_sim::VirtualOsWorld* w = gc_sim::active_world();
     if (!w) return PL_LIB_NULL;
@@ -276,6 +291,7 @@ LinuxDaemonStateLoadResult linux_daemon_state_load(const char*, LinuxDaemonState
 
 bool linux_daemon_state_store(const char*, const LinuxDaemonStateRecord* record,
                               char* err, size_t errSize) {
+    linux_sim_rt::linux_check_disk("linux_daemon_state_store");
     auto& d = linux_sim_rt::disk();
     ++d.stateStoreCalls;
     if (!record) return false;
@@ -285,12 +301,24 @@ bool linux_daemon_state_store(const char*, const LinuxDaemonStateRecord* record,
         gc_strlcpy(err, errSize, "sim: injected state store failure");
         return false;
     }
+    if (gc_sim::VirtualOsWorld* w = gc_sim::active_world()) {
+        const gc_sim::SimFaultDecision fd = w->faultScheduler.evaluate(
+            record->state == LINUX_DAEMON_RECORD_ACTIVE ? "state_store_active"
+                : (record->state == LINUX_DAEMON_RECORD_PREPARED ? "state_store_prepared"
+                   : "state_store_uncertain"),
+            gc_sim::SIM_FAULT_OP_PERSIST, 0, -1, w->monotonicMs);
+        if (fd.kind == gc_sim::SIM_FAULT_PERSIST_FAIL) {
+            gc_strlcpy(err, errSize, "sim: scheduled state store failure");
+            return false;
+        }
+    }
     d.state = *record;
     d.hasState = true;
     return true;
 }
 
 bool linux_daemon_state_remove(const char* path, char* err, size_t errSize) {
+    linux_sim_rt::linux_check_disk("linux_daemon_state_remove");
     auto& d = linux_sim_rt::disk();
     if (path && (std::strstr(path, "fan") != nullptr || std::strstr(path, "owner") != nullptr)) {
         d.hasFanMarker = false;
@@ -429,6 +457,7 @@ LinuxBootEndShutdownOutcome linux_boot_end_mark_shutdown(const char*, const char
 
 bool linux_fan_ownership_marker_store(const char*, const LinuxFanOwnershipMarker* marker,
                                       char* err, size_t errSize) {
+    linux_sim_rt::linux_check_disk("linux_fan_ownership_marker_store");
     auto& d = linux_sim_rt::disk();
     if (d.failFanMarkerStore) {
         gc_strlcpy(err, errSize, "sim: fan marker store failed");
@@ -471,7 +500,12 @@ struct SimDaemonHost {
     LinuxGpuController ctl{};
     pl_thread fanThread{};
     bool workerRunning = false;
+    bool daemonLockInitialized = false;
     gc_u64 nextOpId = 100;
+
+    ~SimDaemonHost() {
+        stop_daemon(false);
+    }
 
     void reset_all() {
         stop_daemon(false);
@@ -479,19 +513,28 @@ struct SimDaemonHost {
         gc_sim::active_world() = &world;
         linux_sim_rt::disk().reset();
         linux_sim_rt::scheduler().reset();
+        linux_sim_rt::log_ring().reset();
         g_driver = LinuxDriverContext{};
         g_daemonAdmissionTable = ServiceIpcAdmissionTable{};
         g_daemonAdmissionTable.reset(world.monotonicMs);
         g_daemonFanFaultSerial = 0;
         g_lbDebug = false;
+        g_running = 0;
+        ctl = LinuxGpuController{};
         nextOpId = 100;
     }
 
     // Boot a fresh daemon instance (matching daemon_run_owned startup sequence).
     bool start_daemon() {
+        // Ensure a prior simulated daemon instance was torn down cleanly so
+        // g_lock is never reinitialized while still live (POSIX UB).
+        if (workerRunning) stop_daemon(false);
         gc_sim::active_world() = &world;
         linux_gpu_controller_init(&ctl);
-        pl_mutex_init(&g_lock);
+        if (!daemonLockInitialized) {
+            pl_mutex_init(&g_lock);
+            daemonLockInitialized = true;
+        }
         g_running = 1;
         char err[256] = {};
         if (linux_backend_init(&ctl.gpu, &g_driver, nullptr, err, sizeof(err))) {
@@ -514,7 +557,10 @@ struct SimDaemonHost {
         s.started = true;
         pthread_mutex_unlock(&s.mu);
 
-        if (!pl_thread_start(&fanThread, fan_reassert_thread, &ctl)) return false;
+        if (!pl_thread_start(&fanThread, fan_reassert_thread, &ctl)) {
+            g_running = 0;
+            return false;
+        }
         workerRunning = true;
         wait_worker_paused();
         return true;
@@ -541,6 +587,10 @@ struct SimDaemonHost {
         linux_backend_shutdown(&ctl.gpu);
         linux_driver_close(&g_driver);
         g_driver = LinuxDriverContext{};
+        if (daemonLockInitialized) {
+            pl_mutex_destroy(&g_lock);
+            daemonLockInitialized = false;
+        }
     }
 
     void wait_worker_paused() {

@@ -14,7 +14,8 @@ int main() {
 }
 #else
 
-#include "windows_full_sim_scenarios_sys.h"
+#include "windows_full_sim_scenarios_ext.h"
+#include "test_exit_status.h"
 
 int main() {
     win_sim::SimServiceHost host{};
@@ -28,15 +29,17 @@ int main() {
     if ((rc = win_sim::run_suite_6_multi_gpu(host)) != 0) goto done;
     if ((rc = win_sim::run_suite_7_multi_user_security(host)) != 0) goto done;
     if ((rc = win_sim::run_suite_8_random_walk(host)) != 0) goto done;
+    if ((rc = win_sim::run_suite_9_handback_and_watchdog(host)) != 0) goto done;
+    if ((rc = win_sim::run_suite_9_faults_concurrency_and_fidelity(host)) != 0) goto done;
 
-    std::puts("windows_full_sim_fixture: all 8 suites passed (generations+tail-floor, "
+    std::puts("windows_full_sim_fixture: all 9 suites passed (generations+tail-floor, "
               "thermal/fans, hot/cold boot, standby/fast-startup/crash, driver-lifecycle, "
-              "multi-GPU, multi-user/priv-esc, 40-seed random walk)");
+              "multi-GPU, multi-user/priv-esc, random walk, handback/watchdog/faults/concurrency/fidelity)");
 
 done:
     host.reset_in_process_globals();
     win_sim_rt::cleanup_sandbox_dir();
-    return rc;
+    return gc_test_exit_code(rc, "windows_full_sim_fixture: ");
 }
 
 #endif  // _WIN32

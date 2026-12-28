@@ -32,28 +32,92 @@ struct SimViolation {
 };
 
 // 1. Overheating & thermal runaway safety invariant.
-// When all controllable fans are physically healthy (not seized/write-refused)
-// and cooling is either driver AUTO or an active curve reaching >= 80% by 85C,
-// GPU temperature must never run away past maxSafeTempC.
-inline bool oracle_check_thermal_safety(const VirtualGpuDevice& gpu,
-                                        int maxSafeTempC,
-                                        const char* context,
-                                        SimViolation& out) {
-    bool anyPhysicalFanDead = false;
-    for (unsigned int i = 0; i < gpu.profile.fanCount && i < MAX_GPU_FANS; ++i) {
-        if (gpu.fans[i].seized || gpu.fans[i].writeRefused) anyPhysicalFanDead = true;
+// Evaluates BOTH instantaneous temperature AND observation-window peak /
+// sustained time above threshold so transient excursions that cool before
+// verification cannot escape. Degraded cooling (e.g. 1 failed fan on a 3-fan
+// GPU) NEVER disables verification: remaining healthy controllable fans must
+// still be in Auto or protective cooling (>= 85% / max). Physically
+// unavoidable overheating is distinguished only when zero controllable fans
+// remain healthy (or cooling is already at Auto/max capacity).
+struct ThermalOraclePolicy {
+    int maxSafeTempC = 86;
+    unsigned long long maxWindowAbove92Ms = 5000ull;
+    int maxHealthyFanMinEmergencyPct = 85;
+};
+
+inline bool oracle_check_thermal_safety_ex(const VirtualGpuDevice& gpu,
+                                           const ThermalOraclePolicy& policy,
+                                           const char* context,
+                                           SimViolation& out) {
+    const int curTempC = gpu.effective_temp_c();
+    const int peakTempC = (gpu.windowPeakTempMilliC + 500) / 1000;
+    const bool overTemp = curTempC > policy.maxSafeTempC || peakTempC > policy.maxSafeTempC;
+    const bool sustainedHot = gpu.windowAbove92CMs > policy.maxWindowAbove92Ms;
+    if (!overTemp && !sustainedHot) return true;
+
+    const unsigned int fanCount = gpu.profile.fanCount < MAX_GPU_FANS
+        ? gpu.profile.fanCount : MAX_GPU_FANS;
+    if (fanCount == 0 || gpu.profile.fanCountRefused) {
+        // Fanless notebook / SoC / EC-managed cooling: still flag extreme runaway
+        // above TjMax + 10C.
+        if (curTempC > 103 || peakTempC > 103) {
+            char buf[320] = {};
+            std::snprintf(buf, sizeof(buf),
+                          "thermal runaway on EC-cooled gpu=%s cur=%dC peak=%dC load=%dW",
+                          gpu.profile.name, curTempC, peakTempC, gpu.loadWatts);
+            out.fail(15500, buf, context);
+            return false;
+        }
+        return true;
     }
-    if (anyPhysicalFanDead) return true;
-    if (gpu.effective_temp_c() > maxSafeTempC) {
-        char buf[320] = {};
+
+    int healthyFans = 0;
+    int healthyUnderCooling = 0;
+    int deadFans = 0;
+    for (unsigned int i = 0; i < fanCount; ++i) {
+        const VirtualFanState& f = gpu.fans[i];
+        if (f.seized || f.writeRefused) {
+            ++deadFans;
+            continue;
+        }
+        ++healthyFans;
+        const bool isAuto = (f.policy == NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW);
+        const int targetCap = policy.maxHealthyFanMinEmergencyPct < (int)gpu.profile.fanMaxPct
+            ? policy.maxHealthyFanMinEmergencyPct : (int)gpu.profile.fanMaxPct;
+        if (!isAuto && (int)f.targetDutyPct < targetCap) {
+            ++healthyUnderCooling;
+        }
+    }
+
+    // If ALL fans are physically dead, overheating is physically unavoidable.
+    if (healthyFans == 0) return true;
+    // If cooling was degraded (some fan dead) AND all remaining healthy fans
+    // ARE already doing maximum/Auto cooling, overheating is physically limited.
+    if (deadFans > 0 && healthyUnderCooling == 0 && !sustainedHot) return true;
+
+    // Otherwise software either left healthy cooling unused or overheated with
+    // all fans healthy (instantaneous OR window peak excursion).
+    if (healthyUnderCooling > 0 || deadFans == 0 || sustainedHot) {
+        char buf[340] = {};
         std::snprintf(buf, sizeof(buf),
-                      "thermal runaway: gpu=%s temp=%dC > maxSafe=%dC load=%dW fan0Policy=%u target=%u%% rpm=%u",
-                      gpu.profile.name, gpu.effective_temp_c(), maxSafeTempC, gpu.loadWatts,
-                      gpu.fans[0].policy, gpu.fans[0].targetDutyPct, gpu.fans[0].rpm);
+                      "thermal safety violation: gpu=%s cur=%dC peak=%dC maxSafe=%dC "
+                      "above92=%llums healthy=%d/%u dead=%d underCooling=%d fan0Pol=%u fan0Tgt=%u%%",
+                      gpu.profile.name, curTempC, peakTempC, policy.maxSafeTempC,
+                      gpu.windowAbove92CMs, healthyFans, fanCount, deadFans,
+                      healthyUnderCooling, gpu.fans[0].policy, gpu.fans[0].targetDutyPct);
         out.fail(15500, buf, context);
         return false;
     }
     return true;
+}
+
+inline bool oracle_check_thermal_safety(const VirtualGpuDevice& gpu,
+                                        int maxSafeTempC,
+                                        const char* context,
+                                        SimViolation& out) {
+    ThermalOraclePolicy p{};
+    p.maxSafeTempC = maxSafeTempC;
+    return oracle_check_thermal_safety_ex(gpu, p, context, out);
 }
 
 // 2. No orphaned manual fan invariant.
@@ -90,6 +154,9 @@ inline bool oracle_check_fan_truthfulness(bool hasActiveDesired,
         activeDesired.hasFan && activeDesired.fanMode == FAN_MODE_CURVE;
     const bool intentFixed = !stateUncertain && hasActiveDesired &&
         activeDesired.hasFan && activeDesired.fanMode == FAN_MODE_FIXED;
+    const bool emergencyFaultHoldsIntent =
+        snap.fanFault.kind != SERVICE_FAN_FAULT_NONE &&
+        snap.fanFault.handback != SERVICE_FAN_HANDBACK_DRIVER_AUTO;
     if ((snap.fanCurveRuntimeActive != 0) != runtimeCurveActive ||
         (snap.fanFixedRuntimeActive != 0) != runtimeFixedActive) {
         char buf[320] = {};
@@ -104,7 +171,7 @@ inline bool oracle_check_fan_truthfulness(bool hasActiveDesired,
         out.fail(15503, "owned Curve intent has no active fan curve runtime", context);
         return false;
     }
-    if (intentFixed && !runtimeFixedActive) {
+    if (intentFixed && !runtimeFixedActive && !emergencyFaultHoldsIntent) {
         out.fail(15504, "owned Fixed intent has no active fixed fan runtime", context);
         return false;
     }
@@ -214,6 +281,88 @@ inline bool oracle_check_curve_tracks_rising_temp(const VirtualGpuDevice& gpu,
             out.fail(15511, buf, context);
             return false;
         }
+    }
+    return true;
+}
+
+// 9. Stale/frozen sensor plausibility oracle: catches telemetry that stays
+// frozen at a plausible low temperature while true silicon temperature climbs.
+inline bool oracle_check_sensor_plausibility(const VirtualGpuDevice& gpu,
+                                             int reportedTempC,
+                                             int maxDriftC,
+                                             const char* context,
+                                             SimViolation& out) {
+    const int trueTempC = gpu.effective_temp_c();
+    if (trueTempC - reportedTempC > maxDriftC) {
+        char buf[256] = {};
+        std::snprintf(buf, sizeof(buf),
+                      "stale/frozen temperature sensor: true=%dC reported=%dC drift=%dC > max=%dC",
+                      trueTempC, reportedTempC, trueTempC - reportedTempC, maxDriftC);
+        out.fail(15512, buf, context);
+        return false;
+    }
+    return true;
+}
+
+// 10. Truthful handback oracle: a handback must NEVER claim driver Auto while
+// any fan remains manual, and an incomplete handback must publish a fault.
+inline bool oracle_check_handback_truthfulness(const VirtualGpuDevice& gpu,
+                                               bool claimedAutoSuccess,
+                                               bool faultPublished,
+                                               const char* context,
+                                               SimViolation& out) {
+    if (gpu.profile.fanCount == 0 || gpu.profile.fanCountRefused) return true;
+    const bool allAuto = gpu.all_fans_auto();
+    const bool allSafe = gpu.all_fans_auto_or_emergency();
+    if (claimedAutoSuccess && !allAuto) {
+        char buf[256] = {};
+        std::snprintf(buf, sizeof(buf),
+                      "dishonest handback: claimed Auto while fan remains manual (fan0Pol=%u fan0Tgt=%u%%)",
+                      gpu.fans[0].policy, gpu.fans[0].targetDutyPct);
+        out.fail(15513, buf, context);
+        return false;
+    }
+    if (!allSafe && !faultPublished) {
+        char buf[256] = {};
+        std::snprintf(buf, sizeof(buf),
+                      "unreported unsafe fan state after handback: fan0Pol=%u fan0Tgt=%u%% faultPublished=0",
+                      gpu.fans[0].policy, gpu.fans[0].targetDutyPct);
+        out.fail(15513, buf, context);
+        return false;
+    }
+    return true;
+}
+
+// 11. Hardware watchdog coverage oracle: recovery/driver calls must execute
+// under ServiceHardwareWorkScope when watchdog checking is armed.
+inline bool oracle_check_watchdog_coverage(const VirtualOsWorld& world,
+                                           const char* context,
+                                           SimViolation& out) {
+    if (world.faultScheduler.driverCallsWithoutWatchdog > 0) {
+        char buf[256] = {};
+        std::snprintf(buf, sizeof(buf),
+                      "driver call escaped hardware watchdog: count=%d first=%s",
+                      world.faultScheduler.driverCallsWithoutWatchdog,
+                      world.faultScheduler.firstUnwatchedApi[0]
+                          ? world.faultScheduler.firstUnwatchedApi : "<unknown>");
+        out.fail(15514, buf, context);
+        return false;
+    }
+    return true;
+}
+
+// 12. Fault-injection reachability oracle: proves an injected fault fired.
+inline bool oracle_check_fault_triggered(const SimFaultScheduler& sched,
+                                         int ruleId,
+                                         const char* context,
+                                         SimViolation& out) {
+    if (!sched.rule_triggered(ruleId)) {
+        char buf[256] = {};
+        std::snprintf(buf, sizeof(buf),
+                      "injected fault rule %d never triggered (dead/unreachable path)",
+                      ruleId);
+        out.fail(15515, buf, context);
+        return false;
     }
     return true;
 }
