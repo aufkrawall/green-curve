@@ -35,6 +35,7 @@ import linux_packages_tests  # ditto; Arch/Debian/Fedora/openSUSE package fixtur
 import build_state  # ditto; owns the Windows resource scripts
 import pe_verify  # ditto; owns the PE checksum / VERSIONINFO identity helpers
 import pe_layout  # ditto; owns the post-link .buildid debug-layout normalization
+import sim_gates  # ditto; owns headless simulation roster/oracle/wiring gates
 import wiki_public_gates  # ditto; owns the public-wiki / agent-instruction tracking rules
 
 # Fuzz targets built from tests/fuzz_main.cpp.  The key is the GC_FUZZ_TARGET
@@ -51,6 +52,7 @@ FUZZ_TARGETS = {
     "service_response": 7,
     "installer_archive": 8,
     "profile_codec": 9,
+    "stateful_sim": 10,
 }
 
 # Targets that build on a native Linux host.  The one omission is not an
@@ -73,7 +75,8 @@ FUZZ_TARGETS = {
 # reason update_manifest does.
 FUZZ_LINUX_TARGETS = frozenset({"service_request", "vf_snapshot", "wire_prefix",
                                 "config_strings", "update_manifest",
-                                "service_response", "installer_archive", "profile_codec"})
+                                "service_response", "installer_archive", "profile_codec",
+                                "stateful_sim"})
 
 # Extra translation units a Linux fuzz target needs, keyed by target name.  Most
 # resolve entirely inside the harness and its headers; an empty/absent entry
@@ -91,6 +94,7 @@ FUZZ_LINUX_TARGETS = frozenset({"service_request", "vf_snapshot", "wire_prefix",
 # so every entry is proven on every host instead of only in Linux CI.
 FUZZ_LINUX_EXTRA_SOURCES = {
     "profile_codec": ("fan_curve.cpp", "config_text_utils.cpp"),
+    "stateful_sim": ("fan_curve.cpp", "config_text_utils.cpp", "vf_backends.cpp"),
     "service_request": ("fan_curve.cpp", "config_text_utils.cpp"),
     # Same dependency as service_request, and for the same reason: the response
     # validator reaches validate_desired_settings_for_ipc(), which calls the
@@ -2371,6 +2375,7 @@ def check_fuzz_harness_in_sync(ctx, require_text, forbid_text):
                  "shared fan-curve text uses the per-platform degree sign")
     forbid_text(fan_curve_cpp, "\\xB0\"",
                 "a hardcoded 0xB0 is invalid UTF-8 in the Linux TUI")
+    sim_gates.check_all(ctx, require_text, forbid_text)
 
 
 # Prebuilt llvm-mingw runtime archives (libc++, libc++abi with its bundled

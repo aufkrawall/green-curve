@@ -135,6 +135,7 @@ REGRESSION_SOURCES = (
     'gpu_generation_sim_tests.cpp',
     'gpu_generation_sim_edge_tests.cpp',
     'sim_virtual_world_tests.cpp',
+    'sim_differential_tests.cpp',
     'service_restart_coordination_tests.cpp',
     'update_settings_order_tests.cpp',
 )

@@ -40,6 +40,7 @@
 #define GC_FUZZ_SERVICE_RESPONSE 7
 #define GC_FUZZ_INSTALLER_ARCHIVE 8
 #define GC_FUZZ_PROFILE_CODEC 9
+#define GC_FUZZ_STATEFUL_SIM 10
 
 #ifndef GC_FUZZ_TARGET
 #error "GC_FUZZ_TARGET must be defined (see FUZZ_TARGETS in build.py)"
@@ -1005,4 +1006,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
 
 #if GC_FUZZ_TARGET == GC_FUZZ_PROFILE_CODEC
 #include "profile_codec_fuzz.h"
+#endif
+
+#if GC_FUZZ_TARGET == GC_FUZZ_STATEFUL_SIM
+#include "stateful_sim_fuzz.h"
 #endif

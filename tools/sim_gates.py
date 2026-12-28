@@ -1,0 +1,101 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 aufkrawall
+# SPDX-License-Identifier: MIT
+"""Source gates for the headless GPU/OS simulation infrastructure.
+
+One-way dependency (never imports build.py), invoked from
+tools/security_gates.py so `python build.py --gates` and `--test` enforce
+simulation roster completeness, safety oracle presence, fixture wiring, and
+regression guards for bugs discovered by simulation.
+"""
+import os
+import sys
+
+
+def check_all(ctx, require_text, forbid_text):
+    """Verify simulation profiles, oracles, fixtures, and bug-fix invariants."""
+    tests_dir = os.path.join(ctx.SCRIPT_DIR, "tests")
+    tools_dir = os.path.join(ctx.SCRIPT_DIR, "tools")
+
+    # 1. GPU profile catalog must keep all generations + unsupported read+write.
+    profiles_h = os.path.join(tests_dir, "sim_gpu_profiles.h")
+    for fn in (
+        "make_pascal_gp102_profile",
+        "make_turing_tu102_profile",
+        "make_ampere_ga102_profile",
+        "make_lovelace_ad102_profile",
+        "make_blackwell_gb205_profile",
+        "make_unsupported_future_profile",
+        "make_fanless_notebook_profile",
+        "make_cmp_mining_profile",
+        "make_integrated_soc_profile",
+    ):
+        require_text(profiles_h, fn, f"simulation GPU roster keeps {fn}")
+
+    # 2. Universal safety oracles must remain defined.
+    invariants_h = os.path.join(tests_dir, "sim_invariants.h")
+    for oracle in (
+        "oracle_check_thermal_safety",
+        "oracle_check_no_orphaned_manual_fan",
+        "oracle_check_fan_truthfulness",
+        "oracle_check_no_overdrive",
+        "oracle_check_lock_order",
+        "oracle_check_gpu_untouched",
+        "oracle_check_unsupported_gpu_rw",
+        "oracle_check_curve_tracks_rising_temp",
+    ):
+        require_text(invariants_h, oracle, f"simulation invariant catalog keeps {oracle}")
+
+    # 3. Integrated Linux/Windows headless simulators, differential tests, and
+    #    the stateful_sim libFuzzer target must stay wired in build gates.
+    security_gates_py = os.path.join(tools_dir, "security_gates.py")
+    require_text(security_gates_py, '"linux_full_sim_fixture"',
+                 "integrated Linux headless simulator stays wired in LINUX_FIXTURES")
+    require_text(security_gates_py, "run_windows_full_sim_fixture(",
+                 "integrated Windows headless simulator stays wired in --test")
+    require_text(security_gates_py, '"stateful_sim": 10',
+                 "stateful_sim libFuzzer target stays registered in FUZZ_TARGETS")
+
+    reg_sources_py = os.path.join(tools_dir, "regression_sources.py")
+    require_text(reg_sources_py, "'sim_virtual_world_tests.cpp'",
+                 "virtual world self-tests stay wired in regression_sources.py")
+    require_text(reg_sources_py, "'sim_differential_tests.cpp'",
+                 "cross-platform differential sim tests stay wired in regression_sources.py")
+
+    reg_main_cpp = os.path.join(tests_dir, "regression_main.cpp")
+    require_text(reg_main_cpp, "run_sim_virtual_world_tests()",
+                 "regression_main invokes virtual world self-tests")
+    require_text(reg_main_cpp, "run_sim_differential_tests()",
+                 "regression_main invokes cross-platform differential sim tests")
+
+    # 4. Regression guard for the failed-Apply manual-fan handback bug found by
+    #    the Windows service random-walk simulator: both write-failure retirement
+    #    sites MUST call service_release_owned_fan_on_write_failure() BEFORE
+    #    service_disable_automatic_restore().
+    lifecycle_apply_cpp = os.path.join(ctx.SOURCE_DIR, "main_service_lifecycle_apply.cpp")
+    require_text(lifecycle_apply_cpp, "static void service_release_owned_fan_on_write_failure(",
+                 "Windows service defines owned-fan release for failed writes")
+    for rel_src in ("main_service_pipe_switch.cpp",
+                    "main_service_lifecycle_apply.cpp"):
+        src_path = os.path.join(ctx.SOURCE_DIR, rel_src)
+        with open(src_path, "r", encoding="utf-8", errors="replace") as handle:
+            text = handle.read()
+        dis_pos = text.find("service_disable_automatic_restore(")
+        call_region = text[:dis_pos] if dis_pos >= 0 else ""
+        # Require an actual call (not just a function definition signature) before disable.
+        has_call = False
+        idx = 0
+        while True:
+            pos = call_region.find("service_release_owned_fan_on_write_failure(", idx)
+            if pos < 0:
+                break
+            line_start = call_region.rfind("\n", 0, pos) + 1
+            if "static void " not in call_region[line_start:pos]:
+                has_call = True
+                break
+            idx = pos + 1
+        if dis_pos < 0 or not has_call:
+            print(f"Regression source check FAILED: {rel_src} must call "
+                  f"service_release_owned_fan_on_write_failure() before "
+                  f"service_disable_automatic_restore() so a failed Apply "
+                  f"never strands a manual GPU fan")
+            sys.exit(1)

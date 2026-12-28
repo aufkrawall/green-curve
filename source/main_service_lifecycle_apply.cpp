@@ -5,6 +5,43 @@
 // Lifecycle apply authorization and terminal-write handling
 // ============================================================================
 
+// Called with the runtime lock when a failed Apply is about to retire active
+// ownership and stop the fan worker (service_disable_automatic_restore).
+// Without this handback, an active manual curve or fixed duty would stay
+// stranded on the GPU with no worker left to adjust it as load rises.
+static void service_release_owned_fan_on_write_failure(const char* origin) {
+    const bool running = g_app.fanCurveRuntimeActive || g_app.fanFixedRuntimeActive;
+    const bool ownedNonAuto = service_owned_fan_is_non_auto();
+    if (!running && !ownedNonAuto) return;
+    const char* where = (origin && origin[0]) ? origin : "failed apply";
+    if (g_app.deviceRemoved || nvml_crash_recovery_active()) {
+        debug_log("apply failure fan handback: skipping NVML release during %s"
+                  " (deviceRemoved=%d crashRecovery=%d)\n",
+            where, g_app.deviceRemoved ? 1 : 0,
+            nvml_crash_recovery_active() ? 1 : 0);
+        return;
+    }
+    char fanDetail[192] = {};
+    if (service_reset_fan_to_driver(fanDetail, sizeof(fanDetail))) {
+        populate_control_state(&g_serviceControlState);
+        g_serviceControlStateValid = true;
+        debug_log("apply failure fan handback: returned owned manual fan to driver Auto (%s)\n",
+            where);
+        return;
+    }
+    char emergencyDetail[192] = {};
+    const bool emergencyOk = nvml_set_fan_manual(FAN_RUNTIME_EMERGENCY_PERCENT,
+        nullptr, emergencyDetail, sizeof(emergencyDetail));
+    stop_fan_curve_runtime();
+    populate_control_state(&g_serviceControlState);
+    g_serviceControlStateValid = true;
+    debug_log("apply failure fan handback: driver Auto failed during %s (%s);"
+              " emergency %d%% ok=%d (%s)\n",
+        where, fanDetail[0] ? fanDetail : "unknown",
+        FAN_RUNTIME_EMERGENCY_PERCENT, emergencyOk ? 1 : 0,
+        emergencyDetail[0] ? emergencyDetail : "none");
+}
+
 // A failed automatic hardware write: the reducer locks out, the cause is
 // recorded for the GUI (protocol v29), and automation is disabled.  Called
 // with the runtime lock held, like the disable it wraps.
