@@ -703,6 +703,8 @@ inline int run_suite_stateful_random_walk(SimDaemonHost& host) {
         if (!host.start_daemon()) return 15690;
 
         int acceptedApplies = 0;
+        gc_sim::RefDomainState refModel{};
+        gc_sim::ref_model_reset(refModel);
         for (int step = 0; step < maxSteps; ++step) {
             const unsigned int op = next_u32(rng) % 12;
             if (op <= 2) {
@@ -740,24 +742,36 @@ inline int run_suite_stateful_random_walk(SimDaemonHost& host) {
                 host.world.gpus[0].monitorOverdrive = true;
                 host.world.gpus[0].safeTransitionCeilingMHz =
                     gc_sim::ref_transition_ceiling_mhz(host.world.gpus[0], d);
-                const bool resetOc = (d.hasGpuOffset || d.hasLock) ? true : ((next_u32(rng) & 1u) != 0);
+                const bool resetOc = (next_u32(rng) & 1u) != 0;
+                const bool knownFeasible = !d.hasLock && !d.hasGpuOffset;
+                if (knownFeasible) ++refModel.validOpsAttempted;
                 const ServiceResponse ar = host.apply(
                     d, nullptr, SERVICE_APPLY_ORIGIN_GUI, resetOc);
                 host.world.gpus[0].monitorOverdrive = false;
                 if (ar.status == SERVICE_STATUS_OK) {
                     ++acceptedApplies;
+                    if (knownFeasible) ++refModel.validOpsAccepted;
+                    const gc_sim::RefDomainState prevRefModel = refModel;
+                    gc_sim::ref_model_record_success(
+                        refModel, host.world.gpus[0], d, false, resetOc);
+                    --refModel.validOpsAccepted;
                     gc_sim::SimViolation rv{};
                     char rctx[96] = {};
                     std::snprintf(rctx, sizeof(rctx), "lnx-rw-ref-s%u-st%d", seed, step);
                     if (!gc_sim::ref_verify_successful_apply(
-                            host.world.gpus[0], d, ar.snapshot, rctx, rv)) {
-                        std::fprintf(stderr, "linux random-walk ref fail: %s\n", rv.detail);
+                            host.world.gpus[0], d, ar.snapshot, rctx, rv, &prevRefModel)) {
+                        std::fprintf(stderr,
+                            "linux random-walk ref fail: %s [gpu=%s resetOc=%d reqOff=%d excl=%d hasLock=%d lockMode=%d lockCi=%d msg=%s]\n",
+                            rv.detail, host.world.gpus[0].profile.name, resetOc ? 1 : 0,
+                            d.gpuOffsetMHz, d.gpuOffsetExcludeLowCount,
+                            d.hasLock ? 1 : 0, (int)d.lockMode, d.lockCi, ar.message);
                         return rv.code;
                     }
                 }
             } else if (op == 3) {
                 const ServiceResponse rr = host.reset_gpu();
                 if (rr.status == SERVICE_STATUS_OK) {
+                    gc_sim::ref_model_reset(refModel);
                     gc_sim::SimViolation rv{};
                     char rctx[96] = {};
                     std::snprintf(rctx, sizeof(rctx), "lnx-rw-rst-s%u-st%d", seed, step);
@@ -832,6 +846,13 @@ inline int run_suite_stateful_random_walk(SimDaemonHost& host) {
             }
         }
         if (acceptedApplies == 0 && maxSteps >= 20) return 15693;
+        gc_sim::SimViolation accV{};
+        char accCtx[64] = {};
+        std::snprintf(accCtx, sizeof(accCtx), "lnx-rw-accept-s%u", seed);
+        if (!gc_sim::ref_model_check_acceptance_rate(refModel, accCtx, accV)) {
+            std::fprintf(stderr, "linux random-walk acceptance fail: %s\n", accV.detail);
+            return accV.code;
+        }
         host.stop_daemon(true);
     }
     return 0;

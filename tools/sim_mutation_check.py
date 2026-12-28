@@ -3,14 +3,25 @@
 """Isolated mutation-testing runner for Green Curve's headless simulation suite.
 
 Copies `source/` and `tests/` into a temporary scratch workspace (NEVER mutates
-the working tree), injects targeted safety-critical production defects one at a
-time, compiles and executes the relevant native simulation fixture using the
-repository's pinned toolchain, and reports killed vs surviving mutations.
+the working tree), requires a passing unmodified baseline under the identical
+toolchain and timeout BEFORE scoring any mutation (even with --only), injects
+targeted safety-critical production defects one at a time, checks that each
+mutation fails with its EXPECTED detecting assertion code or diagnostic, and
+classifies results strictly:
+
+  KILLED         - Failed with expected assertion code / diagnostic.
+  UNRELATED_FAIL - Failed, but NOT with the expected assertion (scoring error).
+  CRASH          - Terminated by signal / fatal exception (not a clean assertion).
+  TIMEOUT        - Exceeded bounded execution timeout.
+  COMPILE_FAIL   - Mutation failed to compile.
+  SURVIVED       - Test suite passed despite the injected defect.
+  UNSUPPORTED    - Host platform lacks the required pinned toolchain.
 
 Usage:
-    python tools/sim_mutation_check.py
+    python tools/sim_mutation_check.py [--only=M12,M13] [--platform=win|linux] [--timeout=120]
 """
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -21,6 +32,7 @@ SOURCE_DIR = os.path.join(SCRIPT_DIR, "source")
 TESTS_DIR = os.path.join(SCRIPT_DIR, "tests")
 
 MUTATIONS = (
+    # --- Original core safety mutations (Windows) ---
     {
         "id": "M1_drop_failed_apply_handback",
         "file": "source/main_service_lifecycle_apply.cpp",
@@ -29,6 +41,7 @@ MUTATIONS = (
         "new": "    report.outcome = FAN_HANDBACK_OUTCOME_VERIFIED_AUTO;\n"
                "    const bool autoVerified = true;",
         "suite": "win_sim",
+        "expect": ("15823", "15824", "15826", "15501"),
         "desc": "Suppress failed-Apply fan handback and falsely claim Auto",
     },
     {
@@ -37,15 +50,14 @@ MUTATIONS = (
         "old": "    for (unsigned int f = 0; f < fanCount; ++f) {\n"
                "        if (report.perFan[f] == FAN_HANDBACK_FAN_VERIFIED_AUTO) continue;\n"
                "        emergencyWriteAttempted[f] = true;\n"
-               "        emergencyWriteOk[f] = tryEmergency(f, report.emergencyPercent);\n"
-               "    }",
+               "        emgRes[f] = tryEmergencyEx(f, report.emergencyPercent);",
         "new": "    for (unsigned int f = 0; f < fanCount; ++f) {\n"
                "        if (report.perFan[f] == FAN_HANDBACK_FAN_VERIFIED_AUTO) continue;\n"
                "        emergencyWriteAttempted[f] = true;\n"
-               "        emergencyWriteOk[f] = tryEmergency(f, report.emergencyPercent);\n"
-               "        if (!emergencyWriteOk[f]) break;\n"
-               "    }",
+               "        emgRes[f] = tryEmergencyEx(f, report.emergencyPercent);\n"
+               "        if (!emgRes[f].dutyWriteOk) break;",
         "suite": "win_sim",
+        "expect": ("15823", "15826", "15829"),
         "desc": "Abort emergency fan cooling after the first failing fan",
     },
     {
@@ -54,6 +66,7 @@ MUTATIONS = (
         "old": '    ServiceHardwareWorkScope hardwareWork("failed-apply fan handback");',
         "new": '    /* mutated: watchdog scope omitted */',
         "suite": "win_sim",
+        "expect": ("15831", "15822"),
         "desc": "Run failed-Apply fan handback outside ServiceHardwareWorkScope",
     },
     {
@@ -62,14 +75,16 @@ MUTATIONS = (
         "old": "    return true;\n}\n\n// A failed automatic hardware write:",
         "new": "    return false;\n}\n\n// A failed automatic hardware write:",
         "suite": "win_sim",
+        "expect": ("15824", "15827", "15953"),
         "desc": "Clear active ownership even when emergency handback failed/partial",
     },
     {
         "id": "M5_thermal_oracle_ignores_degraded_fan",
         "file": "tests/sim_invariants.h",
-        "old": "    if (healthyFans == 0) return true;",
-        "new": "    if (deadFans > 0 || healthyFans == 0) return true;",
+        "old": "    if (effectiveCoolingFans == 0) {",
+        "new": "    if (seizedFans + writeRefusedLowFans > 0 || effectiveCoolingFans == 0) {",
         "suite": "win_reg",
+        "expect": ("15569", "15572", "15573", "15574", "15575"),
         "desc": "Disable thermal oracle whenever any single fan is degraded",
     },
     {
@@ -78,6 +93,7 @@ MUTATIONS = (
         "old": "    const int low8 = diagnosticCode & 0xFF;",
         "new": "    return diagnosticCode & 0xFF;\n    const int low8 = diagnosticCode & 0xFF;",
         "suite": "exit_test",
+        "expect": ("exit=1",),
         "desc": "Reintroduce POSIX exit-code truncation for multiples of 256",
     },
     {
@@ -86,6 +102,7 @@ MUTATIONS = (
         "old": "    plan.arm = nvmlLockedClocksAvailable;",
         "new": "    plan.arm = false;",
         "suite": "win_sim",
+        "expect": ("15507", "15701", "15702", "15703", "15704", "15845", "15961", "overdrive"),
         "desc": "Disable F-APPLY-CEILING clamp installation before curve writes",
     },
     {
@@ -101,6 +118,7 @@ MUTATIONS = (
                "        case FAN_HANDBACK_OUTCOME_UNKNOWN:\n"
                "            return (gc_u8)SERVICE_FAN_HANDBACK_FAILED;",
         "suite": "win_sim",
+        "expect": ("15827", "15829", "15966"),
         "desc": "Report partial emergency fan handback as driver Auto",
     },
     {
@@ -112,6 +130,7 @@ MUTATIONS = (
         "new": "    route.provenance = apply_lock_pretail_provenance_mode(\n"
                "        offsetInVfTable, false);",
         "suite": "win_sim",
+        "expect": ("15747", "15748", "15749"),
         "desc": "Use AGREEMENT instead of LIVE_BASE on proven unshaped stock curves",
     },
     {
@@ -120,6 +139,7 @@ MUTATIONS = (
         "old": "    if (posCount == 0) return true;",
         "new": "    return true;\n    if (posCount == 0) return true;",
         "suite": "win_sim",
+        "expect": ("15845", "15961", "15556"),
         "desc": "Allow positive scalar write to stack onto positive selective VF curve",
     },
     {
@@ -140,15 +160,150 @@ MUTATIONS = (
              "        g_app.appliedGpuOffsetMHz = g_app.gpuClockOffsetkHz / 1000;"),
         ),
         "suite": "win_sim",
+        "expect": ("15846", "15847"),
         "desc": "Let stale selective VF state mask a live non-zero NVML scalar on split backends",
+    },
+    # --- Second-review mutations (Windows + Linux) ---
+    {
+        "id": "M12_keep_old_oc_in_emergency_ownership",
+        "file": "source/main_service_fan_fault.cpp",
+        "edits": (
+            ("source/main_service_fan_fault.cpp",
+             "    if (retireNonFanIntent) {",
+             "    if (false && retireNonFanIntent) {"),
+            ("source/main_service_recovery.cpp",
+             "    } else {\n"
+             "        // Emergency fan ownership must stay completely separate from rolled-back",
+             "    } else if (false) {\n"
+             "        // Emergency fan ownership must stay completely separate from rolled-back"),
+        ),
+        "suite": "win_sim",
+        "expect": ("15953", "15955", "15957"),
+        "desc": "Finding C: retain rolled-back OC/power inside emergency fan ownership",
+    },
+    {
+        "id": "M13_neg_vf_suppresses_pos_clear",
+        "file": "source/gpu_backend_apply_scalar_shift_runtime.h",
+        "old": "        if (originalCurveOffsets[ci] < 0) {\n"
+               "            ++negCount;",
+        "new": "        if (originalCurveOffsets[ci] < 0) {\n"
+               "            return true;\n"
+               "            ++negCount;",
+        "suite": "win_sim",
+        "expect": ("15961",),
+        "desc": "Finding D: one negative VF point suppresses positive-offset cleanup",
+    },
+    {
+        "id": "M14_reuse_stale_auto_after_emergency",
+        "file": "source/fan_emergency_handback_policy.h",
+        "old": "        if (!emergencyWriteAttempted[f]) continue;\n"
+               "        const FanHandbackReadResult rd = readFan(f);\n"
+               "        if (rd.readOk && rd.policyKnown && rd.isAuto) {\n"
+               "            report.perFan[f] = FAN_HANDBACK_FAN_VERIFIED_AUTO;\n"
+               "        } else if (rd.readOk &&",
+        "new": "        if (!emergencyWriteAttempted[f]) continue;\n"
+               "        const FanHandbackReadResult rd = readFan(f);\n"
+               "        if (rd.readOk && rd.policyKnown && rd.isAuto) {\n"
+               "            report.perFan[f] = FAN_HANDBACK_FAN_VERIFIED_AUTO;\n"
+               "        } else if (rd.readOk && rd.policyUnsupported && autoWriteOk[f]) {\n"
+               "            report.perFan[f] = FAN_HANDBACK_FAN_VERIFIED_AUTO;\n"
+               "        } else if (rd.readOk &&",
+        "suite": "win_sim",
+        "expect": ("15965", "15966", "15967"),
+        "desc": "Finding F: reuse stale pass-1 Auto evidence after emergency manual write",
+    },
+    {
+        "id": "M15_lnx_scalar_stacking_skip_clear",
+        "file": "source/linux_apply_graphics_submission.h",
+        "old": "    if (posCount == 0) return true;",
+        "new": "    return true;\n    if (posCount == 0) return true;",
+        "suite": "linux_sim",
+        "expect": ("15927", "15929", "15556"),
+        "desc": "Finding E: allow Linux scalar stacking over selective positive VF offsets",
+    },
+    {
+        "id": "M16_lnx_shutdown_all_fan_emergency",
+        "file": "source/linux_daemon_serve.h",
+        "old": "    FanEmergencyHandbackReport report = {};\n"
+               "    const bool autoOk = linux_backend_emergency_fan_handback(&ctl.gpu, &report);",
+        "new": "    FanEmergencyHandbackReport report = {};\n"
+               "    const bool autoOk = linux_backend_set_fan_auto(&ctl.gpu);\n"
+               "    if (!autoOk) (void)linux_backend_set_curve_fan_percent(&ctl.gpu, 100u);\n"
+               "    report.outcome = autoOk ? FAN_HANDBACK_OUTCOME_VERIFIED_AUTO : FAN_HANDBACK_OUTCOME_FAILED;",
+        "suite": "linux_sim",
+        "expect": ("15937",),
+        "desc": "Finding G: revert Linux shutdown to all-fan emergency write",
+    },
+    {
+        "id": "M17_lnx_fault_publish_omitted",
+        "file": "source/linux_fan_ownership.h",
+        "old": "    if (autoOk) {\n"
+               "        daemon_fan_ownership_retire(ctl, why);\n"
+               "    } else {\n"
+               "        char faultDetail[SERVICE_FAN_FAULT_DETAIL_CHARS] = {};\n"
+               "        snprintf(faultDetail, sizeof(faultDetail), \"%s; %s\",\n"
+               "                 report.summary[0] ? report.summary : \"emergency handback incomplete\", why);\n"
+               "        linux_daemon_fan_fault_set(ctl, SERVICE_FAN_FAULT_REPEATED_FAILURES,\n"
+               "            fan_emergency_handback_to_wire(report.outcome), 0u, 0, 0ull, faultDetail);",
+        "new": "    if (autoOk) {\n"
+               "        daemon_fan_ownership_retire(ctl, why);\n"
+               "    } else {\n"
+               "        char faultDetail[SERVICE_FAN_FAULT_DETAIL_CHARS] = {};\n"
+               "        snprintf(faultDetail, sizeof(faultDetail), \"%s; %s\",\n"
+               "                 report.summary[0] ? report.summary : \"emergency handback incomplete\", why);\n"
+               "        /* mutated: omit client-visible fan fault publication */",
+        "suite": "linux_commit_rb",
+        "expect": ("15085", "15086"),
+        "desc": "Finding G: omit Linux uncertain-state incomplete-handback fan fault publication",
+    },
+    {
+        "id": "M18_drop_fault_phase_attribution",
+        "file": "tests/sim_fault_scheduler.h",
+        "old": "        if (externalPhasePtr && externalPhasePtr[0]) return externalPhasePtr;",
+        "new": "        if (false && externalPhasePtr && externalPhasePtr[0]) return externalPhasePtr;",
+        "suite": "win_sim",
+        "expect": ("15968",),
+        "desc": "Finding J: drop external production phase attribution in fault scheduler",
+    },
+    {
+        "id": "M19_release_ownership_on_unresolved",
+        "file": "source/linux_fan_ownership.h",
+        "old": "    dlog(\"daemon fan ownership: uncertain state (%s) outcome=%s %s\\n\",\n"
+               "         why, fan_emergency_handback_outcome_name(report.outcome),\n"
+               "         report.summary[0] ? report.summary : (emergencySafe ? \"emergency\" : \"failed\"));\n"
+               "    if (autoOk) {\n"
+               "        daemon_fan_ownership_retire(ctl, why);",
+        "new": "    dlog(\"daemon fan ownership: uncertain state (%s) outcome=%s %s\\n\",\n"
+               "         why, fan_emergency_handback_outcome_name(report.outcome),\n"
+               "         report.summary[0] ? report.summary : (emergencySafe ? \"emergency\" : \"failed\"));\n"
+               "    if (true) {\n"
+               "        daemon_fan_ownership_retire(ctl, why);",
+        "suite": "linux_commit_rb",
+        "expect": ("15085", "15086"),
+        "desc": "Retire Linux fan ownership marker even when handback failed/partial",
+    },
+    {
+        "id": "M20_lnx_unlock_before_vf_baseline",
+        "file": "source/linux_apply_baseline.h",
+        "old": "    if (!linux_apply_reset_baseline_vf_curve(g)) return false;\n"
+               "    if (!linux_apply_reset_baseline_locked_clocks(g, t, d)) return false;",
+        "new": "    if (!linux_apply_reset_baseline_locked_clocks(g, t, d)) return false;\n"
+               "    if (!linux_apply_reset_baseline_vf_curve(g)) return false;",
+        "suite": "linux_sim",
+        "expect": ("15939",),
+        "desc": "Bonus defect: release locked clocks before resetting raised VF curve in baseline reset",
     },
 )
 
 
-def find_win_clang():
+def find_pinned_win_clang():
+    """Strict pinned toolchain discovery — NEVER falls back to global clang++."""
     pinned = os.path.join(SCRIPT_DIR, "llvm-mingw", "bin", "clang++.exe")
-    if os.path.isfile(pinned):
-        return pinned
+    return pinned if os.path.isfile(pinned) else None
+
+
+def find_linux_clang():
+    # On Linux CI/WSL, clang++ is the declared compiler for ASan/sim fixtures.
     return shutil.which("clang++")
 
 
@@ -157,169 +312,258 @@ def read_version():
         return fh.read().strip()
 
 
-def compile_and_run_win_sim(work_root, clang, ver, out_exe):
+def classify_run(rc, stdout, stderr, expect_tokens):
+    if rc == 0:
+        return "SURVIVED", "passed"
+    # Negative exit code on POSIX is signal crash; large NTSTATUS (0xC0000000+) on Windows is crash.
+    if rc < 0 or rc >= 0xC0000000 or rc == 3:
+        return "CRASH", f"exit={rc}"
+    combined = f"{stdout}\n{stderr}\nexit={rc}"
+    for tok in expect_tokens:
+        if tok in combined:
+            return "KILLED", f"exit={rc} matched={tok}"
+    # Extract any diagnostic code from stderr for reporting.
+    m = re.search(r"(\[1[0-9]{4}\]|code\s+1[0-9]{4}|rc=1[0-9]{4}|failed\s*\(1[0-9]{4}\))", combined)
+    seen = m.group(1) if m else (stderr.strip().splitlines()[-1][:100] if stderr.strip() else f"exit={rc}")
+    return "UNRELATED_FAIL", f"expected={expect_tokens} got={seen}"
+
+
+def run_bounded(cmd, cwd, env, timeout_s):
+    try:
+        r = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout_s)
+        return r.returncode, r.stdout, r.stderr, False
+    except subprocess.TimeoutExpired:
+        return 0, "", f"timed out after {timeout_s}s", True
+
+
+def run_suite_win(suite, work_root, clang, ver, out_exe, expect, timeout_s):
     src = os.path.join(work_root, "source")
     tst = os.path.join(work_root, "tests")
-    service_sources = [
+    env = os.environ.copy()
+    env["PATH"] = os.path.dirname(clang) + os.pathsep + env.get("PATH", "")
+
+    if suite == "win_sim":
+        service_sources = [
+            os.path.join(src, name) for name in (
+                "app_shared.cpp", "config_utils.cpp", "config_text_utils.cpp",
+                "fan_curve.cpp", "ssp_glue.cpp", "process_hardening.cpp",
+                "service_acl.cpp", "service_path_chain.cpp",
+                "service_acl_handle.cpp", "service_install_location.cpp",
+                "service_acl_claim.cpp", "platform_win32.cpp", "vf_backends.cpp",
+            )
+        ]
+        libs = [
+            "-luser32", "-lgdi32", "-ladvapi32", "-lshell32", "-lole32",
+            "-lwtsapi32", "-luserenv", "-luuid", "-ldbghelp", "-lversion",
+            "-lcomctl32", "-lsetupapi", "-lcfgmgr32", "-lbcrypt", "-lwinhttp",
+        ]
+        cmd = [
+            clang, "-std=c++17", "-O1", "-DNDEBUG",
+            "-DGREEN_CURVE_SERVICE_BINARY=1",
+            f'-DAPP_VERSION="{ver}"', "-DAPP_BUILD_NUMBER=1",
+            "-fno-exceptions", "-fno-rtti",
+            f"-I{src}", f"-I{tst}",
+            "-o", out_exe,
+            os.path.join(tst, "windows_full_sim_fixture.cpp"),
+            *service_sources, *libs,
+        ]
+    elif suite == "win_reg":
+        probe = os.path.join(work_root, "sim_world_probe.cpp")
+        with open(probe, "w", encoding="utf-8") as fh:
+            fh.write('#include <cstdio>\nint run_sim_virtual_world_tests();\n'
+                     'int main(){ int rc = run_sim_virtual_world_tests(); '
+                     'if(rc) std::fprintf(stderr,"rc=%d\\n",rc); return rc; }\n')
+        cmd = [
+            clang, "-std=c++17", "-O1", "-DNDEBUG",
+            f'-DAPP_VERSION="{ver}"', "-DAPP_BUILD_NUMBER=1",
+            "-fno-exceptions", "-fno-rtti",
+            f"-I{src}", f"-I{tst}",
+            "-o", out_exe, probe,
+            os.path.join(tst, "sim_virtual_world_tests.cpp"),
+            os.path.join(src, "fan_curve.cpp"),
+            os.path.join(src, "config_text_utils.cpp"),
+            os.path.join(src, "vf_backends.cpp"),
+        ]
+    elif suite == "exit_test":
+        probe = os.path.join(work_root, "exit_probe.cpp")
+        with open(probe, "w", encoding="utf-8") as fh:
+            fh.write('#include <cstdio>\n#undef _WIN32\n'
+                     '#define GREEN_CURVE_POSIX_TEST_ENVIRONMENT_H\n'
+                     '#define GC_TEST_EXIT_ENVIRONMENT_BLOCKED 120\n'
+                     '#include "test_exit_status.h"\n'
+                     'int main(){ return (gc_test_exit_code(15616)==0 || gc_test_exit_code(15872)==0) ? 1 : 0; }\n')
+        cmd = [clang, "-std=c++17", "-O1", f"-I{tst}", "-o", out_exe, probe]
+    else:
+        return "UNSUPPORTED", f"unknown win suite {suite}"
+
+    rc, out, err, timed = run_bounded(cmd, work_root, env, timeout_s)
+    if timed:
+        return "TIMEOUT", "compile timeout"
+    if rc != 0:
+        return "COMPILE_FAIL", err[-300:]
+    rc, out, err, timed = run_bounded([out_exe], work_root, env, timeout_s)
+    if timed:
+        return "TIMEOUT", f"run timeout ({timeout_s}s)"
+    return classify_run(rc, out, err, expect)
+
+
+def run_suite_linux(suite, work_root, clang, ver, out_exe, expect, timeout_s):
+    src = os.path.join(work_root, "source")
+    tst = os.path.join(work_root, "tests")
+    env = os.environ.copy()
+    common_src = [
         os.path.join(src, name) for name in (
-            "app_shared.cpp", "config_utils.cpp", "config_text_utils.cpp",
-            "fan_curve.cpp", "ssp_glue.cpp", "process_hardening.cpp",
-            "service_acl.cpp", "service_path_chain.cpp",
-            "service_acl_handle.cpp", "service_install_location.cpp",
-            "service_acl_claim.cpp", "platform_win32.cpp", "vf_backends.cpp",
+            "fan_curve.cpp", "config_text_utils.cpp", "app_shared.cpp",
+            "vf_backends.cpp", "platform_posix.cpp",
         )
     ]
-    libs = [
-        "-luser32", "-lgdi32", "-ladvapi32", "-lshell32", "-lole32",
-        "-lwtsapi32", "-luserenv", "-luuid", "-ldbghelp", "-lversion",
-        "-lcomctl32", "-lsetupapi", "-lcfgmgr32", "-lbcrypt", "-lwinhttp",
-    ]
-    cmd = [
-        clang, "-std=c++17", "-O1", "-DNDEBUG",
-        "-DGREEN_CURVE_SERVICE_BINARY=1",
-        f'-DAPP_VERSION="{ver}"', "-DAPP_BUILD_NUMBER=1",
-        "-fno-exceptions", "-fno-rtti",
-        f"-I{src}", f"-I{tst}",
-        "-o", out_exe,
-        os.path.join(tst, "windows_full_sim_fixture.cpp"),
-        *service_sources, *libs,
-    ]
-    comp = subprocess.run(cmd, cwd=work_root, capture_output=True, text=True)
-    if comp.returncode != 0:
-        return "COMPILE_FAIL", comp.stderr[-400:]
-    env = os.environ.copy()
-    env["PATH"] = os.path.dirname(clang) + os.pathsep + env.get("PATH", "")
-    run = subprocess.run([out_exe], cwd=work_root, env=env, capture_output=True, text=True)
-    if run.returncode != 0:
-        return "KILLED", f"exit={run.returncode}"
-    return "SURVIVED", "passed"
+    if suite == "linux_sim":
+        cmd = [
+            clang, "-std=c++17", "-O1", "-fno-exceptions", "-fno-rtti",
+            f'-DAPP_VERSION="{ver}"', "-DAPP_BUILD_NUMBER=1",
+            f"-I{src}", f"-I{tst}",
+            "-o", out_exe,
+            os.path.join(tst, "linux_full_sim_fixture.cpp"),
+            *common_src, "-pthread", "-ldl",
+        ]
+    elif suite == "linux_commit_rb":
+        probe = os.path.join(work_root, "lnx_crb_probe.cpp")
+        with open(probe, "w", encoding="utf-8") as fh:
+            fh.write('#include <cstdio>\n'
+                     'int run_linux_daemon_commit_rollback_tests();\n'
+                     'int run_linux_nvml_lifetime_tests();\n'
+                     'int main(){ int r1 = run_linux_daemon_commit_rollback_tests();'
+                     ' int r2 = run_linux_nvml_lifetime_tests();'
+                     ' int rc = r1 ? r1 : r2;'
+                     ' if(rc) std::fprintf(stderr,"rc=%d\\n",rc); return rc; }\n')
+        cmd = [
+            clang, "-std=c++17", "-O1", "-fno-exceptions", "-fno-rtti",
+            f'-DAPP_VERSION="{ver}"', "-DAPP_BUILD_NUMBER=1",
+            f"-I{src}", f"-I{tst}",
+            "-o", out_exe, probe,
+            os.path.join(tst, "linux_daemon_commit_rollback_tests.cpp"),
+            os.path.join(tst, "linux_nvml_lifetime_tests.cpp"),
+            *common_src, "-pthread", "-ldl",
+        ]
+    else:
+        return "UNSUPPORTED", f"unknown linux suite {suite}"
 
-
-def compile_and_run_sim_world(work_root, clang, ver, out_exe):
-    src = os.path.join(work_root, "source")
-    tst = os.path.join(work_root, "tests")
-    probe = os.path.join(work_root, "sim_world_probe.cpp")
-    with open(probe, "w", encoding="utf-8") as fh:
-        fh.write('#include <cstdio>\nint run_sim_virtual_world_tests();\n'
-                 'int main(){ int rc = run_sim_virtual_world_tests(); '
-                 'if(rc) std::fprintf(stderr,"rc=%d\\n",rc); return rc; }\n')
-    cmd = [
-        clang, "-std=c++17", "-O1", "-DNDEBUG",
-        f'-DAPP_VERSION="{ver}"', "-DAPP_BUILD_NUMBER=1",
-        "-fno-exceptions", "-fno-rtti",
-        f"-I{src}", f"-I{tst}",
-        "-o", out_exe, probe,
-        os.path.join(tst, "sim_virtual_world_tests.cpp"),
-        os.path.join(src, "fan_curve.cpp"),
-        os.path.join(src, "config_text_utils.cpp"),
-        os.path.join(src, "vf_backends.cpp"),
-    ]
-    comp = subprocess.run(cmd, cwd=work_root, capture_output=True, text=True)
-    if comp.returncode != 0:
-        return "COMPILE_FAIL", comp.stderr[-400:]
-    env = os.environ.copy()
-    env["PATH"] = os.path.dirname(clang) + os.pathsep + env.get("PATH", "")
-    run = subprocess.run([out_exe], cwd=work_root, env=env, capture_output=True, text=True)
-    if run.returncode != 0:
-        return "KILLED", f"exit={run.returncode}"
-    return "SURVIVED", "passed"
-
-
-def compile_and_run_exit_test(work_root, clang, ver, out_exe):
-    tst = os.path.join(work_root, "tests")
-    probe = os.path.join(work_root, "exit_probe.cpp")
-    with open(probe, "w", encoding="utf-8") as fh:
-        fh.write('#include <cstdio>\n#undef _WIN32\n'
-                 '#define GREEN_CURVE_POSIX_TEST_ENVIRONMENT_H\n'
-                 '#define GC_TEST_EXIT_ENVIRONMENT_BLOCKED 120\n'
-                 '#include "test_exit_status.h"\n'
-                 'int main(){ return (gc_test_exit_code(15616)==0 || gc_test_exit_code(15872)==0) ? 1 : 0; }\n')
-    cmd = [clang, "-std=c++17", "-O1", f"-I{tst}", "-o", out_exe, probe]
-    comp = subprocess.run(cmd, cwd=work_root, capture_output=True, text=True)
-    if comp.returncode != 0:
-        return "COMPILE_FAIL", comp.stderr[-400:]
-    env = os.environ.copy()
-    env["PATH"] = os.path.dirname(clang) + os.pathsep + env.get("PATH", "")
-    run = subprocess.run([out_exe], cwd=work_root, env=env, capture_output=True, text=True)
-    return ("KILLED", f"exit={run.returncode}") if run.returncode != 0 else ("SURVIVED", "passed")
+    rc, out, err, timed = run_bounded(cmd, work_root, env, timeout_s)
+    if timed:
+        return "TIMEOUT", "compile timeout"
+    if rc != 0:
+        return "COMPILE_FAIL", err[-300:]
+    rc, out, err, timed = run_bounded([out_exe], work_root, env, timeout_s)
+    if timed:
+        return "TIMEOUT", f"run timeout ({timeout_s}s)"
+    return classify_run(rc, out, err, expect)
 
 
 def main():
-    if sys.platform != "win32":
-        print("sim_mutation_check: currently targets native Windows pinned llvm-mingw toolchain")
-        return 0
-    clang = find_win_clang()
-    if not clang:
-        print("ERROR: pinned llvm-mingw clang++ not found", file=sys.stderr)
-        return 2
-    ver = read_version()
-    survived = 0
-    killed = 0
-    errors = 0
-
+    plat = "win" if sys.platform == "win32" else ("linux" if sys.platform.startswith("linux") else "other")
+    timeout_s = 120
     only = set()
     for arg in sys.argv[1:]:
         if arg.startswith("--only="):
             only.update(x.strip() for x in arg[7:].split(",") if x.strip())
-    selected = [m for m in MUTATIONS if not only or m["id"] in only]
-    if not selected:
-        print("ERROR: --only matched no mutations", file=sys.stderr)
+        elif arg.startswith("--platform="):
+            plat = arg.split("=", 1)[1].strip()
+        elif arg.startswith("--timeout="):
+            timeout_s = int(arg.split("=", 1)[1].strip())
+
+    if plat == "win":
+        if sys.platform != "win32":
+            print("UNSUPPORTED: Windows mutation run requested on non-Windows host", file=sys.stderr)
+            return 2
+        clang = find_pinned_win_clang()
+        if not clang:
+            print("ERROR: pinned llvm-mingw/bin/clang++.exe not found (refusing global fallback)", file=sys.stderr)
+            return 2
+        allowed_suites = {"win_sim", "win_reg", "exit_test"}
+        runner = run_suite_win
+    elif plat == "linux":
+        if not sys.platform.startswith("linux"):
+            print("UNSUPPORTED: Linux mutation run requested on non-Linux host", file=sys.stderr)
+            return 2
+        clang = find_linux_clang()
+        if not clang:
+            print("ERROR: clang++ not found on Linux host", file=sys.stderr)
+            return 2
+        allowed_suites = {"linux_sim", "linux_commit_rb"}
+        runner = run_suite_linux
+    else:
+        print(f"UNSUPPORTED: platform '{plat}' is not supported by sim_mutation_check", file=sys.stderr)
         return 2
+
+    selected = [m for m in MUTATIONS if m["suite"] in allowed_suites and (not only or m["id"] in only)]
+    if not selected:
+        print(f"ERROR: no mutations matched platform={plat} only={sorted(only)}", file=sys.stderr)
+        return 2
+
+    ver = read_version()
+    needed_suites = sorted({m["suite"] for m in selected})
+    killed = survived = unrelated = errors = 0
 
     with tempfile.TemporaryDirectory(prefix="gc_sim_mut_") as work:
         shutil.copytree(SOURCE_DIR, os.path.join(work, "source"))
         shutil.copytree(TESTS_DIR, os.path.join(work, "tests"))
 
-        if not only:
-            # Baseline sanity check: unmutated win_sim and win_reg must pass!
-            st, info = compile_and_run_sim_world(work, clang, ver, os.path.join(work, "base_world.exe"))
+        # MANDATORY passing unmodified baseline for EVERY suite we will score (even with --only!).
+        for suite in needed_suites:
+            base_exe = os.path.join(work, f"base_{suite}" + (".exe" if plat == "win" else ""))
+            st, info = runner(suite, work, clang, ver, base_exe, (), timeout_s)
             if st != "SURVIVED":
-                print(f"BASELINE sim_world FAILED ({st}): {info}", file=sys.stderr)
+                print(f"BASELINE FAILED [{suite}] ({st}): {info}", file=sys.stderr)
                 return 2
-            st2, info2 = compile_and_run_win_sim(work, clang, ver, os.path.join(work, "base_win_sim.exe"))
-            if st2 != "SURVIVED":
-                print(f"BASELINE win_sim FAILED ({st2}): {info2}", file=sys.stderr)
-                return 2
+            print(f"[BASELINE OK] {suite}")
 
         for mut in selected:
-            target = os.path.join(work, mut["file"].replace("/", os.sep))
-            with open(target, "r", encoding="utf-8", errors="replace") as fh:
-                orig = fh.read()
-            pairs = mut.get("edits") or ((mut["old"], mut["new"]),)
-            mutated = orig
+            raw_edits = mut.get("edits") or ((mut["old"], mut["new"]),)
+            norm_edits = [
+                e if len(e) == 3 else (mut["file"], e[0], e[1])
+                for e in raw_edits
+            ]
+            originals = {}
+            updated = {}
             anchor_ok = True
-            for old_txt, new_txt in pairs:
-                if mutated.count(old_txt) != 1:
-                    print(f"[ERROR] {mut['id']}: anchor matched {mutated.count(old_txt)} times in {mut['file']}")
+            for rel_file, old_txt, new_txt in norm_edits:
+                target = os.path.join(work, rel_file.replace("/", os.sep))
+                if target not in originals:
+                    with open(target, "r", encoding="utf-8", errors="replace") as fh:
+                        originals[target] = fh.read()
+                    updated[target] = originals[target]
+                cnt = updated[target].count(old_txt)
+                if cnt != 1:
+                    print(f"[ERROR] {mut['id']}: anchor matched {cnt} times in {rel_file}")
                     errors += 1
                     anchor_ok = False
                     break
-                mutated = mutated.replace(old_txt, new_txt, 1)
+                updated[target] = updated[target].replace(old_txt, new_txt, 1)
             if not anchor_ok:
                 continue
-            with open(target, "w", encoding="utf-8") as fh:
-                fh.write(mutated)
-            try:
-                exe = os.path.join(work, mut["id"] + ".exe")
-                if mut["suite"] == "win_sim":
-                    status, detail = compile_and_run_win_sim(work, clang, ver, exe)
-                elif mut["suite"] == "win_reg":
-                    status, detail = compile_and_run_sim_world(work, clang, ver, exe)
-                else:
-                    status, detail = compile_and_run_exit_test(work, clang, ver, exe)
-            finally:
+            for target, content in updated.items():
                 with open(target, "w", encoding="utf-8") as fh:
-                    fh.write(orig)
+                    fh.write(content)
+            try:
+                exe = os.path.join(work, mut["id"] + (".exe" if plat == "win" else ""))
+                status, detail = runner(mut["suite"], work, clang, ver, exe, mut["expect"], timeout_s)
+            finally:
+                for target, content in originals.items():
+                    with open(target, "w", encoding="utf-8") as fh:
+                        fh.write(content)
             print(f"[{status}] {mut['id']}: {mut['desc']} ({detail})")
             if status == "KILLED":
                 killed += 1
             elif status == "SURVIVED":
                 survived += 1
+            elif status == "UNRELATED_FAIL":
+                unrelated += 1
             else:
                 errors += 1
 
-    print(f"Mutation summary: {killed} killed, {survived} survived, {errors} errors (total={len(selected)})")
-    return 1 if (survived > 0 or errors > 0) else 0
+    print(f"Mutation summary ({plat}): {killed} killed, {survived} survived, "
+          f"{unrelated} unrelated, {errors} errors (total={len(selected)})")
+    return 1 if (survived > 0 or unrelated > 0 or errors > 0) else 0
 
 
 if __name__ == "__main__":

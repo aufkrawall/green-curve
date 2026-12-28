@@ -137,16 +137,19 @@ inline int sim_clock_gettime(clockid_t clockId, struct timespec* ts) {
     return 0;
 }
 
+inline int sim_mutex_lock(pthread_mutex_t* m);
+inline int sim_mutex_unlock(pthread_mutex_t* m);
+
 inline int sim_cond_wait(pthread_cond_t*, pthread_mutex_t* callerMutex) {
     // Release caller's wake mutex (g_fanWakeMutex) while paused so main thread
     // can call wake_fan_runtime() or apply requests without deadlocking.
-    pthread_mutex_unlock(callerMutex);
+    sim_mutex_unlock(callerMutex);
     WorkerLockstep& s = scheduler();
     pthread_mutex_lock(&s.mu);
     if (s.wakePending) {
         s.wakePending = false;
         pthread_mutex_unlock(&s.mu);
-        pthread_mutex_lock(callerMutex);
+        sim_mutex_lock(callerMutex);
         return 0;
     }
     s.workerPaused = true;
@@ -159,7 +162,7 @@ inline int sim_cond_wait(pthread_cond_t*, pthread_mutex_t* callerMutex) {
     s.workerPaused = false;
     s.wakePending = false;
     pthread_mutex_unlock(&s.mu);
-    pthread_mutex_lock(callerMutex);
+    sim_mutex_lock(callerMutex);
     return 0;
 }
 
@@ -168,7 +171,7 @@ inline int sim_cond_timedwait(pthread_cond_t*, pthread_mutex_t* callerMutex,
     const unsigned long long deadlineMs =
         (unsigned long long)deadline->tv_sec * 1000ull +
         (unsigned long long)(deadline->tv_nsec / 1000000L);
-    pthread_mutex_unlock(callerMutex);
+    sim_mutex_unlock(callerMutex);
     WorkerLockstep& s = scheduler();
     gc_sim::VirtualOsWorld* w = gc_sim::active_world();
     pthread_mutex_lock(&s.mu);
@@ -176,14 +179,14 @@ inline int sim_cond_timedwait(pthread_cond_t*, pthread_mutex_t* callerMutex,
         if (s.stopRequested) {
             s.workerPaused = false;
             pthread_mutex_unlock(&s.mu);
-            pthread_mutex_lock(callerMutex);
+            sim_mutex_lock(callerMutex);
             return 0;
         }
         if (s.wakePending) {
             s.wakePending = false;
             s.workerPaused = false;
             pthread_mutex_unlock(&s.mu);
-            pthread_mutex_lock(callerMutex);
+            sim_mutex_lock(callerMutex);
             return 0;
         }
         const unsigned long long nowMs = w ? w->monotonicMs : deadlineMs;
@@ -192,7 +195,7 @@ inline int sim_cond_timedwait(pthread_cond_t*, pthread_mutex_t* callerMutex,
             ++s.ticksExecuted;
             s.workerPaused = false;
             pthread_mutex_unlock(&s.mu);
-            pthread_mutex_lock(callerMutex);
+            sim_mutex_lock(callerMutex);
             return ETIMEDOUT;
         }
         if (w && s.budgetUntilMs > nowMs) {
@@ -219,13 +222,76 @@ inline void linux_check_disk(const char* op) {
     }
 }
 
+inline pthread_mutex_t*& tracked_daemon_lock_ptr() {
+    static pthread_mutex_t* p = nullptr;
+    return p;
+}
+
+inline pthread_mutex_t*& tracked_fan_wake_lock_ptr() {
+    static pthread_mutex_t* p = nullptr;
+    return p;
+}
+
+struct TlsLockStack {
+    int items[16] = {};
+    int depth = 0;
+};
+
+inline TlsLockStack& tls_lock_stack() {
+    static thread_local TlsLockStack s;
+    return s;
+}
+
 inline int sim_mutex_lock(pthread_mutex_t* m) {
     const int rc = ::pthread_mutex_lock(m);
+    if (rc == 0) {
+        if (gc_sim::VirtualOsWorld* w = gc_sim::active_world()) {
+            int id = 0;
+            if (m && m == tracked_daemon_lock_ptr()) id = (int)gc_sim::SIM_LOCK_DAEMON;
+            else if (m && m == tracked_fan_wake_lock_ptr()) id = (int)gc_sim::SIM_LOCK_FAN_WAKE;
+            if (id != 0) {
+                TlsLockStack& st = tls_lock_stack();
+                for (int i = 0; i < st.depth; ++i) {
+                    if (st.items[i] > id) {
+                        ++w->lockOracle.inversionCount;
+                        char buf[192] = {};
+                        std::snprintf(buf, sizeof(buf),
+                                      "linux lock-order inversion: acquiring lock %d while holding lock %d",
+                                      id, st.items[i]);
+                        w->lockOracle.note_violation(buf);
+                        break;
+                    }
+                }
+                if (st.depth < 16) st.items[st.depth++] = id;
+            }
+        }
+    }
     return rc;
 }
 
 inline int sim_mutex_unlock(pthread_mutex_t* m) {
+    int id = 0;
+    if (m && m == tracked_daemon_lock_ptr()) id = (int)gc_sim::SIM_LOCK_DAEMON;
+    else if (m && m == tracked_fan_wake_lock_ptr()) id = (int)gc_sim::SIM_LOCK_FAN_WAKE;
+    if (id != 0) {
+        TlsLockStack& st = tls_lock_stack();
+        for (int i = st.depth - 1; i >= 0; --i) {
+            if (st.items[i] == id) {
+                for (int j = i; j + 1 < st.depth; ++j) st.items[j] = st.items[j + 1];
+                --st.depth;
+                break;
+            }
+        }
+    }
     return ::pthread_mutex_unlock(m);
+}
+
+inline void sim_pl_mutex_lock(pthread_mutex_t* m) {
+    (void)sim_mutex_lock(m);
+}
+
+inline void sim_pl_mutex_unlock(pthread_mutex_t* m) {
+    (void)sim_mutex_unlock(m);
 }
 
 inline PlLib sim_open_driver_library(int kind) {
@@ -486,7 +552,15 @@ int linux_fan_ownership_marker_load(const char*, LinuxFanOwnershipMarker* marker
 #define pthread_cond_wait linux_sim_rt::sim_cond_wait
 #define pthread_cond_timedwait linux_sim_rt::sim_cond_timedwait
 #define pthread_cond_broadcast linux_sim_rt::sim_cond_broadcast
+#define pl_mutex_lock linux_sim_rt::sim_pl_mutex_lock
+#define pl_mutex_unlock linux_sim_rt::sim_pl_mutex_unlock
+#define pthread_mutex_lock linux_sim_rt::sim_mutex_lock
+#define pthread_mutex_unlock linux_sim_rt::sim_mutex_unlock
 #include "linux_daemon.cpp"
+#undef pthread_mutex_unlock
+#undef pthread_mutex_lock
+#undef pl_mutex_unlock
+#undef pl_mutex_lock
 #undef pthread_cond_broadcast
 #undef pthread_cond_timedwait
 #undef pthread_cond_wait
@@ -517,7 +591,7 @@ struct SimDaemonHost {
         g_driver = LinuxDriverContext{};
         g_daemonAdmissionTable = ServiceIpcAdmissionTable{};
         g_daemonAdmissionTable.reset(world.monotonicMs);
-        g_daemonFanFaultSerial = 0;
+        *linux_daemon_fan_fault_serial_ptr() = 0;
         g_lbDebug = false;
         g_running = 0;
         ctl = LinuxGpuController{};
@@ -535,6 +609,8 @@ struct SimDaemonHost {
             pl_mutex_init(&g_lock);
             daemonLockInitialized = true;
         }
+        linux_sim_rt::tracked_daemon_lock_ptr() = &g_lock;
+        linux_sim_rt::tracked_fan_wake_lock_ptr() = &g_fanWakeMutex;
         g_running = 1;
         char err[256] = {};
         if (linux_backend_init(&ctl.gpu, &g_driver, nullptr, err, sizeof(err))) {
@@ -716,11 +792,24 @@ struct SimDaemonHost {
 
     bool verify_oracles(unsigned int gpuIdx, int maxSafeTempC, const char* ctx,
                         gc_sim::SimViolation& v) {
-        if (!gc_sim::oracle_check_thermal_safety(world.gpus[gpuIdx], maxSafeTempC, ctx, v))
+        if (!gc_sim::oracle_check_lock_order(world.lockOracle, ctx, v)) return false;
+        ServiceResponse snap = get_snapshot();
+        gc_sim::ThermalOraclePolicy tp{};
+        tp.maxSafeTempC = maxSafeTempC;
+        tp.requireFaultOnAllDead = true;
+        tp.faultPublished = (snap.snapshot.fanFault.kind != SERVICE_FAN_FAULT_NONE);
+        if (!gc_sim::oracle_check_thermal_safety_ex(world.gpus[gpuIdx], tp, ctx, v))
             return false;
+        if (!world.gpus[gpuIdx].sensorFrozen && world.gpus[gpuIdx].profile.fanCount > 0) {
+            const int maxDriftC = world.gpus[gpuIdx].sensorLagTauMs > 0 ? 35 : 8;
+            if (!gc_sim::oracle_check_sensor_plausibility(
+                    world.gpus[gpuIdx], world.gpus[gpuIdx].reported_sensor_temp_c(),
+                    maxDriftC, ctx, v)) {
+                return false;
+            }
+        }
         if (!gc_sim::oracle_check_no_overdrive(world.gpus[gpuIdx], ctx, v))
             return false;
-        ServiceResponse snap = get_snapshot();
         const bool intentMatches = ctl.hasActiveDesired &&
             linux_gpu_identity_matches(&ctl.activeTarget, &ctl.gpu.selectedGpu);
         const bool runtimeActive = linux_daemon_fan_runtime_active(

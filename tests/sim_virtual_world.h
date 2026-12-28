@@ -136,6 +136,12 @@ struct VirtualGpuDevice {
     unsigned long long windowAbove85CMs = 0;
     unsigned long long windowAbove92CMs = 0;
     unsigned long long windowElapsedMs = 0;
+    // Excursion-time cooling snapshots so post-recovery fan state cannot erase
+    // evidence of an unsafe thermal period (Finding N).
+    bool windowExcursionUnderCooling = false;
+    bool windowExcursionAllFansHealthy = false;
+    bool windowExcursionAllFansSeized = false;
+    int windowExcursionMinHealthyPct = 100;
     int totalHardwareWrites = 0;
     int vfWriteCount = 0;
     int scalarGpuWriteCount = 0;
@@ -150,6 +156,10 @@ struct VirtualGpuDevice {
         windowAbove85CMs = 0;
         windowAbove92CMs = 0;
         windowElapsedMs = 0;
+        windowExcursionUnderCooling = false;
+        windowExcursionAllFansHealthy = false;
+        windowExcursionAllFansSeized = false;
+        windowExcursionMinHealthyPct = 100;
     }
 
     void init(const SimGpuProfile& prof, int initialTempC = 38, int ambientC = 25) {
@@ -438,6 +448,35 @@ struct VirtualGpuDevice {
             if (gpuTempMilliC >= 85000) {
                 timeAbove85CMs += stepMs;
                 windowAbove85CMs += stepMs;
+                if (profile.fanCount > 0 && !profile.fanCountRefused) {
+                    int h = 0, seized = 0, under = 0, minPct = 100;
+                    for (unsigned int i = 0; i < profile.fanCount && i < MAX_GPU_FANS; ++i) {
+                        const VirtualFanState& f = fans[i];
+                        if (f.seized) { ++seized; continue; }
+                        const bool isAuto = (f.policy == NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW);
+                        const int pct = isAuto ? 100 : (int)f.targetDutyPct;
+                        if (f.writeRefused && !isAuto && pct < 85) {
+                            ++under;
+                            if (pct < minPct) minPct = pct;
+                            continue;
+                        }
+                        ++h;
+                        if (!isAuto && pct < 85) {
+                            ++under;
+                            if (pct < minPct) minPct = pct;
+                        }
+                    }
+                    if (gpuTempMilliC > 86000) {
+                        if (under > 0) {
+                            windowExcursionUnderCooling = true;
+                            if (minPct < windowExcursionMinHealthyPct)
+                                windowExcursionMinHealthyPct = minPct;
+                        }
+                        if (seized == 0) windowExcursionAllFansHealthy = true;
+                        if (seized >= (int)profile.fanCount) windowExcursionAllFansSeized = true;
+                    }
+                    (void)h;
+                }
             }
             if (gpuTempMilliC >= 92000) {
                 timeAbove92CMs += stepMs;

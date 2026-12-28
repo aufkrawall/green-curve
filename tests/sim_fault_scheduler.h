@@ -59,6 +59,7 @@ struct SimFaultRule {
     int value = 0;                // clamp/stale/contradictory override value
     unsigned int matchedCount = 0;
     unsigned int triggeredCount = 0;
+    unsigned int appliedCount = 0;
 };
 
 struct SimTraceSnapshot {
@@ -105,6 +106,9 @@ struct SimFaultScheduler {
     unsigned int globalSeq = 0;
     int noProgressCount = 0;
     int totalFaultsTriggered = 0;
+    int totalFaultsApplied = 0;
+    int unsupportedFaultCount = 0;
+    char firstUnsupportedFault[96] = {};
     int totalDriverReads = 0;
     int totalDriverWrites = 0;
     int driverCallsWithoutWatchdog = 0;
@@ -112,10 +116,27 @@ struct SimFaultScheduler {
     bool requireWatchdogOnCalls = false;
     int watchdogDepth = 0;
     const volatile long* externalWatchdogDepthPtr = nullptr;
+    const char* externalPhasePtr = nullptr;
     char currentPhase[48] = {};
+    // Deterministic mid-transaction concurrency/interleaving hook (Finding K).
+    void (*onBoundary)(const char* apiName, int gpuIndex, int seq, void* ctx) = nullptr;
+    void* onBoundaryCtx = nullptr;
+    bool inBoundaryHook = false;
+
+    const char* active_phase() const {
+        if (externalPhasePtr && externalPhasePtr[0]) return externalPhasePtr;
+        return currentPhase;
+    }
 
     int current_watchdog_depth() const {
         return externalWatchdogDepthPtr ? (int)(*externalWatchdogDepthPtr) : watchdogDepth;
+    }
+
+    void fire_boundary(const char* apiName, int gpuIndex) {
+        if (!onBoundary || inBoundaryHook) return;
+        inBoundaryHook = true;
+        onBoundary(apiName, gpuIndex, (int)globalSeq, onBoundaryCtx);
+        inBoundaryHook = false;
     }
 
     SimTraceEntry trace[kTraceCapacity] = {};
@@ -178,6 +199,31 @@ struct SimFaultScheduler {
         return r && r->triggeredCount > 0;
     }
 
+    bool rule_applied(int id) const {
+        const SimFaultRule* r = find_rule(id);
+        return r && r->appliedCount > 0;
+    }
+
+    void note_applied(int id) {
+        if (id <= 0) return;
+        for (int i = 0; i < ruleCount; ++i) {
+            if (rules[i].id == id) {
+                ++rules[i].appliedCount;
+                ++totalFaultsApplied;
+                return;
+            }
+        }
+    }
+
+    void note_unsupported(const char* apiName, SimFaultKind kind) {
+        ++unsupportedFaultCount;
+        if (!firstUnsupportedFault[0]) {
+            std::snprintf(firstUnsupportedFault, sizeof(firstUnsupportedFault),
+                          "unsupported fault kind=%u on api=%s",
+                          (unsigned)kind, apiName ? apiName : "<unknown>");
+        }
+    }
+
     unsigned int rule_trigger_count(int id) const {
         const SimFaultRule* r = find_rule(id);
         return r ? r->triggeredCount : 0u;
@@ -204,7 +250,7 @@ struct SimFaultScheduler {
             if (r.fanIndex >= 0 && r.fanIndex != fanIndex) continue;
             if (r.opClass != SIM_FAULT_OP_ANY && r.opClass != opClass) continue;
             if (r.apiName[0] && (!apiName || std::strcmp(r.apiName, apiName) != 0)) continue;
-            if (r.phaseFilter[0] && std::strstr(currentPhase, r.phaseFilter) == nullptr) continue;
+            if (r.phaseFilter[0] && std::strstr(active_phase(), r.phaseFilter) == nullptr) continue;
             if (r.minTimeMs > 0 && nowMs < r.minTimeMs) continue;
             if (r.maxTimeMs > 0 && nowMs > r.maxTimeMs) continue;
 
@@ -246,7 +292,7 @@ struct SimFaultScheduler {
         e.ruleId = fault.ruleId;
         e.watchdogDepth = current_watchdog_depth();
         std::snprintf(e.apiName, sizeof(e.apiName), "%s", apiName ? apiName : "");
-        std::snprintf(e.phase, sizeof(e.phase), "%s", currentPhase);
+        std::snprintf(e.phase, sizeof(e.phase), "%s", active_phase());
         e.post = post;
         traceHead = (traceHead + 1) % kTraceCapacity;
         if (traceCount < kTraceCapacity) ++traceCount;

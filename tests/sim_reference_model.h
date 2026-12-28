@@ -14,6 +14,7 @@
 #define GREEN_CURVE_TESTS_SIM_REFERENCE_MODEL_H
 
 #include "sim_invariants.h"
+#include "fan_runtime_policy.h"
 #include "memory_offset_units.h"
 
 #include <cstdio>
@@ -24,23 +25,37 @@ namespace gc_sim {
 struct RefDomainState {
     bool active = false;
     bool uncertain = false;
+    bool lockedOut = false;
+    bool emergencyFanOnly = false;
+    bool autoRestoreEligible = false;
+    bool faultExpected = false;
     bool hasGpuOffset = false;
     int gpuOffsetMHz = 0;
     int gpuOffsetExcludeLow = 0;
+    int scalarGpuExpectedMHz = 0;
+    int vfGpuExpectedMHz = 0;
     bool hasMemOffset = false;
     int memDisplayMHz = 0;
+    int memEffMHz = 0;
     bool hasPowerLimit = false;
     int powerLimitPct = 100;
+    int powerMw = 0;
     bool hasLock = false;
     int lockMode = LOCK_MODE_NONE;
     int lockCi = -1;
     unsigned int lockMHz = 0;
+    bool expectedPinActive = false;
+    unsigned int expectedPinMaxMHz = 0;
+    bool hasCurvePoint[VF_NUM_POINTS] = {};
+    unsigned int curvePointMHz[VF_NUM_POINTS] = {};
     bool hasFan = false;
     int fanMode = FAN_MODE_AUTO;
     int fanPercent = 0;
     FanCurveConfig fanCurve{};
     unsigned int targetBus = 0;
     unsigned int targetDeviceId = 0;
+    int validOpsAttempted = 0;
+    int validOpsAccepted = 0;
 };
 
 struct RefApplyExpectation {
@@ -63,11 +78,187 @@ inline void ref_model_reset(RefDomainState& m) {
     m = RefDomainState{};
 }
 
+// Record a successful Apply into the independent persistent reference state.
+inline void ref_model_record_success(RefDomainState& m,
+                                     const VirtualGpuDevice& gpu,
+                                     const DesiredSettings& req,
+                                     bool replaceIntent,
+                                     bool resetOc) {
+    ++m.validOpsAccepted;
+    if (replaceIntent) {
+        const int att = m.validOpsAttempted;
+        const int acc = m.validOpsAccepted;
+        m = RefDomainState{};
+        m.validOpsAttempted = att;
+        m.validOpsAccepted = acc;
+    }
+    if (resetOc) {
+        m.hasGpuOffset = false; m.gpuOffsetMHz = 0; m.gpuOffsetExcludeLow = 0;
+        m.scalarGpuExpectedMHz = 0; m.vfGpuExpectedMHz = 0;
+        m.hasLock = false; m.lockMode = LOCK_MODE_NONE; m.lockCi = -1; m.lockMHz = 0;
+        m.expectedPinActive = false; m.expectedPinMaxMHz = 0;
+        std::memset(m.hasCurvePoint, 0, sizeof(m.hasCurvePoint));
+        std::memset(m.curvePointMHz, 0, sizeof(m.curvePointMHz));
+    }
+    m.active = true;
+    m.uncertain = false;
+    m.lockedOut = false;
+    m.emergencyFanOnly = false;
+    m.autoRestoreEligible = true;
+    m.faultExpected = false;
+    m.targetBus = gpu.profile.pciBus;
+    m.targetDeviceId = gpu.profile.deviceId;
+    if (req.hasGpuOffset) {
+        m.hasGpuOffset = true;
+        m.gpuOffsetMHz = req.gpuOffsetMHz;
+        m.gpuOffsetExcludeLow = req.gpuOffsetExcludeLowCount;
+        const bool inVf = !gpu.profile.separateNvmlGraphicsScalar ||
+                          req.gpuOffsetExcludeLowCount > 0 || req.hasLock;
+        m.scalarGpuExpectedMHz = inVf ? 0 : req.gpuOffsetMHz;
+        m.vfGpuExpectedMHz = inVf ? req.gpuOffsetMHz : 0;
+    }
+    if (req.hasMemOffset) {
+        m.hasMemOffset = true;
+        m.memDisplayMHz = req.memOffsetMHz;
+        m.memEffMHz = req.memOffsetMHz * 2;
+    }
+    if (req.hasPowerLimit && gpu.profile.powerSupported) {
+        m.hasPowerLimit = true;
+        m.powerLimitPct = req.powerLimitPct;
+        long long mw = ((long long)gpu.profile.powerDefaultMw * (long long)req.powerLimitPct) / 100LL;
+        if (mw < (long long)gpu.profile.powerMinMw) mw = gpu.profile.powerMinMw;
+        if (mw > (long long)gpu.profile.powerMaxMw) mw = gpu.profile.powerMaxMw;
+        m.powerMw = (int)mw;
+    }
+    for (int ci = 0; ci < VF_NUM_POINTS; ++ci) {
+        if (req.hasCurvePoint[ci]) {
+            m.hasCurvePoint[ci] = true;
+            m.curvePointMHz[ci] = req.curvePointMHz[ci];
+        }
+    }
+    if (req.hasLock) {
+        m.hasLock = (req.lockMode != LOCK_MODE_NONE);
+        m.lockMode = req.lockMode;
+        m.lockCi = req.lockCi;
+        m.lockMHz = req.lockMHz;
+        m.expectedPinActive = (req.lockMode == LOCK_MODE_HARD && gpu.profile.supportsHardPin);
+        m.expectedPinMaxMHz = m.expectedPinActive ? req.lockMHz : 0u;
+    }
+    if (req.hasFan && gpu.profile.fanCount > 0 && !gpu.profile.fanCountRefused) {
+        m.hasFan = true;
+        m.fanMode = req.fanAuto ? FAN_MODE_AUTO : req.fanMode;
+        m.fanPercent = m.fanMode == FAN_MODE_FIXED ? req.fanPercent : 0;
+        if (m.fanMode == FAN_MODE_CURVE) m.fanCurve = req.fanCurve;
+    }
+}
+
+// Record a failed Apply/Reset into the persistent reference model.
+// On Windows (retireNonFanOnRollback=true), rolled-back tuning intent MUST be
+// retired even when emergency fan ownership is kept!
+inline void ref_model_record_failure(RefDomainState& m,
+                                     bool writeAttempted,
+                                     bool rollbackVerified,
+                                     bool emergencyFanKept,
+                                     bool retireNonFanOnRollback) {
+    if (!writeAttempted) return; // Pre-write refusal leaves prior state intact.
+    m.lockedOut = true;
+    m.autoRestoreEligible = false;
+    if (!rollbackVerified) {
+        m.uncertain = true;
+        m.faultExpected = emergencyFanKept;
+        return;
+    }
+    if (retireNonFanOnRollback) {
+        const int att = m.validOpsAttempted;
+        const int acc = m.validOpsAccepted;
+        const unsigned int bus = m.targetBus;
+        const unsigned int dev = m.targetDeviceId;
+        m = RefDomainState{};
+        m.validOpsAttempted = att;
+        m.validOpsAccepted = acc;
+        m.lockedOut = true;
+        m.targetBus = bus;
+        m.targetDeviceId = dev;
+        if (emergencyFanKept) {
+            m.active = true;
+            m.emergencyFanOnly = true;
+            m.faultExpected = true;
+            m.hasFan = true;
+            m.fanMode = FAN_MODE_FIXED;
+            m.fanPercent = FAN_RUNTIME_EMERGENCY_PERCENT;
+        }
+    }
+}
+
+// Verify the persistent model agrees with internal active desired state,
+// preventing silent resurrection of rolled-back tuning intent (Finding C).
+inline bool ref_model_verify_retired_intent(const RefDomainState& m,
+                                            bool internalHasActive,
+                                            const DesiredSettings& internalActive,
+                                            const char* ctx,
+                                            SimViolation& out) {
+    if (m.emergencyFanOnly) {
+        if (!internalHasActive || !internalActive.hasFan ||
+            internalActive.hasGpuOffset || internalActive.hasMemOffset ||
+            internalActive.hasPowerLimit || internalActive.hasLock) {
+            char buf[256] = {};
+            std::snprintf(buf, sizeof(buf),
+                          "ref retired-intent violation: active=%d fan=%d gpu=%d mem=%d pwr=%d lock=%d",
+                          internalHasActive ? 1 : 0, internalActive.hasFan ? 1 : 0,
+                          internalActive.hasGpuOffset ? 1 : 0, internalActive.hasMemOffset ? 1 : 0,
+                          internalActive.hasPowerLimit ? 1 : 0, internalActive.hasLock ? 1 : 0);
+            out.fail(15564, buf, ctx);
+            return false;
+        }
+    }
+    if (!m.hasGpuOffset && internalHasActive && internalActive.hasGpuOffset) {
+        out.fail(15565, "ref model violation: rolled-back/absent GPU offset resurrected in activeDesired", ctx);
+        return false;
+    }
+    if (!m.hasPowerLimit && internalHasActive && internalActive.hasPowerLimit) {
+        out.fail(15566, "ref model violation: rolled-back/absent power limit resurrected in activeDesired", ctx);
+        return false;
+    }
+    return true;
+}
+
+// Reject excessive silent refusals of valid operations in random walks.
+inline bool ref_model_check_acceptance_rate(const RefDomainState& m,
+                                            const char* ctx,
+                                            SimViolation& out) {
+    if (m.validOpsAttempted >= 10 && m.validOpsAccepted * 2 < m.validOpsAttempted) {
+        char buf[256] = {};
+        std::snprintf(buf, sizeof(buf),
+                      "ref acceptance rate too low: accepted=%d/%d valid ops",
+                      m.validOpsAccepted, m.validOpsAttempted);
+        out.fail(15567, buf, ctx);
+        return false;
+    }
+    return true;
+}
+
+// Verify hardware registers after a failed pre-write rejection (zero writes).
+inline bool ref_verify_prewrite_refusal(int writesBefore,
+                                        int writesAfter,
+                                        const char* ctx,
+                                        SimViolation& out) {
+    if (writesAfter != writesBefore) {
+        char buf[256] = {};
+        std::snprintf(buf, sizeof(buf),
+                      "ref pre-write refusal mutated hardware: +%d write(s)",
+                      writesAfter - writesBefore);
+        out.fail(15568, buf, ctx);
+        return false;
+    }
+    return true;
+}
+
 // Compute expected hardware registers after a successful Apply without calling
 // any production planner or apply function.
 inline RefApplyExpectation ref_compute_expectation(
     const VirtualGpuDevice& gpu,
-    const DesiredSettings& req) {
+    const DesiredSettings& req,
+    const RefDomainState* priorState = nullptr) {
     RefApplyExpectation e{};
     e.validOk = true;
     if (req.hasMemOffset) {
@@ -96,12 +287,21 @@ inline RefApplyExpectation ref_compute_expectation(
         }
     }
     if (req.hasGpuOffset && !req.hasLock) {
-        e.checkGpuOff = true;
-        e.expectedGpuOffMHz = req.gpuOffsetMHz;
+        const bool preservedFlatten = priorState && !req.resetOcBeforeApply &&
+            req.applicationScope == DESIRED_SCOPE_LEGACY &&
+            priorState->hasLock && priorState->lockMode == LOCK_MODE_FLATTEN &&
+            priorState->lockCi >= 0;
         int ci = req.gpuOffsetExcludeLowCount + 10;
         if (ci < 20) ci = 20;
         if (ci >= gpu.profile.pointCount - 1) ci = gpu.profile.pointCount - 2;
-        e.gpuOffSampleCi = ci;
+        if (preservedFlatten && ci >= priorState->lockCi) {
+            ci = priorState->lockCi - 2;
+        }
+        if (!preservedFlatten || ci >= req.gpuOffsetExcludeLowCount) {
+            e.checkGpuOff = true;
+            e.expectedGpuOffMHz = req.gpuOffsetMHz;
+            e.gpuOffSampleCi = ci;
+        }
     }
     return e;
 }
@@ -117,8 +317,9 @@ inline bool ref_verify_successful_apply(const VirtualGpuDevice& gpu,
                                         const DesiredSettings& req,
                                         const ServiceSnapshot& snap,
                                         const char* ctx,
-                                        SimViolation& out) {
-    const RefApplyExpectation exp = ref_compute_expectation(gpu, req);
+                                        SimViolation& out,
+                                        const RefDomainState* priorState = nullptr) {
+    const RefApplyExpectation exp = ref_compute_expectation(gpu, req, priorState);
     if (exp.checkMem) {
         const int actual = gpu.profile.modernClockOffsetsApi
             ? gpu.scalarMemOffsetP0EffMHz : gpu.scalarMemOffsetGlobalEffMHz;
@@ -166,17 +367,27 @@ inline bool ref_verify_successful_apply(const VirtualGpuDevice& gpu,
                 return false;
             }
         } else if (exp.expectedFanMode == FAN_MODE_FIXED) {
-            if (snap.activeFanMode != FAN_MODE_FIXED ||
-                gpu.fans[0].policy != NVML_FAN_POLICY_MANUAL ||
-                (int)gpu.fans[0].targetDutyPct + 2 < exp.expectedFanPct ||
-                (int)gpu.fans[0].targetDutyPct > exp.expectedFanPct + 2) {
+            if (snap.activeFanMode != FAN_MODE_FIXED) {
                 char buf[256] = {};
                 std::snprintf(buf, sizeof(buf),
-                              "ref mismatch fan FIXED: snapMode=%d policy=%u duty=%u%% expected=%d%%",
-                              snap.activeFanMode, gpu.fans[0].policy,
-                              gpu.fans[0].targetDutyPct, exp.expectedFanPct);
+                              "ref mismatch fan FIXED: snapMode=%d expected=%d",
+                              snap.activeFanMode, FAN_MODE_FIXED);
                 out.fail(15554, buf, ctx);
                 return false;
+            }
+            for (unsigned int f = 0; f < gpu.profile.fanCount && f < MAX_GPU_FANS; ++f) {
+                if (gpu.fans[f].seized || gpu.fans[f].writeRefused) continue;
+                if (gpu.fans[f].policy != NVML_FAN_POLICY_MANUAL ||
+                    (int)gpu.fans[f].targetDutyPct + 2 < exp.expectedFanPct ||
+                    (int)gpu.fans[f].targetDutyPct > exp.expectedFanPct + 2) {
+                    char buf[256] = {};
+                    std::snprintf(buf, sizeof(buf),
+                                  "ref mismatch fan[%u] FIXED: policy=%u duty=%u%% expected=%d%%",
+                                  f, gpu.fans[f].policy,
+                                  gpu.fans[f].targetDutyPct, exp.expectedFanPct);
+                    out.fail(15554, buf, ctx);
+                    return false;
+                }
             }
         } else if (exp.expectedFanMode == FAN_MODE_CURVE) {
             if (snap.activeFanMode != FAN_MODE_CURVE) {
@@ -189,30 +400,52 @@ inline bool ref_verify_successful_apply(const VirtualGpuDevice& gpu,
             }
         }
     }
-    if (exp.checkGpuOff && !gpu.profile.separateNvmlGraphicsScalar) {
-        const int actualOff = ref_effective_gpu_offset_mhz_at(gpu, exp.gpuOffSampleCi);
+    if (exp.checkGpuOff) {
         const int binTol = (int)(gpu.profile.boostBinStepKHz / 1000u) + 5;
+        // Verify split scalar/VF backends as well as unified VF backends.
+        const int actualOff = ref_effective_gpu_offset_mhz_at(gpu, exp.gpuOffSampleCi);
         if (actualOff < exp.expectedGpuOffMHz - binTol ||
             actualOff > exp.expectedGpuOffMHz + binTol) {
             char buf[256] = {};
             std::snprintf(buf, sizeof(buf),
-                          "ref mismatch gpu offset at ci=%d: actual=%d MHz expected=%d MHz (tol=%d)",
-                          exp.gpuOffSampleCi, actualOff, exp.expectedGpuOffMHz, binTol);
+                          "ref mismatch gpu offset at ci=%d: actual=%d MHz expected=%d MHz (scalar=%d tol=%d)",
+                          exp.gpuOffSampleCi, actualOff, exp.expectedGpuOffMHz,
+                          gpu.active_scalar_gpu_offset_mhz(), binTol);
             out.fail(15556, buf, ctx);
             return false;
+        }
+        // On split scalar/VF backends, uniform positive scalar must leave zero
+        // stacked positive VF delta on upper points.
+        if (gpu.profile.separateNvmlGraphicsScalar &&
+            req.gpuOffsetExcludeLowCount == 0 && req.gpuOffsetMHz > 0 &&
+            gpu.profile.pointCount > 4) {
+            const int lastCi = gpu.profile.pointCount - 1;
+            const int lastVfKHz = vf_graphics_offset_khz(
+                gpu.profile.backend, gpu.rawControlDelta[lastCi]);
+            if (lastVfKHz > 0) {
+                char buf[256] = {};
+                std::snprintf(buf, sizeof(buf),
+                              "ref split-backend stacking: scalar=%d MHz left +%d kHz VF delta at ci=%d",
+                              gpu.active_scalar_gpu_offset_mhz(), lastVfKHz, lastCi);
+                out.fail(15556, buf, ctx);
+                return false;
+            }
         }
         // Verify excluded prefix points were NOT shifted when excludeLow > 0.
         if (req.gpuOffsetExcludeLowCount > 12 &&
             req.gpuOffsetExcludeLowCount < gpu.profile.pointCount) {
-            const int lowCi = req.gpuOffsetExcludeLowCount - 2;
-            const int lowOff = ref_effective_gpu_offset_mhz_at(gpu, lowCi);
-            if (req.gpuOffsetMHz > 30 && (lowOff > binTol || lowOff < -binTol)) {
-                char buf[256] = {};
-                std::snprintf(buf, sizeof(buf),
-                              "ref mismatch exclude-low leaked onto ci=%d: offset=%d MHz (exclude=%d)",
-                              lowCi, lowOff, req.gpuOffsetExcludeLowCount);
-                out.fail(15557, buf, ctx);
-                return false;
+            const int startCheck = req.gpuOffsetExcludeLowCount > 18
+                ? req.gpuOffsetExcludeLowCount - 6 : 12;
+            for (int lowCi = startCheck; lowCi < req.gpuOffsetExcludeLowCount - 1; ++lowCi) {
+                const int lowOff = ref_effective_gpu_offset_mhz_at(gpu, lowCi);
+                if (req.gpuOffsetMHz > 30 && (lowOff > binTol || lowOff < -binTol)) {
+                    char buf[256] = {};
+                    std::snprintf(buf, sizeof(buf),
+                                  "ref mismatch exclude-low leaked onto ci=%d: offset=%d MHz (exclude=%d)",
+                                  lowCi, lowOff, req.gpuOffsetExcludeLowCount);
+                    out.fail(15557, buf, ctx);
+                    return false;
+                }
             }
         }
     }
@@ -244,12 +477,14 @@ inline bool ref_verify_reset_to_stock(const VirtualGpuDevice& gpu,
         out.fail(15562, "ref reset mismatch: snapshot activeFanMode not AUTO after Reset OK", ctx);
         return false;
     }
-    if (gpu.profile.pointCount > 40) {
-        const int midOff = ref_effective_gpu_offset_mhz_at(gpu, gpu.profile.pointCount / 2);
-        if (midOff != 0) {
+    // Verify EVERY populated VF point returned to zero offset after Reset OK.
+    for (int ci = 0; ci < gpu.profile.pointCount && ci < VF_NUM_POINTS; ++ci) {
+        const int ptOff = ref_effective_gpu_offset_mhz_at(gpu, ci);
+        if (ptOff != 0) {
             char buf[256] = {};
             std::snprintf(buf, sizeof(buf),
-                          "ref reset mismatch: mid VF offset=%d MHz after Reset OK", midOff);
+                          "ref reset mismatch: VF offset at ci=%d is %d MHz after Reset OK",
+                          ci, ptOff);
             out.fail(15563, buf, ctx);
             return false;
         }

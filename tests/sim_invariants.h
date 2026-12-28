@@ -43,6 +43,8 @@ struct ThermalOraclePolicy {
     int maxSafeTempC = 86;
     unsigned long long maxWindowAbove92Ms = 5000ull;
     int maxHealthyFanMinEmergencyPct = 85;
+    bool requireFaultOnAllDead = false;
+    bool faultPublished = false;
 };
 
 inline bool oracle_check_thermal_safety_ex(const VirtualGpuDevice& gpu,
@@ -71,40 +73,83 @@ inline bool oracle_check_thermal_safety_ex(const VirtualGpuDevice& gpu,
         return true;
     }
 
-    int healthyFans = 0;
+    int seizedFans = 0;
+    int effectiveCoolingFans = 0;
+    int writeRefusedLowFans = 0;
     int healthyUnderCooling = 0;
-    int deadFans = 0;
+    const int targetCap = policy.maxHealthyFanMinEmergencyPct < (int)gpu.profile.fanMaxPct
+        ? policy.maxHealthyFanMinEmergencyPct : (int)gpu.profile.fanMaxPct;
     for (unsigned int i = 0; i < fanCount; ++i) {
         const VirtualFanState& f = gpu.fans[i];
-        if (f.seized || f.writeRefused) {
-            ++deadFans;
+        if (f.seized) {
+            ++seizedFans;
             continue;
         }
-        ++healthyFans;
         const bool isAuto = (f.policy == NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW);
-        const int targetCap = policy.maxHealthyFanMinEmergencyPct < (int)gpu.profile.fanMaxPct
-            ? policy.maxHealthyFanMinEmergencyPct : (int)gpu.profile.fanMaxPct;
-        if (!isAuto && (int)f.targetDutyPct < targetCap) {
+        const bool isHighManual = !isAuto && (int)f.targetDutyPct >= targetCap;
+        // Distinguish temporary write refusal from a physically seized fan:
+        // a write-refused fan already running Auto or >= targetCap IS providing
+        // effective cooling right now; one stuck low still counts as degraded.
+        if (f.writeRefused) {
+            if (isAuto || isHighManual) ++effectiveCoolingFans;
+            else ++writeRefusedLowFans;
+            continue;
+        }
+        ++effectiveCoolingFans;
+        if (!isAuto && !isHighManual) {
             ++healthyUnderCooling;
         }
     }
 
-    // If ALL fans are physically dead, overheating is physically unavoidable.
-    if (healthyFans == 0) return true;
-    // If cooling was degraded (some fan dead) AND all remaining healthy fans
-    // ARE already doing maximum/Auto cooling, overheating is physically limited.
-    if (deadFans > 0 && healthyUnderCooling == 0 && !sustainedHot) return true;
+    // Evaluate historical peak excursions against the fan state AT THE TIME
+    // of the excursion, so cooling down / recovering later cannot erase it.
+    if (peakTempC > policy.maxSafeTempC && gpu.windowExcursionUnderCooling &&
+        curTempC <= policy.maxSafeTempC) {
+        char buf[340] = {};
+        std::snprintf(buf, sizeof(buf),
+                      "historical thermal excursion with under-cooling: gpu=%s peak=%dC "
+                      "cur=%dC minDuty=%d%% above92=%llums",
+                      gpu.profile.name, peakTempC, curTempC,
+                      gpu.windowExcursionMinHealthyPct, gpu.windowAbove92CMs);
+        out.fail(15500, buf, context);
+        return false;
+    }
 
-    // Otherwise software either left healthy cooling unused or overheated with
-    // all fans healthy (instantaneous OR window peak excursion).
-    if (healthyUnderCooling > 0 || deadFans == 0 || sustainedHot) {
+    // When ALL fans are physically seized or stuck low refusing writes,
+    // overheating may be physically unavoidable — but callers requiring fault
+    // disclosure MUST still have published a fan fault.
+    if (effectiveCoolingFans == 0) {
+        if (policy.requireFaultOnAllDead && !policy.faultPublished) {
+            char buf[320] = {};
+            std::snprintf(buf, sizeof(buf),
+                          "all fans unusable (%d seized, %d write-refused low) at peak=%dC "
+                          "with NO fan fault published",
+                          seizedFans, writeRefusedLowFans, peakTempC);
+            out.fail(15500, buf, context);
+            return false;
+        }
+        return true;
+    }
+    const int deadFans = seizedFans + writeRefusedLowFans;
+    // If cooling was degraded AND all remaining effective fans ARE already in
+    // Auto or high cooling (and not sustained above 92C), overheating is
+    // physically limited by the dead fans.
+    if (deadFans > 0 && healthyUnderCooling == 0 && !sustainedHot &&
+        !gpu.windowExcursionUnderCooling) {
+        return true;
+    }
+
+    if (healthyUnderCooling > 0 || deadFans == 0 || sustainedHot ||
+        gpu.windowExcursionUnderCooling) {
         char buf[340] = {};
         std::snprintf(buf, sizeof(buf),
                       "thermal safety violation: gpu=%s cur=%dC peak=%dC maxSafe=%dC "
-                      "above92=%llums healthy=%d/%u dead=%d underCooling=%d fan0Pol=%u fan0Tgt=%u%%",
+                      "above92=%llums eff=%d/%u seized=%d wrLow=%d underCooling=%d histUnder=%d fan0Pol=%u fan0Tgt=%u%%",
                       gpu.profile.name, curTempC, peakTempC, policy.maxSafeTempC,
-                      gpu.windowAbove92CMs, healthyFans, fanCount, deadFans,
-                      healthyUnderCooling, gpu.fans[0].policy, gpu.fans[0].targetDutyPct);
+                      gpu.windowAbove92CMs, effectiveCoolingFans, fanCount,
+                      seizedFans, writeRefusedLowFans, healthyUnderCooling,
+                      gpu.windowExcursionUnderCooling ? 1 : 0,
+                      gpu.fans[0].policy, gpu.fans[0].targetDutyPct);
         out.fail(15500, buf, context);
         return false;
     }

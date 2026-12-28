@@ -232,10 +232,18 @@ struct SimRuntimeState {
         return -1;
     }
 
-    void register_session(int slot, DWORD sessionId, const char* userName,
+    bool register_session(int slot, DWORD sessionId, const char* userName,
                           const char* sidText, bool isAdmin, DWORD integrityRid,
                           unsigned long long authLuid) {
-        if (slot < 0 || slot >= kMaxSessions) return;
+        if (slot < 0 || slot >= kMaxSessions) return false;
+        auto ensure_dir = [](const char* path) -> bool {
+            if (::CreateDirectoryA(path, nullptr)) return true;
+            const DWORD err = ::GetLastError();
+            if (err == ERROR_ALREADY_EXISTS) return true;
+            std::fprintf(stderr, "WIN_FULL_SIM: CreateDirectoryA(%s) failed err=%lu\n",
+                         path, (unsigned long)err);
+            return false;
+        };
         VirtualSession& s = sessions[slot];
         s = VirtualSession{};
         s.active = true;
@@ -251,14 +259,12 @@ struct SimRuntimeState {
                       s.profileDirA);
         MultiByteToWideChar(CP_UTF8, 0, s.profileDirA, -1, s.profileDirW, MAX_PATH);
         MultiByteToWideChar(CP_UTF8, 0, s.localAppDataA, -1, s.localAppDataW, MAX_PATH);
-        CreateDirectoryA(s.profileDirA, nullptr);
         char appDataDir[MAX_PATH] = {};
         std::snprintf(appDataDir, sizeof(appDataDir), "%s\\AppData", s.profileDirA);
-        CreateDirectoryA(appDataDir, nullptr);
-        CreateDirectoryA(s.localAppDataA, nullptr);
         char gcDir[MAX_PATH] = {};
         std::snprintf(gcDir, sizeof(gcDir), "%s\\Green Curve", s.localAppDataA);
-        CreateDirectoryA(gcDir, nullptr);
+        return ensure_dir(s.profileDirA) && ensure_dir(appDataDir) &&
+               ensure_dir(s.localAppDataA) && ensure_dir(gcDir);
     }
 };
 
@@ -303,10 +309,24 @@ inline bool init_sandbox_dir() {
     DWORD n = ::GetTempPathA(ARRAYSIZE(tempBase), tempBase);
     if (n == 0 || n >= ARRAYSIZE(tempBase)) return false;
     while (n > 0 && (tempBase[n - 1] == '\\' || tempBase[n - 1] == '/')) tempBase[--n] = 0;
+    // Normalize 8.3 short names (common in CI runner TEMP paths such as
+    // RUNNER~1) to match canonical long paths returned by GetFinalPathNameByHandleW
+    // and real GetUserProfileDirectoryW, without relaxing production containment.
+    char longTempBase[MAX_PATH] = {};
+    const DWORD ln = ::GetLongPathNameA(tempBase, longTempBase, ARRAYSIZE(longTempBase));
+    const char* resolvedTemp = (ln > 0 && ln < ARRAYSIZE(longTempBase)) ? longTempBase : tempBase;
     std::snprintf(st.sandboxRootA, sizeof(st.sandboxRootA), "%s\\gc_win_sim_%lu",
-                  tempBase, (unsigned long)::GetCurrentProcessId());
+                  resolvedTemp, (unsigned long)::GetCurrentProcessId());
     remove_tree_recursive_a(st.sandboxRootA);
-    ::CreateDirectoryA(st.sandboxRootA, nullptr);
+    auto ensure_dir = [](const char* path) -> bool {
+        if (::CreateDirectoryA(path, nullptr)) return true;
+        const DWORD err = ::GetLastError();
+        if (err == ERROR_ALREADY_EXISTS) return true;
+        std::fprintf(stderr, "WIN_FULL_SIM: CreateDirectoryA(%s) failed err=%lu\n",
+                     path, (unsigned long)err);
+        return false;
+    };
+    if (!ensure_dir(st.sandboxRootA)) return false;
 
     std::snprintf(st.systemLocalAppDataA, sizeof(st.systemLocalAppDataA),
                   "%s\\sys_local", st.sandboxRootA);
@@ -319,11 +339,10 @@ inline bool init_sandbox_dir() {
     char sysGcDir[MAX_PATH] = {};
     std::snprintf(sysGcDir, sizeof(sysGcDir), "%s\\Green Curve", st.systemLocalAppDataA);
 
-    ::CreateDirectoryA(st.systemLocalAppDataA, nullptr);
-    ::CreateDirectoryA(sysGcDir, nullptr);
-    ::CreateDirectoryA(st.programDataA, nullptr);
-    ::CreateDirectoryA(pdGcDir, nullptr);
-    ::CreateDirectoryA(usersDir, nullptr);
+    if (!ensure_dir(st.systemLocalAppDataA) || !ensure_dir(sysGcDir) ||
+        !ensure_dir(st.programDataA) || !ensure_dir(pdGcDir) || !ensure_dir(usersDir)) {
+        return false;
+    }
 
     MultiByteToWideChar(CP_UTF8, 0, st.sandboxRootA, -1, st.sandboxRootW, MAX_PATH);
     MultiByteToWideChar(CP_UTF8, 0, st.systemLocalAppDataA, -1, st.systemLocalAppDataW, MAX_PATH);

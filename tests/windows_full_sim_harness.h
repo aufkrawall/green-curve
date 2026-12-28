@@ -182,6 +182,7 @@ struct SimServiceHost {
         win_sim_rt::rt().fanThreadProcAddr = service_fan_runtime_thread_proc;
         win_sim_rt::rt().fanStopEventPtr = &g_serviceFanStopEvent;
         world.faultScheduler.externalWatchdogDepthPtr = &g_serviceHardwareWorkDepth;
+        world.faultScheduler.externalPhasePtr = g_lastApplyPhase;
         locksInitialized = true;
     }
 
@@ -290,6 +291,7 @@ struct SimServiceHost {
         reset_in_process_globals();
         world.reset();
         world.faultScheduler.externalWatchdogDepthPtr = &g_serviceHardwareWorkDepth;
+        world.faultScheduler.externalPhasePtr = g_lastApplyPhase;
         gc_sim::active_world() = &world;
         win_sim_rt::rt().reg.reset_all();
         win_sim_rt::rt().scmStartReason = SERVICE_START_REASON_AUTO;
@@ -590,10 +592,25 @@ struct SimServiceHost {
     bool verify_oracles(unsigned int gpuIdx, int maxSafeTempC, const char* ctx,
                         gc_sim::SimViolation& v) {
         if (!gc_sim::oracle_check_lock_order(world.lockOracle, ctx, v)) return false;
-        if (!gc_sim::oracle_check_thermal_safety(world.gpus[gpuIdx], maxSafeTempC, ctx, v))
-            return false;
-        if (!gc_sim::oracle_check_no_overdrive(world.gpus[gpuIdx], ctx, v)) return false;
         ServiceResponse snap = get_snapshot();
+        gc_sim::ThermalOraclePolicy tp{};
+        tp.maxSafeTempC = maxSafeTempC;
+        tp.requireFaultOnAllDead = true;
+        tp.faultPublished = (snap.snapshot.fanFault.kind != SERVICE_FAN_FAULT_NONE);
+        if (!gc_sim::oracle_check_thermal_safety_ex(world.gpus[gpuIdx], tp, ctx, v))
+            return false;
+        // Sensor plausibility oracle integrated directly into verification (Finding N).
+        // Skip only when sensor is intentionally injected frozen for a dedicated
+        // negative test (caller checks sensor oracle explicitly there).
+        if (!world.gpus[gpuIdx].sensorFrozen && world.gpus[gpuIdx].profile.fanCount > 0) {
+            const int maxDriftC = world.gpus[gpuIdx].sensorLagTauMs > 0 ? 35 : 8;
+            if (!gc_sim::oracle_check_sensor_plausibility(
+                    world.gpus[gpuIdx], world.gpus[gpuIdx].reported_sensor_temp_c(),
+                    maxDriftC, ctx, v)) {
+                return false;
+            }
+        }
+        if (!gc_sim::oracle_check_no_overdrive(world.gpus[gpuIdx], ctx, v)) return false;
         EnterCriticalSection(&g_appLock);
         const bool curveActive = g_app.fanCurveRuntimeActive;
         const bool fixedActive = g_app.fanFixedRuntimeActive;
