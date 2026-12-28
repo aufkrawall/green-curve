@@ -36,9 +36,12 @@
      `2175 MHz` before clearing the old VF delta.
      `apply_clear_positive_vf_before_scalar()`
      (`source/gpu_backend_apply_scalar_shift_runtime.h`) now clears
-     positive-only VF offsets and resets retained selective tracking first
-     (leaving negative offsets / active `FLATTEN` untouched). Covered by
-     Suite 9D-2 (`15844-15845`).
+     positive-only VF offsets and resets retained selective tracking first,
+     including on mixed-sign curves and active `LOCK_MODE_FLATTEN` tails, while
+     leaving negative protective VF offsets untouched through the scalar write.
+     Covered by Suite 9D-2 (`15844-15845`), Suite 10B (`15958-15962`, 9-case
+     matrix across Turing/Ampere/Lovelace/Pascal with `onBoundary` check), and
+     mutations `M10`/`M13`.
   2. `seed=37 steps 85->87->88` (Ampere): `current_applied_gpu_offset_mhz()`
      and `current_applied_gpu_offset_excludes_low_points()`
      (`source/main_gpu_state.cpp`) allowed stale selective VF state
@@ -48,18 +51,37 @@
      `+89 MHz` (`2235 MHz`), and report `"-8 MHz selective offset verified."`.
      A live non-zero NVML scalar on split backends is now authoritative.
      Covered by Suite 9D-3 (`15846-15847`).
-- **Known direct-IPC design limit (Linux):** a raw legacy direct-IPC request
-  sending `hasGpuOffset=1` with `resetOcBeforeApply=false` over an uncleared
-  unlocked VF curve bypasses `linux_tui_prepare_apply_request()` (which sets
-  `resetOcBeforeApply=true`), so `linux_backend_mutation.cpp` can stack the
-  scalar offset onto the existing `rawControlDelta` curve. Normal TUI/CLI
-  clients always pass `resetOcBeforeApply=true`.
+- **Linux non-resetting scalar transition & baseline unlock order fixes (2026-12-28):**
+  - `linux_clear_positive_vf_before_scalar()`
+    (`source/linux_apply_graphics_submission.h`) clears positive live `vfMask`
+    points before a positive non-resetting NVML graphics scalar (preserving
+    negative points and marking `vfBaselineResetAttempted` for rollback);
+    `source/linux_backend_mutation.cpp` refuses before mutation if an outgoing
+    selective offset lacks a valid curve snapshot. Covered by Linux Suite 6
+    (`15926-15931`) and mutation `M15`.
+  - `linux_apply_reset_baseline()` (`source/linux_apply_baseline.h`) now resets
+    the VF curve **before** releasing locked clocks (matching
+    `source/linux_backend_reset.h`), eliminating the unlocked-over-raised-curve
+    spike caught on Ampere `seed=97 step=55` (`15507`). Covered by `15938-15939`
+    and mutation `M20`.
+- **NVML operational-error non-fallback (2026-12-28):** cross-OS differential
+  testing (`tools/sim_differential_compare.py`) surfaced that
+  `source/linux_backend_clock_offsets.h` and `source/main_runtime_nvml.cpp`
+  fell through from a failing modern `setClockOffsets` call to legacy global
+  setters on operational errors (not only `NVML_ERROR_NOT_SUPPORTED` /
+  `NVML_ERROR_FUNCTION_NOT_FOUND`), risking a silent write to a different
+  P-state surface. Both now restrict legacy fallback strictly to unsupported /
+  missing modern APIs; covered by `tests/linux_clock_offset_tests.cpp` (`15944`)
+  and `failed_apply_rollback` in `tools/sim_differential_compare.py`.
 - Cross-platform differential tests (`tests/sim_differential_tests.cpp`,
-  `15850-15882`), canonical end-to-end `DIFF_SUMMARY` comparisons across the
-  real Windows and Linux simulators, and the `stateful_sim` libFuzzer target
-  (`tests/stateful_sim_fuzz.h`) cover `F-APPLY-CEILING`, Pascal absent-clamp
-  rules, Ampere `memoryMayDropFlatten` guards, and failed-rollback cap
-  retention. Physical under-load hardware replay remains tracked separately.
+  `15850-15882`), automated 9-scenario end-to-end `DIFF_SUMMARY` comparison
+  (`tools/sim_differential_compare.py`, 9/9 matched with documented
+  `INTENTIONAL_DIFFS` incl. Linux `HARD` pin tail offsets vs Windows stock
+  tail), the `stateful_sim` libFuzzer target (`tests/stateful_sim_fuzz.h`), and
+  the integrated production-path fuzzer (`tests/integrated_sim_fuzz.cpp`) cover
+  `F-APPLY-CEILING`, Pascal absent-clamp rules, Ampere `memoryMayDropFlatten`
+  guards, and failed-rollback cap retention. Physical under-load hardware replay
+  remains tracked separately.
 
 ## Linux per-transaction ceiling state (2026-11-25)
 

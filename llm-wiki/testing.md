@@ -6,38 +6,46 @@ Source anchors: `tests/sim_gpu_profiles.h`, `tests/sim_virtual_world.h`,
 `tests/sim_driver_dispatch.h`, `tests/sim_fault_scheduler.h`,
 `tests/sim_reference_model.h`, `tests/sim_invariants.h`,
 `tests/test_exit_status.h`, `tests/sim_virtual_world_tests.cpp` (`15520-15545`,
-`15564-15583`),
+`15564-15586`),
 `tests/linux_full_sim_fixture.cpp` + `tests/linux_full_sim_harness.h` +
-`tests/linux_full_sim_scenarios.h` + `tests/linux_full_sim_scenarios_ext.h` (`15900-15925`),
+`tests/linux_full_sim_scenarios.h` + `tests/linux_full_sim_scenarios_ext.h` (`15900-15943`),
 `tests/windows_full_sim_fixture.cpp` + `tests/windows_full_sim_win32_shim.h` +
 `tests/windows_full_sim_harness.h` + `tests/windows_full_sim_scenarios_core.h` +
-`tests/windows_full_sim_scenarios_sys.h` + `tests/windows_full_sim_scenarios_ext.h` (`15820-15843`),
+`tests/windows_full_sim_scenarios_sys.h` + `tests/windows_full_sim_scenarios_ext.h` (`15820-15847`) +
+`tests/windows_full_sim_scenarios_s2.h` (Suite 10A-10E, `15950-15977`),
 `tests/sim_differential_tests.cpp` (`15850-15899`),
 `tests/stateful_sim_fuzz.h` + `tests/fuzz-corpus/stateful_sim/`,
-`tools/sim_gates.py`, `tools/sim_mutation_check.py`, `tools/security_gates.py`.
+`tests/integrated_sim_fuzz.cpp`,
+`tools/sim_gates.py`, `tools/sim_differential_compare.py`,
+`tools/sim_mutation_check.py`, `tools/security_gates.py`.
 
-- **Unified virtual GPU/OS world (`15520-15545`, `15564-15583`):** deterministic
-  integer milli-°C closed-loop thermal plant with observation-window peak and
-  sustained `>= 85 °C` / `>= 92 °C` accumulators, fan ramp inertia, sensor lag
-  and quantization, frozen-sensor fault injection, TjMax thermal throttling,
-  temperature-driven Boost drift (15 °C cold boot through 82 °C hot boot),
-  binary-ABI NVML and NvAPI dispatch (`sim_driver_dispatch.h`), deterministic
-  transaction-level fault scheduler + 192-entry ring-buffer trace
-  (`SimFaultScheduler`, `SIM_FAULT_FAIL_BEFORE_MUTATION` through
-  `SIM_FAULT_NO_PROGRESS`, watchdog depth tracking with `firstUnwatchedApi`),
-  `LockOrderOracle` (including `SIM_LOCK_DAEMON` vs `SIM_LOCK_APP`/`FAN_WAKE`
-  and wired `check_disk_io()` on Windows registry/file shims and Linux state
-  stores), and 9 GPU profiles (unsupported/future GPUs keep default read+write).
-- **Oracles and independent reference model (`15500-15515`, `15550-15563`):**
-  degraded cooling (e.g., 1 dead fan on a 3-fan card) no longer disables thermal
-  safety verification for remaining healthy fans; transient thermal excursions
-  are caught via window peak; `oracle_check_sensor_plausibility` (`15512`),
-  `oracle_check_handback_truthfulness` (`15513`),
-  `oracle_check_watchdog_coverage` (`15514`), and
-  `oracle_check_fault_triggered` (`15515`) catch silent blind spots.
-  `SimReferenceModel` independently verifies committed memory/power/lock/fan/
-  GPU-offset/exclude-low registers and stock resets after every successful
-  Apply/Reset in both random walks, with tight `ref_transition_ceiling_mhz()`.
+- **Unified virtual GPU/OS world (`15520-15545`, `15564-15586`):** deterministic
+  integer milli-°C closed-loop thermal plant with observation-window peak,
+  excursion-time fan health snapshots (`windowExcursionUnderCooling`,
+  `windowExcursionAllFansHealthy`, `windowExcursionAllFansSeized`,
+  `windowExcursionMinHealthyPct`), and sustained `>= 85 °C` / `>= 92 °C`
+  accumulators; fan ramp inertia, sensor lag and quantization, frozen-sensor
+  fault injection, TjMax thermal throttling, temperature-driven Boost drift
+  (15 °C cold boot through 82 °C hot boot); binary-ABI NVML and NvAPI dispatch
+  (`sim_driver_dispatch.h`); deterministic transaction-level fault scheduler
+  with `externalPhasePtr` (wired to `g_lastApplyPhase`), `onBoundary`
+  mid-transaction interleaving hook, operational `SIM_FAULT_RESET_HARDWARE` /
+  `SIM_FAULT_NO_PROGRESS` / `STALE` / `CONTRADICTORY` readback, `appliedCount`
+  vs `triggeredCount`, `unsupportedFaultCount`, 192-entry ring-buffer trace,
+  and watchdog depth tracking; `LockOrderOracle` with thread-local stack
+  wired into both Windows shims and Linux `sim_pl_mutex_*` / `sim_cond_*wait`
+  hooks plus `check_disk_io()`; and 9 GPU profiles (unsupported/future GPUs
+  keep default read+write).
+- **Oracles and persistent independent reference model (`15500-15515`, `15550-15568`):**
+  `oracle_check_thermal_safety_ex` distinguishes `seized` from `writeRefused`
+  fans still spinning effectively, catches historical excursions after cooldown
+  via `windowExcursionUnderCooling`, and enforces `requireFaultOnAllDead` in
+  both harnesses; `oracle_check_sensor_plausibility` (`15512`) runs inside
+  both harnesses. `RefDomainState` tracks persistent intent, retired domains,
+  and `validOpsAttempted`/`validOpsAccepted` across random-walk steps,
+  verifies all healthy fans, split scalar/VF GPU offsets (catching stacked
+  upper VF deltas with `15556`), preserved `FLATTEN` locks on legacy partial
+  requests, multi-point exclude-low, and full Reset-to-stock VF tables.
 - **Centralized POSIX exit normalization (`tests/test_exit_status.h`):**
   `gc_test_exit_code()` preserves `0` and `GC_TEST_EXIT_ENVIRONMENT_BLOCKED`
   (`120`) while mapping codes divisible by 256 (e.g., `15616`, `15872`) to
@@ -47,33 +55,52 @@ Source anchors: `tests/sim_gpu_profiles.h`, `tests/sim_virtual_world.h`,
   proper `pl_mutex_init`/`pl_mutex_destroy` lifetime across 8x start/stop/crash/
   restart cycles (`15900-15904`), exact 3-fan Lovelace emergency-handback
   permutations (`15905-15909`), distinct successful-rollback vs true
-  failed-rollback (scheduled `SIM_FAULT_FAIL_BEFORE_MUTATION` hit 2 on MEM)
-  plus explicit Reset recovery (`15910-15918`), 3-adapter fidelity/metamorphic
-  checks (`15919-15923`), canonical `GC_SIM_DUMP_DIFF=1` `DIFF_SUMMARY`
-  (`15924-15925`), and extended random walk (`GC_SIM_EXTENDED=1` runs
-  160 seeds × 120 steps; `GC_SIM_SEED`/`GC_SIM_STEPS` override for replay).
-- **Integrated Windows service simulator (`tests/windows_full_sim_fixture.cpp`, 9 suites):**
-  strengthened cold-boot overflow pre-write refusal (`15747`, verifying zero
-  clock/lock writes, stock state, no ownership, no write-failure lockout, and
-  `SERVICE_LIFECYCLE_RESULT_TRANSIENT_NOT_READY`), PnP disable/re-enable with
-  read+write accounting, disappearance, index swap behind a newly inserted
-  Pascal GPU, and `service_select_restart_reapply_gpu()` recovery (`15779`),
-  Suite 9A/9B exact reviewer 3-fan Lovelace handback repros and standalone
-  watchdog coverage (`15820-15831`), Suite 9C fault sweep proving every rule
-  triggered (`15832-15833`), Suite 9D repeated power-event coalescing,
-  stale-generation refusal, and metamorphic double-Apply/double-Reset
-  (`15834-15838`), Suite 9E 3-adapter inertia/lag fidelity rig (`15839-15841`),
-  and Suite 9F `GC_SIM_DUMP_DIFF=1` `DIFF_SUMMARY` matching Linux
-  (`memEff=600 powerMw=336000 fanPol=1 fanTgt=65 activeMode=1`).
-- **Stateful libFuzzer (`stateful_sim`, `tests/stateful_sim_fuzz.h`):**
-  executes production `fan_emergency_handback_execute()`, tracks persistent
-  `fanOwned`/`fanFaultPublished` ownership across consecutive handbacks, and
-  exercises real `VfTailFloor` learning + persistence round-trip before
-  driver-upgrade invalidation checks.
-- **Isolated mutation testing (`tools/sim_mutation_check.py`):** copies
-  `source/` and `tests/` into a temp workspace, runs 11 targeted safety-critical
-  mutations (`M1`-`M11`, optional `--only=...`), and confirms 11/11 killed, 0
-  survived, 0 errors using the pinned `llvm-mingw` toolchain.
+  failed-rollback (`15910-15918`), 3-adapter fidelity/metamorphic checks
+  (`15919-15923`), non-resetting selective-to-uniform transition (`15926-15931`,
+  random walk no longer forces `resetOc=true`), stale-Auto emergency handback
+  (`15932-15935`), post-`stop_daemon(true)` 2-fan shutdown check (`15936-15937`),
+  baseline unlock-after-VF (`15938-15939`), fault/interleaving/thermal checks
+  (`15940-15943`), 9-scenario `GC_SIM_DUMP_DIFF=1` corpus, and extended random
+  walk (`GC_SIM_EXTENDED=1`: 160 seeds × 120 steps; `GC_SIM_SEED`/`GC_SIM_STEPS`
+  override). Companion fixture isolation fixes: `linux_nvml_lifetime_tests.cpp`
+  renames `linux_backend_emergency_fan_handback`;
+  `linux_daemon_commit_rollback_tests.cpp` mocks it and asserts `15085`/`15086`;
+  `linux_clock_offset_tests.cpp` adds `15944` (operational-error non-fallback);
+  `fan_runtime_followup_tests.cpp` and `linux_graphics_handoff_cases.h` match
+  updated production helpers.
+- **Integrated Windows service simulator (`tests/windows_full_sim_fixture.cpp`, 10 suites):**
+  8.3 short-path normalization via `GetLongPathNameA()` and checked directory
+  creation in `windows_full_sim_win32_shim.h` (resolving `15803` on short `TEMP`
+  paths without relaxing production containment), strengthened cold-boot
+  overflow refusal (`15747`), PnP disable/re-enable/swap recovery (`15779`),
+  Suite 9A-9F (`15820-15847`), and Suite 10A-10E
+  (`tests/windows_full_sim_scenarios_s2.h`, `15950-15977`): emergency ownership
+  intent retirement across fan-only Apply + resume (`15950-15957`), 9-case
+  mixed-sign VF/scalar matrix across Turing/Ampere/Lovelace/Pascal with
+  `onBoundary` check (`15958-15962`), 3-fan stale-Auto handback variants
+  (`15963-15967`), real phase-filter + `RESET_HARDWARE`/`NO_PROGRESS` +
+  mid-transaction suspend/logoff interleaving + frozen/excursion/all-seized
+  thermal checks (`15968-15976`), and 9-scenario `GC_SIM_DUMP_DIFF=1` corpus.
+- **Cross-OS differential comparison (`tools/sim_differential_compare.py`):**
+  compiles and executes both real platform simulators with `GC_SIM_DUMP_DIFF=1`
+  and compares 9 normalized scenarios (9/9 matched, 0 diverged, with documented
+  `INTENTIONAL_DIFFS` incl. Linux `HARD` pin tail offsets vs Windows stock
+  tail).
+- **Fuzzing (`tests/stateful_sim_fuzz.h` + `tests/integrated_sim_fuzz.cpp`):**
+  lightweight `stateful_sim` libFuzzer exercises `fan_emergency_handback_execute()`
+  and real `VfTailFloor` learning + persistence round-trip;
+  `integrated_sim_fuzz.cpp` drives the real `SimServiceHost` / `SimDaemonHost`
+  orchestration with 6 targeted seeds + 64 deterministic sequences (optional
+  `-DGC_INTEGRATED_LIBFUZZER=1`) verified by `RefDomainState` and safety
+  oracles.
+- **Hardened isolated mutation testing (`tools/sim_mutation_check.py`):**
+  copies `source/` and `tests/` into a temp workspace, mandates passing
+  unmodified baselines before scoring (even under `--only`), enforces strict
+  pinned `llvm-mingw` selection on Windows with no global fallback, applies
+  bounded execution timeouts, classifies `KILLED` / `UNRELATED_FAIL` / `CRASH` /
+  `TIMEOUT` / `COMPILE_FAIL` / `SURVIVED` / `UNSUPPORTED` by expected assertion
+  codes/diagnostics, supports multi-file edits and native Linux (`--platform=linux`),
+  and covers 20 mutations (`M1`-`M20`, 15 Windows + 5 Linux).
 - **Extended runs & replay:** set `GC_SIM_EXTENDED=1` for 160 seeds × 120 steps,
   `GC_SIM_SEED=<n>` to reproduce a single seed, `GC_SIM_STEPS=<k>` to bound
   steps, and `GC_SIM_DUMP_DIFF=1` to emit canonical cross-OS `DIFF_SUMMARY`.

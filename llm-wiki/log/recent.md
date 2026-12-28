@@ -5,6 +5,52 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2026-12-28: Second-review production fixes and simulation hardening (PR #25)
+
+- Fixed CI failures: isolated `linux_backend_emergency_fan_handback` in
+  `tests/linux_nvml_lifetime_tests.cpp` and added controllable mock +
+  `15085`/`15086` assertions in `tests/linux_daemon_commit_rollback_tests.cpp`
+  (resolving `14401`); normalized 8.3 short `GetTempPathA()` paths via
+  `GetLongPathNameA()` and checked directory creation in
+  `tests/windows_full_sim_win32_shim.h` (resolving `15803` without changing
+  production containment).
+- Fixed demonstrated production defects:
+  - Retired all non-fan tuning domains when retaining emergency fan ownership
+    (`service_fan_runtime_handback_publish(..., true)`,
+    `service_disable_automatic_restore(..., true)`) so a later fan-only Apply
+    and resume cannot resurrect rolled-back OC/power/locks (`15950-15957`).
+  - Allowed `apply_clear_positive_vf_before_scalar()` on mixed-sign curves and
+    active `LOCK_MODE_FLATTEN` tails while preserving negative points through
+    the scalar write (`15958-15962`).
+  - Added `linux_clear_positive_vf_before_scalar()` and pre-write refusal when
+    curve readback is missing on non-resetting Linux scalar transitions
+    (`15926-15931`); re-enabled non-resetting requests in the Linux random walk.
+  - Stopped `fan_emergency_handback_execute_ex()` from reusing stale pass-1 Auto
+    evidence after intervening pass-2 manual writes when readback returns
+    unsupported, adding one bounded Auto recovery attempt and honest status tags
+    (`15584-15586`, `15932-15935`, `15963-15967`).
+  - Routed Linux graceful shutdown through
+    `linux_backend_emergency_fan_handback()` (`15936-15937`) and published
+    incomplete uncertainty handback outcomes into `ctl.fanFault` via
+    `linux_daemon_fan_fault_set()` / `linux_daemon_fan_fault_serial_ptr()`.
+  - **Additional defects caught by expanded verification:** Ampere `seed=97
+    step=55` exposed `linux_apply_reset_baseline()` unlocking clocks before
+    resetting raised VF offsets (fixed in `source/linux_apply_baseline.h`,
+    `15938-15939`, `M20`); 9-scenario differential comparison surfaced
+    `setClockOffsets` falling through to legacy global setters on operational
+    errors (fixed in `source/linux_backend_clock_offsets.h` and
+    `source/main_runtime_nvml.cpp`, `15944`).
+- Upgraded simulation infrastructure: persistent `RefDomainState` (with
+  preserved-`FLATTEN` awareness, split-backend checks, acceptance-rate floor),
+  `tests/integrated_sim_fuzz.cpp` (real `SimServiceHost`/`SimDaemonHost`
+  orchestration), completed `SimFaultScheduler` (`externalPhasePtr`,
+  `onBoundary`, `RESET_HARDWARE`, `NO_PROGRESS`, `STALE`/`CONTRADICTORY`,
+  `appliedCount`, `unsupportedFaultCount`), TLS Linux `LockOrderOracle`,
+  `windowExcursionUnderCooling` + `requireFaultOnAllDead` + integrated sensor
+  plausibility, `tools/sim_differential_compare.py` (9/9 matched), and hardened
+  `tools/sim_mutation_check.py` (mandatory baseline, strict pinned toolchain,
+  expected assertion scoring, Linux support, `M1`-`M20`).
+
 ## 2026-12-28: Simulation review fixes, emergency handback policy, and mutation testing
 
 - Replaced transactional `nvml_set_fan_manual(100)` across emergency handback

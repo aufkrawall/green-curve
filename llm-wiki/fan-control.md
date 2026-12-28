@@ -27,17 +27,43 @@ Source anchors: `source/fan_emergency_handback_policy.h`,
   manual duty while clearing ownership and publishing no fault.
 - **Invariant:** every emergency handback path on both OSes (failed Apply,
   runtime escalation/stall, ownership handback, shutdown, GPU rollback, and
-  Linux uncertain/lockout paths) executes `fan_emergency_handback_execute()`:
+  Linux uncertain/lockout paths) executes `fan_emergency_handback_execute_ex()`
+  (via `fan_emergency_handback_execute()` wrapper):
   pass 1 tries driver Auto independently on every controllable fan and reads
   back; pass 2 tries clamped emergency maximum (`FAN_RUNTIME_EMERGENCY_PERCENT`)
   independently only on fans not verified Auto; it never aborts on one fan's
-  failure and never rolls back a fan that reached Auto or emergency cooling.
-  Outcomes distinguish `ABSENT`, `VERIFIED_AUTO`, `EMERGENCY_COOLING`,
-  `PARTIAL`, `FAILED`, and `UNKNOWN`; `PARTIAL`/`FAILED`/`UNKNOWN` map to
-  `SERVICE_FAN_HANDBACK_FAILED`, preserve active/marker ownership until verified
-  Auto or Reset, and put the compact per-fan summary (`auto=... emg=... fail=...
-  [f3:...]`) first in the 104-byte `ServiceFanFault::detail` buffer so per-fan
-  fault tags are not truncated.
+  failure, never rolls back a fan that reached Auto or emergency cooling, and
+  **never reuses pass-1 Auto write success as evidence after an intervening
+  pass-2 manual policy attempt** when policy readback returns unsupported. If
+  pass-1 Auto succeeded, pass-2 attempted manual policy, and emergency duty
+  write failed, one bounded Auto-restore attempt runs and counts as Auto only
+  when live policy readback explicitly confirms Auto. Mixed-fan
+  `unsupportedAutoCount` is tracked explicitly, and compact summary tags
+  (`rec-auto-unverified`, `auto+emg-fail`, `emg-pol+duty-fail`, `emg-duty-fail`,
+  `unverified`) distinguish unresolved states. Outcomes distinguish `ABSENT`,
+  `VERIFIED_AUTO`, `EMERGENCY_COOLING`, `PARTIAL`, `FAILED`, and `UNKNOWN`;
+  `PARTIAL`/`FAILED`/`UNKNOWN` map to `SERVICE_FAN_HANDBACK_FAILED`, preserve
+  active/marker ownership until verified Auto or Reset, and put the compact
+  per-fan summary (`auto=... emg=... fail=... [f3:...]`) first in the 104-byte
+  `ServiceFanFault::detail` buffer so per-fan fault tags are not truncated.
+- **Emergency ownership separation (Windows):** both
+  `service_fan_runtime_handback_publish(..., retireNonFanIntent = true)`
+  (`source/main_service_fan_fault.cpp`) and
+  `service_disable_automatic_restore(..., keepEmergencyOwnership = true)`
+  (`source/main_service_recovery.cpp`) strip all non-fan tuning domains (OC,
+  memory, power, locks, VF points, advanced domains, profile slot attribution)
+  while retaining only physical GPU binding and unresolved/emergency fan
+  ownership, so a subsequent fan-only Apply and standby/resume cannot resurrect
+  rolled-back settings.
+- **Linux shutdown & fault propagation:** graceful shutdown
+  (`daemon_release_fan_to_driver()` in `source/linux_daemon_serve.h`) routes
+  through `linux_backend_emergency_fan_handback()` instead of all-fan manual
+  fallback, preserving fans already verified Auto and retiring the ownership
+  marker only when `autoOk`. Incomplete emergency outcomes in
+  `source/linux_fan_ownership.h` publish client-visible `ctl.fanFault` records
+  through `linux_daemon_fan_fault_set()` (`source/linux_gpu_controller.h`),
+  sharing one monotonic serial counter (`linux_daemon_fan_fault_serial_ptr()`)
+  with `source/linux_fan_runtime.h`.
 - **Watchdog coverage:** `service_release_owned_fan_on_write_failure()`,
   `service_shutdown_owned_fan()`, `escalate_fan_runtime_handback()`, and the
   post-lock bodies of `SERVICE_CMD_APPLY` and `SERVICE_CMD_RESET` execute under
