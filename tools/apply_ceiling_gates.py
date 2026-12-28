@@ -638,8 +638,10 @@ def check_all(ctx, require_text, forbid_text, require_order_in_operation):
                  "offsetIntent && provenanceMode == APPLY_LOCK_PRETAIL_PROVENANCE_AGREEMENT",
                  "the pre-reset pre-tail check needs both estimates to refuse a provenance point")
     require_text(_p(ctx, "gpu_backend_apply_lock_pretail.h"),
-                 "apply_lock_pretail_provenance_mode(offsetInVfTable, false);",
-                 "the pre-reset pre-tail check uses the agreement rule on the VF-table route")
+                 "route.provenance = apply_lock_pretail_provenance_mode(\n"
+                 "        offsetInVfTable,\n"
+                 "        route.evidence == CURVE_PLAN_EVIDENCE_UNSHAPED_LIVE);",
+                 "the pre-reset pre-tail check uses agreement on shaped curves and live-base on proven unshaped stock")
     require_text(apply_cpp,
                  "apply_lock_pretail_provenance_mode(offsetInVfTable,\n"
                  "                                               desired->resetOcBeforeApply != 0);",
@@ -1188,13 +1190,13 @@ def check_all(ctx, require_text, forbid_text, require_order_in_operation):
         handback_cpp,
         "static bool service_ownership_handback_run_locked(",
         "inFlight.handbackAttempts = g_serviceHandbackMarker.handbackAttempts + 1u;",
-        "fanOk = nvml_set_fan_auto(",
+        "fanOk = nvml_emergency_fan_handback(",
         "the handback counts its attempt before its first write (loop guard)")
     require_order_in_operation(
         handback_cpp,
         "static bool service_ownership_handback_run_locked(",
         'ServiceHardwareWorkScope hardwareWork("ownership handback");',
-        "fanOk = nvml_set_fan_auto(",
+        "fanOk = nvml_emergency_fan_handback(",
         "the handback runs inside a watched hardware-work scope")
     for shard in ("main_service_apply_runtime.cpp",):
         require_text(_p(ctx, shard), "ServiceHardwareWorkScope hardwareWork(",
@@ -1205,7 +1207,7 @@ def check_all(ctx, require_text, forbid_text, require_order_in_operation):
     require_order_in_operation(
         handback_cpp,
         "static bool service_ownership_handback_run_locked(",
-        "fanOk = nvml_set_fan_auto(",
+        "fanOk = nvml_emergency_fan_handback(",
         "resetOk = service_reset_all(",
         "the fan, the only state unsafe without a controller, is returned first")
     require_text(service_host_cpp, "service_ownership_handback_prepare_at_startup(",
@@ -1245,7 +1247,7 @@ def check_all(ctx, require_text, forbid_text, require_order_in_operation):
         _p(ctx, "linux_fan_ownership.h"),
         "// Return an inherited manual fan on its recorded adapter.",
         "inFlight.handbackAttempts = marker.handbackAttempts + 1u;",
-        "bool autoOk = linux_backend_set_fan_auto(&ctl.gpu);",
+        "bool autoOk = linux_backend_emergency_fan_handback(&ctl.gpu, &report);",
         "the Linux handback records itself in flight before writing (loop guard)")
     require_order_in_operation(
         _p(ctx, "linux_fan_ownership.h"),

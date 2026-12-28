@@ -537,9 +537,9 @@ static bool apply_desired_settings_service(const DesiredSettings* desired,
         originalCurveFreqkHz, originalCurveOffsets, originalCurveVoltUv, g_app.curve, g_app.freqOffsets);
     const bool scalarBeforeKnownZero = desired->resetOcBeforeApply && desired->hasGpuOffset &&
         g_app.readback.gpuOffset && g_app.gpuClockOffsetkHz == 0;
-    // A separate scalar precedes the VF batch; its reviewed guard, when needed,
-    // must remain installed through curve verification.
+    // Clear positive-only live VF offsets before a positive scalar write.
     if (gpuOffsetValid && shouldApplyGpuOffset) {
+        if (!apply_clear_positive_vf_before_scalar(desired, shouldApplyGpuOffset, targetGpuOffsetkHz, originalCurvePopulated, originalCurveOffsets, &currentAppliedGpuOffsetMHz, &currentActiveGpuOffsetExcludeLowCount, hardwareWriteAttemptedOut, &gpuApplied, result, resultSize)) return apply_recover_clock_failure(clockCeiling, result, result, resultSize);
         set_last_apply_phase("apply: dedicated GPU offset write");
         if (desired_named_graphics_surface(*desired)
             ? nvapi_set_gpu_offset_precise_checked(desired_graphics_hz(*desired), desired_named_graphics_surface(*desired),

@@ -660,6 +660,18 @@ static int current_applied_gpu_offset_mhz(bool* fromHardware) {
         g_app.appliedGpuOffsetExcludeLowCount = 0;
         return g_app.appliedGpuOffsetMHz;
     }
+    // On split backends (Pascal..Lovelace), a live non-zero dedicated NVML
+    // scalar is authoritative; never let a stale selective VF record mask it
+    // (otherwise switching back to a selective offset leaves the scalar live).
+    if (!vf_curve_global_gpu_offset_supported() &&
+        g_app.readback.gpuOffset && g_app.gpuClockOffsetkHz != 0) {
+        int offsetMHz = g_app.gpuClockOffsetkHz / 1000;
+        debug_log_on_change("current_applied_gpu_offset_mhz: live NVML scalar=%d kHz overrides selective state\n", g_app.gpuClockOffsetkHz);
+        if (fromHardware) *fromHardware = true;
+        g_app.appliedGpuOffsetMHz = offsetMHz;
+        g_app.appliedGpuOffsetExcludeLowCount = 0;
+        return offsetMHz;
+    }
     if (g_app.appliedGpuOffsetExcludeLowCount > 0 && g_app.appliedGpuOffsetMHz != 0
         && live_selective_gpu_offset_matches_requested_shape(g_app.appliedGpuOffsetMHz, g_app.appliedGpuOffsetExcludeLowCount, 12, nullptr)) {
         if (fromHardware) *fromHardware = true;
@@ -709,6 +721,12 @@ static int current_applied_gpu_offset_mhz(bool* fromHardware) {
 
 static bool current_applied_gpu_offset_excludes_low_points() {
     if (!vf_curve_selective_gpu_offset_supported()) {
+        g_app.appliedGpuOffsetExcludeLowCount = 0;
+        return false;
+    }
+    if (!vf_curve_global_gpu_offset_supported() &&
+        g_app.readback.gpuOffset && g_app.gpuClockOffsetkHz != 0) {
+        g_app.appliedGpuOffsetMHz = g_app.gpuClockOffsetkHz / 1000;
         g_app.appliedGpuOffsetExcludeLowCount = 0;
         return false;
     }

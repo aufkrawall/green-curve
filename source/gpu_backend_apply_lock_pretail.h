@@ -191,14 +191,16 @@ static ApplyCurvePlanPreWriteRoute apply_curve_plan_pre_write_route(
         desired->gpuOffsetMHz, excludeLow, currentAppliedMHz, currentActiveExclude);
     route.excludeLow = excludeLow;
     route.offsetInVfTable = offsetInVfTable;
-    // The base here may still carry the outgoing profile's shape, so a
-    // provenance point is refused only when its stored MHz agrees.
-    route.provenance = apply_lock_pretail_provenance_mode(offsetInVfTable, false);
-    // An unshaped curve (every offset zero) IS the stock curve; anything else
-    // is an estimate whose baseline-derived failures need the reset first.
+    // An unshaped curve (every offset zero and scalar offset known zero) IS
+    // the stock curve; anything else is an estimate whose baseline-derived
+    // failures need the reset first, so only a shaped base needs AGREEMENT.
     route.evidence = curve_plan_classify_pre_write_evidence(
         g_app.curve, g_app.freqOffsets, g_app.vfFloorBinding.floor,
-        g_app.gpuClockOffsetkHz == 0, g_app.vfOffsetsHzValid ? g_app.freqOffsetsHz : nullptr);
+        g_app.readback.gpuOffset && g_app.gpuClockOffsetkHz == 0,
+        g_app.vfOffsetsHzValid ? g_app.freqOffsetsHz : nullptr);
+    route.provenance = apply_lock_pretail_provenance_mode(
+        offsetInVfTable,
+        route.evidence == CURVE_PLAN_EVIDENCE_UNSHAPED_LIVE);
     return route;
 }
 
