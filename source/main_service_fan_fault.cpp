@@ -102,7 +102,8 @@ static void service_fan_fault_clear(const char* reason, bool clearStandbyStash =
 // Called by the runtime handback in the service process, WITHOUT g_appLock and
 // with the service runtime lock held (the fan worker's pulse, or the runtime
 // start inside an Apply), which is what serializes the owned intent.
-static void service_fan_runtime_handback_publish(const ServiceFanFault* fault) {
+static void service_fan_runtime_handback_publish(const ServiceFanFault* fault,
+    bool retireNonFanIntent) {
     if (!fault || fault->kind == SERVICE_FAN_FAULT_NONE) return;
     if (!service_runtime_lock_held_by_current_thread())
         debug_log("fan fault: handback published WITHOUT the runtime lock; the owned"
@@ -124,6 +125,15 @@ static void service_fan_runtime_handback_publish(const ServiceFanFault* fault) {
     int publishedProfileSlot = 0;
     bool nextHasIntent = false;
     EnterCriticalSection(&g_appLock);
+    if (retireNonFanIntent) {
+        // Failed Apply/Reset already rolled back (or attempted rollback of)
+        // non-fan tuning domains. Keep ONLY the physical GPU binding and any
+        // unresolved/emergency fan ownership so a later fan-only Apply can
+        // never resurrect rolled-back OC/power/lock/VF settings.
+        initialize_desired_settings_defaults(&g_serviceActiveDesired);
+        g_serviceActiveDesired.lockCi = -1;
+        g_serviceActiveDesired.powerLimitPct = POWER_LIMIT_DEFAULT_PCT;
+    }
     if (fault->handback == SERVICE_FAN_HANDBACK_DRIVER_AUTO) {
         // The driver has the fan: Green Curve no longer owns it.
         g_serviceActiveDesired.hasFan = 0;
@@ -134,7 +144,7 @@ static void service_fan_runtime_handback_publish(const ServiceFanFault* fault) {
         // Green Curve still holds the fan manually (forced to 100%), or could
         // not confirm either write: own the emergency duty, so every later
         // repair aims at maximum cooling rather than at the failed curve.
-        if (!hadIntent) {
+        if (!hadIntent && !retireNonFanIntent) {
             g_serviceActiveDesired = {};
             g_serviceActiveDesired.lockCi = -1;
             g_serviceActiveDesired.powerLimitPct = POWER_LIMIT_DEFAULT_PCT;
@@ -188,10 +198,10 @@ static void service_fan_runtime_handback_publish(const ServiceFanFault* fault) {
     // handback left.  A confirmed fan stall never captures or keeps a stash.
     const bool isRepeatedFailure =
         fault->kind == SERVICE_FAN_FAULT_REPEATED_FAILURES;
-    const bool keptForEpoch = standbyWindow && isRepeatedFailure &&
+    const bool keptForEpoch = !retireNonFanIntent && standbyWindow && isRepeatedFailure &&
         service_standby_fan_stash_use(&g_serviceStandbyFanStash, standbyEpoch,
             hadIntent, &previousDesired) == SERVICE_STANDBY_FAN_STASH_REPLAY;
-    const bool stashCaptured = !keptForEpoch &&
+    const bool stashCaptured = !retireNonFanIntent && !keptForEpoch &&
         service_standby_fan_stash_should_capture(standbyWindow, fault->kind,
             hadIntent, &previousDesired);
     if (keptForEpoch) {
@@ -209,11 +219,13 @@ static void service_fan_runtime_handback_publish(const ServiceFanFault* fault) {
         stash.handbackIntent = g_serviceActiveDesired;
         g_serviceStandbyFanStash = stash;
     } else {
-        service_standby_fan_stash_clear(!isRepeatedFailure
-            ? "a confirmed fan stall"
-            : (standbyWindow
-                ? "a fan handback that keeps nothing to replay"
-                : "a fan handback outside a standby window"));
+        service_standby_fan_stash_clear(retireNonFanIntent
+            ? "a failed Apply retired non-fan intent"
+            : (!isRepeatedFailure
+                ? "a confirmed fan stall"
+                : (standbyWindow
+                    ? "a fan handback that keeps nothing to replay"
+                    : "a fan handback outside a standby window")));
     }
     debug_log("standby fan stash: window=%d epoch=%llu kind=%s captured=%d keptEarlier=%d valid=%d previousMode=%s\n",
         standbyWindow ? 1 : 0, (unsigned long long)standbyEpoch,

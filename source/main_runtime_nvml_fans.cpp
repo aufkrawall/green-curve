@@ -271,18 +271,21 @@ static bool nvml_emergency_fan_handback(FanEmergencyHandbackReport* reportOut,
         }
         return ok;
     };
-    auto tryEmergency = [&](unsigned int fan, int pct) -> bool {
+    auto tryEmergency = [&](unsigned int fan, int pct) -> FanHandbackEmergencyResult {
+        FanHandbackEmergencyResult res = {};
         if (!g_nvml_api.setFanSpeed) {
             debug_log("nvml_emergency_fan_handback: fan=%u setFanSpeed missing\n", fan);
-            return false;
+            return res;
         }
         if (g_nvml_api.setFanControlPolicy) {
             char phase[128] = {};
             StringCchPrintfA(phase, ARRAY_COUNT(phase), "Emergency handback manual policy: fan=%u", fan);
             set_last_apply_phase(phase);
+            res.policyWriteAttempted = true;
             const nvmlReturn_t pr = g_nvml_api.setFanControlPolicy(
                 g_app.nvmlDevice, fan, NVML_FAN_POLICY_MANUAL);
-            if (pr != NVML_SUCCESS) {
+            res.policyWriteOk = (pr == NVML_SUCCESS);
+            if (!res.policyWriteOk) {
                 debug_log("nvml_emergency_fan_handback: fan=%u manual policy write failed (%s); still attempting speed %d%%\n",
                     fan, nvml_err_name(pr), pct);
             }
@@ -291,12 +294,12 @@ static bool nvml_emergency_fan_handback(FanEmergencyHandbackReport* reportOut,
         StringCchPrintfA(phase, ARRAY_COUNT(phase), "Emergency handback speed: fan=%u pct=%d", fan, pct);
         set_last_apply_phase(phase);
         const nvmlReturn_t sr = g_nvml_api.setFanSpeed(g_app.nvmlDevice, fan, (unsigned int)pct);
-        if (sr != NVML_SUCCESS) {
+        res.dutyWriteOk = (sr == NVML_SUCCESS);
+        if (!res.dutyWriteOk) {
             debug_log("nvml_emergency_fan_handback: fan=%u emergency %d%% failed (%s)\n",
                 fan, pct, nvml_err_name(sr));
-            return false;
         }
-        return true;
+        return res;
     };
     auto readFan = [&](unsigned int fan) -> FanHandbackReadResult {
         FanHandbackReadResult rd = {};
@@ -348,7 +351,7 @@ static bool nvml_emergency_fan_handback(FanEmergencyHandbackReport* reportOut,
         }
         return rd;
     };
-    const FanEmergencyHandbackReport report = fan_emergency_handback_execute(
+    const FanEmergencyHandbackReport report = fan_emergency_handback_execute_ex(
         count, (int)g_app.fanMinPct, (int)g_app.fanMaxPct, g_app.fanRangeKnown,
         tryAuto, tryEmergency, readFan);
     g_app.fanIsAuto = fan_emergency_handback_is_fully_auto(report.outcome);

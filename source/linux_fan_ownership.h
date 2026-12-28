@@ -151,7 +151,15 @@ static void daemon_fan_ownership_release_for_uncertain(LinuxGpuController& ctl, 
     dlog("daemon fan ownership: uncertain state (%s) outcome=%s %s\n",
          why, fan_emergency_handback_outcome_name(report.outcome),
          report.summary[0] ? report.summary : (emergencySafe ? "emergency" : "failed"));
-    if (autoOk) daemon_fan_ownership_retire(ctl, why);
+    if (autoOk) {
+        daemon_fan_ownership_retire(ctl, why);
+    } else {
+        char faultDetail[SERVICE_FAN_FAULT_DETAIL_CHARS] = {};
+        snprintf(faultDetail, sizeof(faultDetail), "%s; %s",
+                 report.summary[0] ? report.summary : "emergency handback incomplete", why);
+        linux_daemon_fan_fault_set(ctl, SERVICE_FAN_FAULT_REPEATED_FAILURES,
+            fan_emergency_handback_to_wire(report.outcome), 0u, 0, 0ull, faultDetail);
+    }
 }
 
 // Every transition into uncertainty after a hardware write goes through here.
@@ -307,6 +315,11 @@ static void daemon_fan_ownership_run_handback(LinuxGpuController& ctl, LinuxFanO
     } else {
         // Survived but refused: this attempt returned, so it does not count as
         // one that died; the next start may try again.  Tell clients now.
+        char faultDetail[SERVICE_FAN_FAULT_DETAIL_CHARS] = {};
+        snprintf(faultDetail, sizeof(faultDetail), "%s; startup handback",
+                 report.summary[0] ? report.summary : "emergency handback incomplete");
+        linux_daemon_fan_fault_set(ctl, SERVICE_FAN_FAULT_REPEATED_FAILURES,
+            fan_emergency_handback_to_wire(report.outcome), 0u, 0, 0ull, faultDetail);
         inFlight.handbackAttempts = 0u;
         if (linux_fan_ownership_marker_store(GC_DAEMON_FAN_MARKER_FILE, &inFlight,
                                              err, sizeof(err))) {

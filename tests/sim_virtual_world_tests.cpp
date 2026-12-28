@@ -441,6 +441,102 @@ static int test_negative_controls_and_emergency_handback() {
             repAllFail.failedCount != 2 ||
             fan_emergency_handback_to_wire(repAllFail.outcome) != SERVICE_FAN_HANDBACK_FAILED)
             return 15583;
+
+        // Finding F (Variant 1a): pass-1 Auto succeeds, pass-1 policy read fails,
+        // emergency switches policy to MANUAL and fails duty write, pass-2 policy
+        // read returns unsupported (and recovery readback also unsupported).
+        // MUST NEVER reuse pass-1 autoWriteOk[f] to claim VERIFIED_AUTO!
+        {
+            int readCalls = 0;
+            int autoCalls = 0;
+            const FanEmergencyHandbackReport repStale = fan_emergency_handback_execute_ex(
+                1, 30, 100, true,
+                [&](unsigned int) { ++autoCalls; return true; },
+                [](unsigned int, int) {
+                    FanHandbackEmergencyResult res{};
+                    res.policyWriteAttempted = true;
+                    res.policyWriteOk = true;
+                    res.dutyWriteOk = false;
+                    return res;
+                },
+                [&](unsigned int) {
+                    ++readCalls;
+                    FanHandbackReadResult r{};
+                    r.readOk = true;
+                    if (readCalls == 1) {
+                        r.policyKnown = false; r.policyUnsupported = false;
+                        r.targetKnown = true; r.targetPct = 35;
+                    } else {
+                        r.policyKnown = false; r.policyUnsupported = true;
+                        r.targetKnown = true; r.targetPct = 35;
+                    }
+                    return r;
+                });
+            if (repStale.outcome != FAN_HANDBACK_OUTCOME_FAILED ||
+                repStale.autoVerifiedCount != 0 ||
+                repStale.failedCount != 1 ||
+                repStale.recoveryAutoAttemptedCount != 1 ||
+                autoCalls != 2 ||
+                std::strstr(repStale.summary, "rec-auto-unverified") == nullptr)
+                return 15584;
+        }
+
+        // Finding F (Variant 2): pass-1 Auto succeeds, pass-1 policy read fails,
+        // emergency writes MANUAL + 100% successfully, pass-2 policy read reports
+        // unsupported while duty reads 100% -> MUST report EMERGENCY_COOLING,
+        // NEVER VERIFIED_AUTO!
+        {
+            int readCalls = 0;
+            const FanEmergencyHandbackReport repEmgUnsup = fan_emergency_handback_execute_ex(
+                1, 30, 100, true,
+                [](unsigned int) { return true; },
+                [](unsigned int, int) {
+                    FanHandbackEmergencyResult res{};
+                    res.policyWriteAttempted = true;
+                    res.policyWriteOk = true;
+                    res.dutyWriteOk = true;
+                    return res;
+                },
+                [&](unsigned int) {
+                    ++readCalls;
+                    FanHandbackReadResult r{};
+                    r.readOk = true;
+                    if (readCalls == 1) {
+                        r.targetKnown = true; r.targetPct = 35;
+                    } else {
+                        r.policyUnsupported = true;
+                        r.targetKnown = true; r.targetPct = 100;
+                        r.measuredKnown = true; r.measuredPct = 100;
+                    }
+                    return r;
+                });
+            if (repEmgUnsup.outcome != FAN_HANDBACK_OUTCOME_EMERGENCY_COOLING ||
+                repEmgUnsup.autoVerifiedCount != 0 ||
+                repEmgUnsup.emergencyVerifiedCount != 1 ||
+                !fan_emergency_handback_keeps_ownership(repEmgUnsup.outcome))
+                return 15585;
+        }
+
+        // Mixed policy readback: fan 0 supports policy readback (AUTO), fan 1
+        // reports policyUnsupported (autoWriteOk=true) -> autoAcceptedWithoutPolicyReadback
+        // and unsupportedAutoCount MUST reflect fan 1!
+        {
+            const FanEmergencyHandbackReport repMixed = fan_emergency_handback_execute(
+                2, 30, 100, true,
+                [](unsigned int) { return true; },
+                [](unsigned int, int) { return false; },
+                [](unsigned int f) {
+                    FanHandbackReadResult r{};
+                    r.readOk = true;
+                    if (f == 0) { r.policyKnown = true; r.isAuto = true; }
+                    else { r.policyUnsupported = true; }
+                    return r;
+                });
+            if (repMixed.outcome != FAN_HANDBACK_OUTCOME_VERIFIED_AUTO ||
+                !repMixed.autoAcceptedWithoutPolicyReadback ||
+                repMixed.unsupportedAutoCount != 1)
+                return 15586;
+        }
     }
 
     active_world() = nullptr;

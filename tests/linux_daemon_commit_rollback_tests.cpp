@@ -65,6 +65,10 @@ struct DaemonFixture {
     int applyCallsAtFirstBootEndStore;
     gc_u32 bootEndState;
     bool failBootEndStore;
+    // Emergency fan handback mock controls.
+    bool failEmergencyHandback;
+    bool partialEmergencyHandback;
+    int emergencyHandbackCalls;
 };
 static DaemonFixture fixture;
 // Distinct values for every transaction field the rollback reads, so a
@@ -153,6 +157,36 @@ LinuxBackendRefreshResult linux_backend_refresh(LinuxGpuState* g) {
 }
 bool linux_backend_set_curve_fan_percent(LinuxGpuState*, unsigned int) { return true; }
 bool linux_backend_set_fan_auto(LinuxGpuState*) { return true; }
+bool linux_backend_emergency_fan_handback(LinuxGpuState*, FanEmergencyHandbackReport* reportOut) {
+    ++fixture.emergencyHandbackCalls;
+    FanEmergencyHandbackReport r = {};
+    if (fixture.partialEmergencyHandback) {
+        r.outcome = FAN_HANDBACK_OUTCOME_PARTIAL;
+        r.fanCount = 2;
+        r.autoVerifiedCount = 1;
+        r.failedCount = 1;
+        r.perFan[0] = FAN_HANDBACK_FAN_VERIFIED_AUTO;
+        r.perFan[1] = FAN_HANDBACK_FAN_FAILED;
+        gc_strlcpy(r.summary, sizeof(r.summary),
+                   "auto=1/2 emg=0/2 fail=1 unk=0 [f2:auto+emg-fail]");
+    } else if (fixture.failEmergencyHandback) {
+        r.outcome = FAN_HANDBACK_OUTCOME_FAILED;
+        r.fanCount = 1;
+        r.failedCount = 1;
+        r.perFan[0] = FAN_HANDBACK_FAN_FAILED;
+        gc_strlcpy(r.summary, sizeof(r.summary),
+                   "auto=0/1 emg=0/1 fail=1 unk=0 [f1:auto+emg-fail]");
+    } else {
+        r.outcome = FAN_HANDBACK_OUTCOME_VERIFIED_AUTO;
+        r.fanCount = 1;
+        r.autoVerifiedCount = 1;
+        r.perFan[0] = FAN_HANDBACK_FAN_VERIFIED_AUTO;
+        gc_strlcpy(r.summary, sizeof(r.summary),
+                   "auto=1/1 emg=0/1 fail=0 unk=0");
+    }
+    if (reportOut) *reportOut = r;
+    return fan_emergency_handback_is_fully_auto(r.outcome);
+}
 bool linux_backend_fans_are_auto(LinuxGpuState*) { return true; }
 FanFixedMaintenanceDecision linux_backend_fixed_fan_check(LinuxGpuState*, int) {
     return {false, false, "fixture"};
@@ -723,6 +757,42 @@ int run_linux_daemon_commit_rollback_tests() {
                      (unsigned int)fixture.lastStoredState);
         return 15084;
     }
+    if (resp.status != SERVICE_STATUS_ERROR || !ctl.stateUncertain ||
+        fixture.lastStoredState != LINUX_DAEMON_RECORD_UNCERTAIN) {
+        std::fprintf(stderr, "daemon fixture reset uncertain persist: status=%u uncertain=%d lastStored=%u\n",
+                     (unsigned int)resp.status, ctl.stateUncertain ? 1 : 0,
+                     (unsigned int)fixture.lastStoredState);
+        return 15084;
+    }
+
+    // Finding A/G: Verify failed and partial emergency handback outcomes propagate
+    // into client-visible ctl.fanFault and keep the ownership marker committed.
+    fixture = DaemonFixture{};
+    fixture_controller(ctl);
+    ctl.fanOwnershipMarkerCommitted = true;
+    fixture.partialEmergencyHandback = true;
+    pl_mutex_lock(&g_lock);
+    daemon_enter_uncertain_state(ctl, "fixture partial emergency handback");
+    pl_mutex_unlock(&g_lock);
+    if (!ctl.fanOwnershipMarkerCommitted ||
+        ctl.fanFault.kind != SERVICE_FAN_FAULT_REPEATED_FAILURES ||
+        ctl.fanFault.handback != SERVICE_FAN_HANDBACK_FAILED ||
+        !std::strstr(ctl.fanFault.detail, "f2:"))
+        return 15085;
+
+    fixture = DaemonFixture{};
+    fixture_controller(ctl);
+    ctl.fanOwnershipMarkerCommitted = true;
+    fixture.failEmergencyHandback = true;
+    pl_mutex_lock(&g_lock);
+    daemon_enter_uncertain_state(ctl, "fixture failed emergency handback");
+    pl_mutex_unlock(&g_lock);
+    if (!ctl.fanOwnershipMarkerCommitted ||
+        ctl.fanFault.kind != SERVICE_FAN_FAULT_REPEATED_FAILURES ||
+        ctl.fanFault.handback != SERVICE_FAN_HANDBACK_FAILED ||
+        !std::strstr(ctl.fanFault.detail, "f1:"))
+        return 15086;
+
     return run_failed_rollback_record_cases(ctl);
 }
 #else

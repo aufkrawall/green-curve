@@ -22,6 +22,7 @@
 #define GREEN_CURVE_LINUX_GPU_CONTROLLER_H
 
 #include <new>
+#include <stdio.h>
 #include <type_traits>
 #include "linux_backend.h"
 #include "linux_daemon_state.h"
@@ -112,6 +113,37 @@ static_assert(std::is_trivially_destructible<LinuxGpuController>::value,
 static inline void linux_gpu_controller_init(LinuxGpuController* ctl) {
     if (!ctl) return;
     new (ctl) LinuxGpuController{};
+}
+
+static inline gc_u32* linux_daemon_fan_fault_serial_ptr() {
+    static gc_u32 s_serial = 0;
+    return &s_serial;
+}
+
+static inline gc_u32 linux_daemon_fan_fault_next_serial() {
+    gc_u32* p = linux_daemon_fan_fault_serial_ptr();
+    if (*p == 0xFFFFFFFFu) *p = 0;
+    return ++(*p);
+}
+
+static inline void linux_daemon_fan_fault_set(LinuxGpuController& ctl, gc_u32 kind,
+    gc_u8 handback, unsigned int fanIndex, int commandedPercent,
+    unsigned long long stalledForMs, const char* detail) {
+    ServiceFanFault record = {};
+    record.kind = kind;
+    record.handback = handback;
+    if (kind == SERVICE_FAN_FAULT_STALL) {
+        record.fanIndex = fanIndex < MAX_GPU_FANS ? fanIndex : 0u;
+        record.commandedPercent = commandedPercent < 0 ? 0u
+            : (commandedPercent > 100 ? 100u : (gc_u32)commandedPercent);
+        record.stalledForMs = stalledForMs > 0xFFFFFFFFull ? 0xFFFFFFFFu
+                                                           : (gc_u32)stalledForMs;
+    }
+    if (detail) {
+        snprintf(record.detail, sizeof(record.detail), "%s", detail);
+    }
+    record.serial = linux_daemon_fan_fault_next_serial();
+    ctl.fanFault = record;
 }
 
 #endif

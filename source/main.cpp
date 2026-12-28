@@ -304,23 +304,20 @@ static void set_last_apply_phase(const char* phase, bool logPhase = true);
 static bool service_resolve_active_user_paths_for_startup(const char* context);
 static DWORD WINAPI service_fan_runtime_thread_proc(void*);
 // main_service_fan_fault.cpp; called by the fan runtime handback.
-static void service_fan_runtime_handback_publish(const ServiceFanFault* fault);
+static void service_fan_runtime_handback_publish(const ServiceFanFault* fault, bool retireNonFanIntent = false);
 static bool ensure_service_fan_runtime_thread();
 static void stop_service_fan_runtime_thread();
 static void service_runtime_pulse();
 static void service_write_restart_reapply_snapshot();
 static void service_clear_restart_reapply_snapshot();
 static bool service_auto_restore_is_locked_out(DWORD* reasonOut);
-static bool service_prepare_controlled_restart(const char* reason,
-    char* err, size_t errSize, DWORD busyWaitMs = 0);
-[[noreturn]] static void service_emergency_restart_from_poisoned_runtime(
-    const char* reason, bool corroboratedDriverFailure);
+static bool service_prepare_controlled_restart(const char* reason, char* err, size_t errSize, DWORD busyWaitMs = 0);
+[[noreturn]] static void service_emergency_restart_from_poisoned_runtime(const char* reason, bool corroboratedDriverFailure);
 static void service_abort_controlled_restart(const char* reason);
 static bool service_try_dispatch_controlled_restart_helper(int* exitCodeOut);
 static void service_prepare_controlled_recovery_startup(DWORD argc, LPWSTR* argv);
 static void service_arm_validated_controlled_recovery();
-static bool service_discard_validated_controlled_recovery_locked(
-    const char* reason);
+static bool service_discard_validated_controlled_recovery_locked(const char* reason);
 static void service_maybe_launch_recovery_from_main_loop(const char* source);
 static void service_fail_closed_controlled_restart(const char* reason);
 static void mark_service_telemetry_cache_updated(const char* source);
@@ -330,8 +327,7 @@ static bool service_apply_desired_settings(const DesiredSettings* desired, bool 
     bool replaceActiveIntent = false,
     const DesiredSettings* replacementIntent = nullptr, gc_u32* outcomeSeverityOut = nullptr,
     bool standbyStashReplay = false);
-static bool service_reset_all(char* result, size_t resultSize,
-    bool* hardwareWriteAttemptedOut = nullptr);
+static bool service_reset_all(char* result, size_t resultSize, bool* hardwareWriteAttemptedOut = nullptr);
 static bool service_update_install_reserved();
 static void service_update_set_install_reserved(bool reserved);
 static bool service_update_install_release_and_block();

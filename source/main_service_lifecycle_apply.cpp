@@ -48,7 +48,7 @@ static bool service_release_owned_fan_on_write_failure(const char* origin) {
     fault.serial = 1;
     set_message(fault.detail, sizeof(fault.detail), "%s; %s",
         report.summary[0] ? report.summary : "emergency handback incomplete", where);
-    service_fan_runtime_handback_publish(&fault);
+    service_fan_runtime_handback_publish(&fault, true);
     populate_control_state(&g_serviceControlState);
     g_serviceControlStateValid = true;
     debug_log("apply failure fan handback: incomplete Auto during %s outcome=%s %s\n",

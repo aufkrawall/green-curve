@@ -124,7 +124,7 @@ static void service_clear_restart_reapply_snapshot() {
     lastRestartSnapshotSource = SERVICE_PROFILE_SOURCE_NONE;
     lastRestartSnapshotSlot = 0;
 }
-static void service_fan_runtime_handback_publish(const ServiceFanFault* fault);
+static void service_fan_runtime_handback_publish(const ServiceFanFault* fault, bool retireNonFanIntent = false);
 // Scripted lifecycle reducer answer (main_service_lifecycle_events.cpp).
 static bool standbyWindowOpen;
 static gc_u64 standbyWindowEpoch;

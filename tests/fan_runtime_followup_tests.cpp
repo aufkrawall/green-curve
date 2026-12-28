@@ -39,6 +39,25 @@ static LinuxGpuController fixture;
 // A second GPU's controller: its wakes must not touch the fixture's fan.
 static LinuxGpuController otherGpu;
 static int g_lock, g_fanWakeMutex, g_fanWakeCondition, g_running;
+static gc_u32 g_daemonFanFaultSerial;
+static void linux_daemon_fan_fault_set(LinuxGpuController& ctl, gc_u32 kind,
+    gc_u8 handback, unsigned int fanIndex, int commandedPercent,
+    unsigned long long stalledForMs, const char* detail) {
+    ServiceFanFault record = {};
+    record.kind = kind;
+    record.handback = handback;
+    if (kind == SERVICE_FAN_FAULT_STALL) {
+        record.fanIndex = fanIndex < MAX_GPU_FANS ? fanIndex : 0u;
+        record.commandedPercent = commandedPercent < 0 ? 0u
+            : (commandedPercent > 100 ? 100u : (gc_u32)commandedPercent);
+        record.stalledForMs = stalledForMs > 0xFFFFFFFFull ? 0xFFFFFFFFu
+                                                           : (gc_u32)stalledForMs;
+    }
+    if (detail) std::snprintf(record.detail, sizeof(record.detail), "%s", detail);
+    if (g_daemonFanFaultSerial == 0xFFFFFFFFu) g_daemonFanFaultSerial = 0;
+    record.serial = ++g_daemonFanFaultSerial;
+    ctl.fanFault = record;
+}
 static int deferredHandbacks;
 enum Schedule { IDLE, APPLY_BEFORE_WAIT, APPLY_BEFORE_POLL, NORMAL, TELEMETRY_LOST,
                 // Stall schedules (12893-12897) run many polls on a simulated clock.

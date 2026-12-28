@@ -56,22 +56,25 @@ bool linux_backend_emergency_fan_handback(LinuxGpuState* g,
         }
         return ok;
     };
-    auto tryEmergency = [&](unsigned int fan, int pct) -> bool {
-        if (!a->setFanSpeed) return false;
+    auto tryEmergency = [&](unsigned int fan, int pct) -> FanHandbackEmergencyResult {
+        FanHandbackEmergencyResult res = {};
+        if (!a->setFanSpeed) return res;
         if (a->setFanControlPolicy) {
+            res.policyWriteAttempted = true;
             nvmlReturn_t pr = a->setFanControlPolicy(g->nvmlDevice, fan, NVML_FAN_POLICY_MANUAL);
-            if (pr != NVML_SUCCESS) {
+            res.policyWriteOk = (pr == NVML_SUCCESS);
+            if (!res.policyWriteOk) {
                 lb_log("fan emergency handback: fan %u manual policy failed (%d); attempting speed %d%%\n",
                        fan, (int)pr, pct);
             }
         }
         nvmlReturn_t sr = a->setFanSpeed(g->nvmlDevice, fan, (unsigned int)pct);
-        if (sr != NVML_SUCCESS) {
+        res.dutyWriteOk = (sr == NVML_SUCCESS);
+        if (!res.dutyWriteOk) {
             lb_log("fan emergency handback: fan %u emergency %d%% failed (%d)\n",
                    fan, pct, (int)sr);
-            return false;
         }
-        return true;
+        return res;
     };
     auto readFan = [&](unsigned int fan) -> FanHandbackReadResult {
         FanHandbackReadResult rd = {};
@@ -109,7 +112,7 @@ bool linux_backend_emergency_fan_handback(LinuxGpuState* g,
         }
         return rd;
     };
-    const FanEmergencyHandbackReport report = fan_emergency_handback_execute(
+    const FanEmergencyHandbackReport report = fan_emergency_handback_execute_ex(
         numFans, g->fanMinPct, g->fanMaxPct, g->fanRangeKnown,
         tryAuto, tryEmergency, readFan);
     const bool autoVerified = fan_emergency_handback_is_fully_auto(report.outcome);

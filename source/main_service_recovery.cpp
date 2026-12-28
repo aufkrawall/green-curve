@@ -34,6 +34,39 @@ static void service_disable_automatic_restore(DWORD lockoutReason,
         memset(&g_serviceActiveDesiredGpu, 0, sizeof(g_serviceActiveDesiredGpu));
         g_serviceActiveProfileSource = SERVICE_PROFILE_SOURCE_NONE;
         g_serviceActiveProfileSlot = 0;
+    } else {
+        // Emergency fan ownership must stay completely separate from rolled-back
+        // tuning intent (OC, memory, power, locks, VF points, advanced domains,
+        // profile slot attribution) so a later fan-only Apply can never
+        // resurrect rolled-back settings for automatic restoration.
+        const DesiredSettings prev = g_serviceActiveDesired;
+        const GpuAdapterInfo prevGpu = g_serviceActiveDesiredGpu;
+        DesiredSettings fanOnly = {};
+        initialize_desired_settings_defaults(&fanOnly);
+        fanOnly.lockCi = -1;
+        fanOnly.powerLimitPct = POWER_LIMIT_DEFAULT_PCT;
+        fanOnly.hasFan = 1;
+        fanOnly.fanAuto = 0;
+        if (prev.hasFan && prev.fanMode == FAN_MODE_CURVE) {
+            fanOnly.fanMode = FAN_MODE_CURVE;
+            fanOnly.fanCurve = prev.fanCurve;
+        } else if (prev.hasFan && prev.fanMode == FAN_MODE_FIXED &&
+                   prev.fanPercent > 0) {
+            fanOnly.fanMode = FAN_MODE_FIXED;
+            fanOnly.fanPercent = prev.fanPercent;
+        } else {
+            fanOnly.fanMode = FAN_MODE_FIXED;
+            fanOnly.fanPercent = FAN_RUNTIME_EMERGENCY_PERCENT;
+        }
+        g_serviceActiveDesired = fanOnly;
+        if (prevGpu.valid) {
+            g_serviceActiveDesiredGpu = prevGpu;
+        } else if (g_app.selectedGpu.valid) {
+            g_serviceActiveDesiredGpu = g_app.selectedGpu;
+        }
+        g_serviceHasActiveDesired = true;
+        g_serviceActiveProfileSource = SERVICE_PROFILE_SOURCE_AD_HOC;
+        g_serviceActiveProfileSlot = 0;
     }
     g_app.fanCurveRuntimeActive = false;
     g_app.fanFixedRuntimeActive = false;
