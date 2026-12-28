@@ -251,6 +251,34 @@ int run_service_gpu_route_tests() {
     badSnap = snapSlot;
     badSnap.command = SERVICE_CMD_GET_TELEMETRY;
     if (validate_service_request_for_ipc(&badSnap)) return 15652;
+
+    // 15653: SERVICE_REQUEST_FLAG_RESET_OWNED_ONLY allows topologySignature==0
+    // on SERVICE_CMD_RESET when operationId + base preconditions + targetGpu
+    // are valid; plain Reset without the flag still rejects topologySignature==0,
+    // and non-Reset commands reject the flag.
+    ServiceRequest ownedReset = route_test_request(SERVICE_CMD_RESET);
+    ownedReset.flags = SERVICE_REQUEST_FLAG_RESET_OWNED_ONLY;
+    ownedReset.operationId = 42;
+    ownedReset.expectedServiceInstanceId = 1;
+    ownedReset.expectedGpuGeneration = 2;
+    ownedReset.expectedTopologySignature = 0;
+    ownedReset.targetGpu = served;
+    if (!validate_service_request_for_ipc(&ownedReset)) return 15653;
+    ServiceRequest badOwned = ownedReset;
+    badOwned.flags = 0u;
+    if (validate_service_request_for_ipc(&badOwned)) return 15653;
+    badOwned = ownedReset;
+    badOwned.flags = SERVICE_REQUEST_FLAG_INTERACTIVE | SERVICE_REQUEST_FLAG_RESET_OWNED_ONLY;
+    if (validate_service_request_for_ipc(&badOwned)) return 15653;
+    badOwned = ownedReset;
+    badOwned.targetGpu.valid = false;
+    if (validate_service_request_for_ipc(&badOwned)) return 15653;
+    badOwned = ownedReset;
+    badOwned.command = SERVICE_CMD_APPLY;
+    badOwned.applyOrigin = SERVICE_APPLY_ORIGIN_GUI;
+    badOwned.desired.hasPowerLimit = 1;
+    badOwned.desired.powerLimitPct = 85;
+    if (validate_service_request_for_ipc(&badOwned)) return 15653;
     return 0;
 }
 

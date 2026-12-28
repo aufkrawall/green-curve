@@ -6,7 +6,91 @@
 
 #include "linux_daemon_live_sensors.h"
 
+// Centralized daemon-level refresh: any loss of write identity, session UUID
+// expiry, or loss/change of the selected GPU's physical UUID advances
+// gpuGeneration so no previously reviewed request carries across a changed or
+// unverified handle.
+static LinuxBackendRefreshResult daemon_refresh_gpu(LinuxGpuController& ctl) {
+    const bool wasResolved = ctl.gpu.writeIdentityResolved;
+    const bool expired = linux_controller_sync_identity_generation(ctl);
+    const LinuxGpuUuid* prePtr = linux_backend_selected_uuid(&ctl.gpu);
+    const LinuxGpuUuid preUuid = prePtr ? *prePtr : LinuxGpuUuid{};
+    const GpuAdapterInfo preGpu = ctl.gpu.selectedGpu;
+    const LinuxBackendRefreshResult result = linux_backend_refresh(&ctl.gpu);
+    const bool backendChanged = linux_controller_sync_identity_generation(ctl);
+    const LinuxGpuUuid* postUuid = linux_backend_selected_uuid(&ctl.gpu);
+    const bool uuidLostOrChanged = linux_gpu_uuid_valid(&preUuid) &&
+        (!postUuid || !linux_gpu_uuid_valid(postUuid) || strcmp(preUuid.text, postUuid->text) != 0);
+    const bool gpuChanged = preGpu.valid && ctl.gpu.selectedGpu.valid &&
+        !linux_gpu_identity_matches(&preGpu, &ctl.gpu.selectedGpu);
+    if (!expired && !backendChanged &&
+        ((wasResolved && !ctl.gpu.writeIdentityResolved) || uuidLostOrChanged || gpuChanged)) {
+        ++ctl.gpuGeneration;
+        dlog("daemon state: refresh invalidated selected GPU identity; generation=%llu\n",
+             (unsigned long long)ctl.gpuGeneration);
+    }
+    if (ctl.hasActiveDesired && !ctl.stateUncertain &&
+        daemon_desired_takes_manual_fan(&ctl.activeDesired) &&
+        !daemon_active_intent_on_served(ctl))
+        wake_fan_runtime(ctl);
+    return result;
+}
+
+// Explicit interactive Refresh retries incomplete adapter inventory reads
+// (e.g. a sibling's one-shot UUID failure during earlier same-PCI recovery)
+// under g_lock using the same identity/generation invalidation checks.
+static bool daemon_refresh_incomplete_inventory(LinuxGpuController& ctl) {
+    if (!ctl.gpuReady) return false;
+    const bool wasResolved = ctl.gpu.writeIdentityResolved;
+    const bool expired = linux_controller_sync_identity_generation(ctl);
+    if (!linux_backend_inventory_incomplete(&ctl.gpu)) return false;
+    const LinuxGpuUuid* prePtr = linux_backend_selected_uuid(&ctl.gpu);
+    const LinuxGpuUuid preUuid = prePtr ? *prePtr : LinuxGpuUuid{};
+    const GpuAdapterInfo preGpu = ctl.gpu.selectedGpu;
+    char err[256] = {};
+    const bool ok = linux_backend_refresh_inventory(&ctl.gpu, err, sizeof(err));
+    const bool backendChanged = linux_controller_sync_identity_generation(ctl);
+    const LinuxGpuUuid* postUuid = linux_backend_selected_uuid(&ctl.gpu);
+    const bool uuidLostOrChanged = linux_gpu_uuid_valid(&preUuid) &&
+        (!postUuid || !linux_gpu_uuid_valid(postUuid) || strcmp(preUuid.text, postUuid->text) != 0);
+    const bool gpuChanged = preGpu.valid && ctl.gpu.selectedGpu.valid &&
+        !linux_gpu_identity_matches(&preGpu, &ctl.gpu.selectedGpu);
+    if (!expired && !backendChanged &&
+        ((wasResolved && !ctl.gpu.writeIdentityResolved) || uuidLostOrChanged || gpuChanged)) {
+        ++ctl.gpuGeneration;
+        dlog("daemon state: inventory refresh invalidated selected GPU identity; generation=%llu\n",
+             (unsigned long long)ctl.gpuGeneration);
+    }
+    dlog("daemon state: explicit inventory refresh ok=%d resolved=%d stale=%d adapters=%u/%u%s%s\n",
+         ok ? 1 : 0, ctl.gpu.writeIdentityResolved ? 1 : 0,
+         ctl.gpu.recoveryInventoryStale ? 1 : 0,
+         ctl.gpu.adapterCount, ctl.gpu.adapterReportedCount,
+         (!ok && err[0]) ? " detail=" : "", (!ok && err[0]) ? err : "");
+    if (ctl.hasActiveDesired && !ctl.stateUncertain &&
+        daemon_desired_takes_manual_fan(&ctl.activeDesired) &&
+        !daemon_active_intent_on_served(ctl))
+        wake_fan_runtime(ctl);
+    return ok;
+}
+
+// Reconcile any backend-internal identity loss (e.g. inside Apply/Reset/rollback
+// preflight or early error returns) into ctl.gpuGeneration before the reply exits.
+static void daemon_sync_request_identity(LinuxGpuController& ctl, gc_u64 reqGen,
+                                         bool reqResolved, const LinuxGpuUuid* reqUuid) {
+    const bool synced = linux_controller_sync_identity_generation(ctl);
+    const LinuxGpuUuid* postUuid = linux_backend_selected_uuid(&ctl.gpu);
+    const bool lostOrChanged = reqUuid && linux_gpu_uuid_valid(reqUuid) &&
+        (!postUuid || !linux_gpu_uuid_valid(postUuid) || strcmp(reqUuid->text, postUuid->text) != 0);
+    if (!synced && ctl.gpuGeneration == reqGen &&
+        ((reqResolved && !ctl.gpu.writeIdentityResolved) || lostOrChanged)) {
+        ++ctl.gpuGeneration;
+        dlog("daemon state: request lost or changed selected GPU identity; generation=%llu\n",
+             (unsigned long long)ctl.gpuGeneration);
+    }
+}
+
 static void populate_snapshot(LinuxGpuController& ctl, ServiceSnapshot* s, ControlState* control) {
+    linux_controller_expire_session_uuids(ctl);
     memset(s, 0, sizeof(*s));
     if (control) memset(control, 0, sizeof(*control));
     s->adapterCount = ctl.gpu.adapterCount;
@@ -167,15 +251,14 @@ static void populate_snapshot(LinuxGpuController& ctl, ServiceSnapshot* s, Contr
         }
     }
 
-    const bool intentMatchesSelected = ctl.hasActiveDesired &&
-        linux_gpu_identity_matches(&ctl.activeTarget, &ctl.gpu.selectedGpu);
+    const bool intentMatchesSelected = daemon_active_intent_on_served(ctl);
     const bool fanRuntimeActive = linux_daemon_fan_runtime_active(ctl.gpuReady,
         ctl.hasActiveDesired, ctl.stateUncertain, intentMatchesSelected,
         ctl.activeDesired.hasFan != 0, ctl.activeDesired.fanMode,
         ctl.activeDesired.fanAuto != 0);
     const bool intentOwnsSelectedFan = intentMatchesSelected &&
         !ctl.stateUncertain && ctl.activeDesired.hasFan != 0;
-    if (ctl.hasActiveDesired) {
+    if (intentMatchesSelected) {
         s->hasLock = ctl.activeDesired.hasLock;
         s->lockCi = ctl.activeDesired.lockCi;
         s->lockMHz = ctl.activeDesired.lockMHz;
@@ -199,29 +282,29 @@ static void populate_snapshot(LinuxGpuController& ctl, ServiceSnapshot* s, Contr
     }
 
     if (!control) return;
-    control->valid = hardwareAvailable || ctl.hasActiveDesired;
+    control->valid = hardwareAvailable || intentMatchesSelected;
     control->hasGpuOffset = hardware.gpuOffsetValid ||
-                            (ctl.hasActiveDesired && ctl.activeDesired.hasGpuOffset);
+                            (intentMatchesSelected && ctl.activeDesired.hasGpuOffset);
     control->gpuOffsetReadbackValid = hardware.gpuOffsetValid;
     control->gpuOffsetMHz = hardware.gpuOffsetValid
         ? hardware.gpuOffsetMHz
-        : ctl.activeDesired.gpuOffsetMHz;
-    control->gpuOffsetExcludeLowCount = ctl.hasActiveDesired
+        : (intentMatchesSelected ? ctl.activeDesired.gpuOffsetMHz : 0);
+    control->gpuOffsetExcludeLowCount = intentMatchesSelected
         ? ctl.activeDesired.gpuOffsetExcludeLowCount : 0;
     control->hasMemOffset = hardware.memOffsetValid ||
-                            (ctl.hasActiveDesired && ctl.activeDesired.hasMemOffset);
+                            (intentMatchesSelected && ctl.activeDesired.hasMemOffset);
     control->memOffsetReadbackValid = hardware.memOffsetValid;
     control->memOffsetMHz = hardware.memOffsetValid
         ? hardware.memOffsetMHz
-        : ctl.activeDesired.memOffsetMHz;
+        : (intentMatchesSelected ? ctl.activeDesired.memOffsetMHz : 0);
     control->hasPowerLimit = hardware.powerValid ||
-                             (ctl.hasActiveDesired && ctl.activeDesired.hasPowerLimit);
+                             (intentMatchesSelected && ctl.activeDesired.hasPowerLimit);
     control->powerLimitReadbackValid = hardware.powerValid;
     control->powerLimitPct = s->powerLimitPct > 0
         ? s->powerLimitPct
-        : (ctl.hasActiveDesired ? ctl.activeDesired.powerLimitPct : 100);
+        : (intentMatchesSelected ? ctl.activeDesired.powerLimitPct : 100);
     control->hasFan = s->fanSupported ||
-                      (ctl.hasActiveDesired && ctl.activeDesired.hasFan);
+                      (intentMatchesSelected && ctl.activeDesired.hasFan);
     control->fanPolicyReadbackValid = hardware.fanValid &&
         hardware.fanCount > 0;
     bool allFanTargetsKnown = hardware.fanValid && hardware.fanCount > 0;
@@ -246,28 +329,36 @@ static void populate_snapshot(LinuxGpuController& ctl, ServiceSnapshot* s, Contr
         fan_curve_set_default(&control->fanCurve);
     }
     control->hasXbarOffset = hardware.xbarValid ||
-        (ctl.hasActiveDesired && ctl.activeDesired.hasXbarOffsetKhz);
+        (intentMatchesSelected && ctl.activeDesired.hasXbarOffsetKhz);
     control->xbarOffsetReadbackValid = hardware.xbarValid;
     control->xbarOffsetKhz = hardware.xbarValid
-        ? hardware.xbarOffsetKhz : ctl.activeDesired.xbarOffsetKhz;
+        ? hardware.xbarOffsetKhz : (intentMatchesSelected ? ctl.activeDesired.xbarOffsetKhz : 0);
     control->hasXbarMsvddOffset = hardware.xbarValid ||
-        (ctl.hasActiveDesired && ctl.activeDesired.hasXbarMsvddOffsetUv);
+        (intentMatchesSelected && ctl.activeDesired.hasXbarMsvddOffsetUv);
     control->xbarMsvddOffsetReadbackValid = hardware.xbarValid;
     control->xbarMsvddOffsetUv = hardware.xbarValid
-        ? hardware.xbarMsvddOffsetUv : ctl.activeDesired.xbarMsvddOffsetUv;
+        ? hardware.xbarMsvddOffsetUv : (intentMatchesSelected ? ctl.activeDesired.xbarMsvddOffsetUv : 0);
     control->hasSysClkOffset = hardware.sysClkValid ||
-        (ctl.hasActiveDesired && ctl.activeDesired.hasSysClkOffsetKhz);
+        (intentMatchesSelected && ctl.activeDesired.hasSysClkOffsetKhz);
     control->sysClkOffsetReadbackValid = hardware.sysClkValid;
     control->sysClkOffsetKhz = hardware.sysClkValid
-        ? hardware.sysClkOffsetKhz : ctl.activeDesired.sysClkOffsetKhz;
+        ? hardware.sysClkOffsetKhz : (intentMatchesSelected ? ctl.activeDesired.sysClkOffsetKhz : 0);
     control->hasVideoClkOffset = hardware.videoClkValid ||
-        (ctl.hasActiveDesired && ctl.activeDesired.hasVideoClkOffsetKhz);
+        (intentMatchesSelected && ctl.activeDesired.hasVideoClkOffsetKhz);
     control->videoClkOffsetReadbackValid = hardware.videoClkValid;
     control->videoClkOffsetKhz = hardware.videoClkValid
-        ? hardware.videoClkOffsetKhz : ctl.activeDesired.videoClkOffsetKhz;
+        ? hardware.videoClkOffsetKhz : (intentMatchesSelected ? ctl.activeDesired.videoClkOffsetKhz : 0);
 }
 
 #include "linux_daemon_identity.cpp"
+
+static bool daemon_fan_maintenance_authority_ok(LinuxGpuController& ctl) {
+    char err[192] = {};
+    return daemon_fan_confirm_live_identity(ctl) &&
+        daemon_active_intent_on_served(ctl) &&
+        daemon_fan_ownership_allows_selected_write(ctl, err, sizeof(err));
+}
+
 #include "linux_fan_runtime.h"
 
 
@@ -316,16 +407,23 @@ static bool daemon_retry_backend_for_read(LinuxGpuController& ctl, bool explicit
 
 static bool select_request_gpu(LinuxGpuController& ctl, const ServiceRequest* req, char* err, size_t errSize) {
     if (req && req->expectedControlFingerprint) {
-        if (ctl.gpuReady && ctl.gpu.writeIdentityResolved && req->targetGpu.valid &&
+        const bool wasResolved = ctl.gpu.writeIdentityResolved;
+        if (ctl.gpuReady && req->targetGpu.valid &&
             req->targetGpu.nvapiIndex == ctl.gpu.selectedGpu.nvapiIndex &&
             req->targetGpu.nvmlIndex == ctl.gpu.selectedGpu.nvmlIndex &&
-            linux_gpu_identity_matches(&req->targetGpu, &ctl.gpu.selectedGpu)) return true;
-        gc_strlcpy(err, errSize, "Reviewed GPU session changed; capture and review again before Apply");
+            linux_gpu_identity_matches(&req->targetGpu, &ctl.gpu.selectedGpu) &&
+            linux_backend_confirm_write_identity(&ctl.gpu, err, errSize)) return true;
+        if (!linux_controller_sync_identity_generation(ctl) && wasResolved && !ctl.gpu.writeIdentityResolved)
+            ++ctl.gpuGeneration;
+        if (!err[0]) gc_strlcpy(err, errSize, "Reviewed GPU session changed; capture and review again before Apply");
         return false;
     }
     if (ctl.gpu.adapterCount == 1 && (!req || !req->targetGpu.valid)) {
-        if (!ctl.gpu.writeIdentityResolved) {
-            gc_strlcpy(err, errSize, "single GPU identity is not safe for writes");
+        const bool wasResolved = ctl.gpu.writeIdentityResolved;
+        if (!linux_backend_confirm_write_identity(&ctl.gpu, err, errSize)) {
+            if (!linux_controller_sync_identity_generation(ctl) && wasResolved && !ctl.gpu.writeIdentityResolved)
+                ++ctl.gpuGeneration;
+            if (!err[0]) gc_strlcpy(err, errSize, "single GPU identity is not safe for writes");
             return false;
         }
         return true;
@@ -356,8 +454,13 @@ static bool select_request_gpu(LinuxGpuController& ctl, const ServiceRequest* re
                      movedRequests);
         }
     }
-    if (!linux_gpu_switch_preserves_active_intent(
-            ctl.hasActiveDesired, &ctl.activeTarget, &requested)) {
+    // The card reading the intent's UUID (after a renumbering) may be selected
+    // to Reset it; any other card stays refused, and so does a model match.
+    const bool keepsIntent = linux_gpu_switch_preserves_active_intent(
+        ctl.hasActiveDesired, &ctl.activeTarget, &requested);
+    const bool provenOwner = !keepsIntent && live >= 0 && ctl.hasActiveDesired &&
+        daemon_intent_uuid_read_on(ctl, (unsigned int)live);
+    if (!keepsIntent && !provenOwner) {
         char activeBdf[32] = {}, requestedBdf[32] = {};
         gc_snprintf(activeBdf, sizeof(activeBdf), "%04x:%02x:%02x.%u",
             ctl.activeTarget.pciDomain, ctl.activeTarget.pciBus,
@@ -374,14 +477,49 @@ static bool select_request_gpu(LinuxGpuController& ctl, const ServiceRequest* re
         return false;
     }
     GpuAdapterInfo previous = ctl.gpu.selectedGpu;
-    if (!linux_backend_select_target(&ctl.gpu, &requested, err, errSize)) return false;
+    const LinuxGpuUuid previousUuid = ctl.gpu.selectedAdapterIndex < ctl.gpu.adapterCount &&
+        ctl.gpu.selectedAdapterIndex < MAX_GPU_ADAPTERS
+        ? ctl.gpu.adapterUuids[ctl.gpu.selectedAdapterIndex] : LinuxGpuUuid{};
+    const bool previousResolved = ctl.gpu.writeIdentityResolved;
+    if (!linux_backend_select_target(&ctl.gpu, &requested, err, errSize)) {
+        const bool synced = linux_controller_sync_identity_generation(ctl);
+        if (!synced && previousResolved && !ctl.gpu.writeIdentityResolved) {
+            ++ctl.gpuGeneration;
+            dlog("daemon state: selected GPU identity lost; generation=%llu\n",
+                 (unsigned long long)ctl.gpuGeneration);
+        }
+        return false;
+    }
+    // The intent follows its card to its new location while the new binding
+    // still reads its UUID, so every check by PCI identity -- the fan worker,
+    // Reset's previous intent, the snapshot -- agrees with the proof; if it
+    // does not, an owned manual fan is reported, never silently left.
+    if (provenOwner) {
+        // Never weaken an established PCI identity (e.g. adopting an adapter
+        // whose PCI device ID was lost during recovery); doing so would let a
+        // later fan poll bypass missing-metadata detection.
+        const bool preservesPciMetadata = !ctl.activeTarget.pciInfoValid ||
+            (ctl.gpu.selectedGpu.pciInfoValid &&
+             linux_gpu_model_matches(&ctl.activeTarget, &ctl.gpu.selectedGpu));
+        if (ctl.gpu.writeIdentityResolved && preservesPciMetadata &&
+            daemon_intent_uuid_read_on(ctl, ctl.gpu.selectedAdapterIndex))
+            ctl.activeTarget = ctl.gpu.selectedGpu;
+        else
+            daemon_fan_report_unproven(ctl);
+        wake_fan_runtime(ctl);
+    }
     if (!ctl.gpuReady) {
         // This read-only request brought the backend up. Deferred fan recovery
         // runs in the fan worker, outside the state-read deadline.
         ctl.gpuReady = true;
         wake_fan_runtime(ctl);
     }
-    if (!linux_gpu_identity_matches(&previous, &ctl.gpu.selectedGpu)) {
+    const bool synced = linux_controller_sync_identity_generation(ctl);
+    const LinuxGpuUuid* currentUuid = linux_backend_selected_uuid(&ctl.gpu);
+    const bool uuidChanged = linux_gpu_uuid_valid(&previousUuid) &&
+        (!currentUuid || !linux_gpu_uuid_valid(currentUuid) || strcmp(previousUuid.text, currentUuid->text) != 0);
+    if (!synced && (!linux_gpu_identity_matches(&previous, &ctl.gpu.selectedGpu) || uuidChanged ||
+        !previousResolved)) {
         ++ctl.gpuGeneration;
         dlog("daemon state: selected GPU changed; generation=%llu\n",
              (unsigned long long)ctl.gpuGeneration);
@@ -424,12 +562,13 @@ static bool daemon_route_admits(LinuxGpuController& ctl, const ServiceRequest* r
 }
 
 static bool mutation_preconditions_match(LinuxGpuController& ctl, const ServiceRequest* req,
-                                         ServiceResponse* resp) {
+                                         ServiceResponse* resp, bool refresh = true) {
     if (!req || !resp) return false;
     if (!req->expectedServiceInstanceId && !req->expectedGpuGeneration &&
         !req->expectedTopologySignature) return true;
 
-    if (ctl.gpuReady && !req->expectedControlFingerprint) linux_backend_refresh(&ctl.gpu);
+    if (refresh && ctl.gpuReady && !req->expectedControlFingerprint)
+        daemon_refresh_gpu(ctl);
     ServiceSnapshot current = {};
     ControlState controls = {};
     populate_snapshot(ctl, &current, &controls);
@@ -440,8 +579,11 @@ static bool mutation_preconditions_match(LinuxGpuController& ctl, const ServiceR
     // Reset restores every domain this Linux driver can prove and roll back.
     // Optional advanced domains must not make Reset impossible on a GPU whose
     // ClkDomains schema is unknown; when present, they are included and reset.
-    if (req->command == SERVICE_CMD_RESET)
-        requestedDomains = current.health.availableMutationDomains;
+    if (req->command == SERVICE_CMD_RESET) {
+        requestedDomains = (req->flags & SERVICE_REQUEST_FLAG_RESET_OWNED_ONLY)
+            ? (current.health.availableMutationDomains & ~(gc_u32)SERVICE_MUTATION_DOMAIN_VF_CURVE)
+            : current.health.availableMutationDomains;
+    }
     // service_inert_request_domains.h: an inert request (board-default power
     // on a board without a power surface, Auto fan without a controllable fan)
     // owns its domain without needing the surface.  The TUI's own gates use
@@ -453,6 +595,15 @@ static bool mutation_preconditions_match(LinuxGpuController& ctl, const ServiceR
         req->command == SERVICE_CMD_APPLY
             ? service_snapshot_fan_request_disposition(&req->desired, &current)
             : FAN_REQUEST_NOT_OWNED;
+    const bool manualFanOwned = ctl.fanOwnershipMarkerCommitted || ctl.gpu.ownedFanCount > 0 ||
+        (ctl.hasActiveDesired && ctl.activeDesired.hasFan && ctl.activeDesired.fanMode != FAN_MODE_AUTO);
+    if (fanDisposition == FAN_REQUEST_INERT_NO_FAN && manualFanOwned) {
+        resp->status = SERVICE_STATUS_ERROR;
+        gc_strlcpy(resp->message, sizeof(resp->message),
+            "fan mode Auto cannot release manual fan ownership while no fans are reported");
+        dlog("daemon mutation rejected before write: inert fan Auto refused while manual fan ownership is active\n");
+        return false;
+    }
     if (fanDisposition == FAN_REQUEST_INERT_NO_FAN) {
         dlog("daemon mutation gate: fan Auto on a GPU without a controllable fan"
              " (count=%u) is inert; fan domain not required\n", current.fanCount);
@@ -492,7 +643,7 @@ static bool mutation_preconditions_match(LinuxGpuController& ctl, const ServiceR
         ? &current.adapters[current.selectedAdapterIndex] : nullptr;
     bool identityMatches = currentGpu && linux_gpu_identity_matches(
         &req->targetGpu, currentGpu);
-    bool matches = linux_mutation_authority_matches(
+    bool matches = ctl.gpu.writeIdentityResolved && linux_mutation_authority_matches(
         req, daemon_service_instance_id(), ctl.gpuGeneration,
         topology, currentGpu, requestedDomains);
     if (matches) return true;
@@ -515,4 +666,37 @@ static bool mutation_preconditions_match(LinuxGpuController& ctl, const ServiceR
          (unsigned long long)ctl.gpuGeneration,
          (unsigned long long)topology);
     return false;
+}
+
+// Select the mutation target and recheck authority before any journal or
+// hardware write: stale-inventory rediscovery can swap in another physical GPU
+// at the same PCI address and bump gpuGeneration, which must invalidate the
+// already-reviewed request (and any same-slot UUID swap even without GUI
+// preconditions).
+static bool select_mutation_gpu(LinuxGpuController& ctl, const ServiceRequest* req,
+                                ServiceResponse* resp) {
+    const gc_u64 beforeGen = ctl.gpuGeneration;
+    const GpuAdapterInfo beforeGpu = ctl.gpu.selectedGpu;
+    const LinuxGpuUuid beforeUuid = ctl.gpu.selectedAdapterIndex < ctl.gpu.adapterCount &&
+        ctl.gpu.selectedAdapterIndex < MAX_GPU_ADAPTERS
+        ? ctl.gpu.adapterUuids[ctl.gpu.selectedAdapterIndex] : LinuxGpuUuid{};
+    char targetErr[256] = {};
+    if (!select_request_gpu(ctl, req, targetErr, sizeof(targetErr))) {
+        resp->status = SERVICE_STATUS_ERROR;
+        gc_strlcpy(resp->message, sizeof(resp->message), targetErr);
+        return false;
+    }
+    if (!mutation_preconditions_match(ctl, req, resp, false)) return false;
+    const LinuxGpuUuid* afterUuid = linux_backend_selected_uuid(&ctl.gpu);
+    if (ctl.gpuGeneration != beforeGen &&
+        linux_gpu_identity_matches(&beforeGpu, &ctl.gpu.selectedGpu) &&
+        linux_gpu_uuid_valid(&beforeUuid) &&
+        (!afterUuid || !linux_gpu_uuid_valid(afterUuid) || strcmp(beforeUuid.text, afterUuid->text) != 0)) {
+        resp->status = SERVICE_STATUS_STALE_STATE;
+        gc_strlcpy(resp->message, sizeof(resp->message),
+                   "selected GPU physical identity changed; refresh and retry");
+        dlog("daemon mutation rejected: selected GPU UUID changed during target selection\n");
+        return false;
+    }
+    return true;
 }

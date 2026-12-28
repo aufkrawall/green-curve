@@ -223,6 +223,32 @@ int run_service_adapter_summary_tests() {
                  "%s", "GPU-zzzzzzzz-0000-0000-0000-000000000000");
         if (linux_fan_ownership_marker_decode(&badUuid, sizeof(badUuid), &decoded))
             return 15738;
+        // Frozen V2 (336-byte) marker with nil UUID decodes to V3 (ownedFanCount==0),
+        // while V3 preserves ownedFanCount across restarts and rejects > MAX_GPU_FANS.
+        LinuxFanOwnershipMarkerV2 v2Nil{};
+        v2Nil.magic = LINUX_FAN_OWNERSHIP_MARKER_MAGIC;
+        v2Nil.version = 2u;
+        v2Nil.size = (gc_u32)sizeof(v2Nil);
+        v2Nil.handbackAttempts = 1;
+        snprintf(v2Nil.bootId, sizeof(v2Nil.bootId), "%s", "boot-v2-nil");
+        v2Nil.targetGpu = bound;
+        v2Nil.targetLocationRole = (gc_u32)GPU_LOCATION_ROLE_REQUIRED;
+        snprintf(v2Nil.targetUuid.text, sizeof(v2Nil.targetUuid.text),
+                 "%s", "GPU-00000000-0000-0000-0000-000000000000");
+        if (!linux_fan_ownership_marker_decode(&v2Nil, sizeof(v2Nil), &decoded) ||
+            decoded.version != LINUX_FAN_OWNERSHIP_MARKER_VERSION ||
+            decoded.ownedFanCount != 0 || decoded.targetUuid.text[0] != 0 ||
+            !linux_gpu_identity_matches(&decoded.targetGpu, &bound))
+            return 15738;
+        LinuxFanOwnershipMarker v3TwoFans{};
+        linux_fan_ownership_marker_initialize(&v3TwoFans, "boot-v3-fans", &bound,
+            GPU_LOCATION_ROLE_REQUIRED, nullptr, 2u);
+        if (!linux_fan_ownership_marker_decode(&v3TwoFans, sizeof(v3TwoFans), &decoded) ||
+            decoded.ownedFanCount != 2u)
+            return 15738;
+        v3TwoFans.ownedFanCount = MAX_GPU_FANS + 1u;
+        if (linux_fan_ownership_marker_decode(&v3TwoFans, sizeof(v3TwoFans), &decoded))
+            return 15738;
     }
     return 0;
 }

@@ -371,11 +371,14 @@ static bool linux_backend_reenumerate_same_nvml_gpu(
         gc_snprintf(err, errSize,
             "NVML recovery enumeration failed status=%d count=%u",
             countStatus, count);
+        linux_backend_recovery_unproven(g);
         return false;
     }
+    LinuxRecoveredUuids seen = linux_backend_recovery_begin(g, count);
     int match = -1;
     nvmlDevice_t matchedDevice = nullptr;
     GpuAdapterInfo matched = {};
+    LinuxGpuUuid matchedUuid = {};
     unsigned int enumerate = count > MAX_GPU_ADAPTERS
         ? MAX_GPU_ADAPTERS : count;
     for (unsigned int index = 0; index < enumerate; ++index) {
@@ -400,10 +403,16 @@ static bool linux_backend_reenumerate_same_nvml_gpu(
             candidate.pciDevice = slot;
             candidate.pciFunction = function;
         }
-        if (!linux_gpu_same_pci_nonconflicting(&g->selectedGpu, &candidate))
-            continue;
         const auto observed = linux_gpu_read_uuid(g->getUuid, device);
-        if (!linux_gpu_uuid_compatible(linux_backend_selected_uuid(g), &observed)) {
+        linux_backend_note_recovered_uuid(g, candidate, observed, index, &seen);
+        if (!linux_gpu_same_pci_nonconflicting(&g->selectedGpu, &candidate)) continue;
+        if (!linux_backend_uuid_matches_binding(g, &observed)) {
+            // Another card answers at the bound location (or contradicts the
+            // transaction's pinned UUID): until a rebind proves which card the
+            // handle addresses, it has no identity to write by.
+            g->writeIdentityResolved = false; ++g->identityChangeCount;
+            if (g->selectedAdapterIndex < MAX_GPU_ADAPTERS)
+                g->adapterUuids[g->selectedAdapterIndex] = LinuxGpuUuid{};
             gc_strlcpy(err, errSize,
                 "different physical GPU at the selected PCI location during recovery");
             return false;
@@ -411,20 +420,27 @@ static bool linux_backend_reenumerate_same_nvml_gpu(
         if (match >= 0) {
             gc_strlcpy(err, errSize,
                 "selected PCI GPU became ambiguous during recovery");
+            linux_backend_recovery_unproven(g);
             return false;
         }
         match = (int)index;
         matchedDevice = device;
         matched = candidate;
+        matchedUuid = observed;
     }
     if (match < 0 || !matchedDevice) {
         gc_strlcpy(err, errSize,
             "selected PCI GPU disappeared during recovery; refusing ordinal fallback");
+        linux_backend_recovery_unproven(g);
         return false;
     }
+    const LinuxGpuUuid priorUuid = linux_gpu_uuid_retain(linux_backend_selected_uuid(g), nullptr); const bool hadUuid = linux_gpu_uuid_valid(&priorUuid);
+    linux_backend_expire_session_uuids(g);  // a new handle or session keeps a UUID only by reading it
+    const bool replaced = matchedDevice != g->nvmlDevice;
     g->nvmlDevice = matchedDevice;
     g->nvmlIndex = (unsigned int)match;
     if (g->selectedAdapterIndex < g->adapterCount) {
+        if (linux_gpu_uuid_valid(&matchedUuid) || replaced) g->adapterUuids[g->selectedAdapterIndex] = matchedUuid;
         GpuAdapterInfo* selected = &g->adapters[g->selectedAdapterIndex];
         selected->nvmlIndex = (unsigned int)match;
         selected->pciInfoValid = matched.pciInfoValid;
@@ -436,6 +452,7 @@ static bool linux_backend_reenumerate_same_nvml_gpu(
         selected->pciFunction = matched.pciFunction;
         g->selectedGpu = *selected;
     }
+    linux_backend_adopt_recovered_uuids(g, &seen, match, hadUuid, count, &priorUuid);
     lb_log("linux_backend: recovery re-enumerated the same PCI GPU at NVML index %d\n",
            match);
     return true;
@@ -518,8 +535,10 @@ static bool linux_backend_bind_discovered(LinuxGpuState* g, LinuxDriverContext* 
     }
     const LinuxGpuDiscovery& discovery = driver->discovery;
     g->adapterCount = discovery.adapterCount;
+    g->adapterReportedCount = discovery.reportedCount;
     memcpy(g->adapters, discovery.adapters, sizeof(g->adapters));
     memcpy(g->adapterUuids, discovery.adapterUuids, sizeof(g->adapterUuids));
+    g->uuidSession = driver->nvmlSessions;
     const nvmlDevice_t* devices = discovery.devices;
 
     // UUID evidence is optional; its fallback is the existing location resolver.
@@ -590,6 +609,7 @@ bool linux_backend_select_target(LinuxGpuState* g,
         gc_strlcpy(err, errSize, "a stable GPU target is required");
         return false;
     }
+    linux_backend_expire_session_uuids(g);  // never consult an older session's UUIDs
     // A stored target whose location moved still names the adapter already
     // selected; re-initializing the backend for it on every request would
     // only repeat the same resolution.
@@ -603,12 +623,37 @@ bool linux_backend_select_target(LinuxGpuState* g,
             return false;
         }
     }
-    if (g->writeIdentityResolved && current >= 0 &&
+    // A stored UUID the known inventory places on another adapter or on
+    // several must not be settled by this slot's location.
+    LinuxGpuUuidVerdict knownVerdict = LINUX_GPU_UUID_FALLBACK;
+    const LinuxGpuInitSelection known = linux_gpu_restore_selection(target, role, g->adapters,
+        g->adapterCount, uuid, g->adapterUuids, &knownVerdict);
+    const bool inventoryElsewhere = knownVerdict == LINUX_GPU_UUID_AMBIGUOUS ||
+        (knownVerdict == LINUX_GPU_UUID_MATCHED && known.index != current);
+    if (!inventoryElsewhere && g->writeIdentityResolved && current >= 0 &&
         (unsigned int)current == g->selectedAdapterIndex) {
-        const LinuxGpuUuid observed = linux_gpu_read_uuid(g->getUuid, g->nvmlDevice);
-        if (linux_gpu_uuid_compatible(uuid, &observed)) {
-            // A fresh query proves a match. If the optional query fails, keep
-            // the old fast path rather than requiring a new NVML init to work.
+        const LinuxGpuUuid prior = g->adapterUuids[current];
+        const LinuxGpuUuid fresh = linux_gpu_read_uuid(g->getUuid, g->nvmlDevice);
+        const bool handleChanged = linux_gpu_uuid_valid(&prior) &&
+            linux_gpu_uuid_valid(&fresh) && strcmp(prior.text, fresh.text) != 0;
+        if (handleChanged) {
+            g->writeIdentityResolved = false; ++g->identityChangeCount;
+            if (!linux_gpu_uuid_valid(uuid)) {
+                g->adapterUuids[current] = LinuxGpuUuid{};
+                gc_strlcpy(err, errSize, "selected GPU physical identity changed; refresh and retry");
+                lb_log("linux_backend: bound handle UUID changed at %04x:%02x:%02x.%u; revoking write identity\n",
+                       g->selectedGpu.pciDomain, g->selectedGpu.pciBus,
+                       g->selectedGpu.pciDevice, g->selectedGpu.pciFunction);
+                return false;
+            }
+        }
+        if (linux_gpu_uuid_valid(&fresh)) {
+            g->adapterUuids[current] = fresh;
+            linux_gpu_restore_selection(target, role, g->adapters, g->adapterCount, uuid,
+                                        g->adapterUuids, &knownVerdict);
+        }
+        const LinuxGpuUuid observed = linux_gpu_uuid_retain(&fresh, &prior);
+        if (!g->recoveryInventoryStale && !handleChanged && linux_gpu_uuid_compatible(uuid, &observed)) {
             g->adapterUuids[current] = observed;
             if (uuidVerdict && linux_gpu_uuid_valid(uuid) && linux_gpu_uuid_valid(&observed))
                 *uuidVerdict = LINUX_GPU_UUID_MATCHED;
@@ -628,6 +673,23 @@ bool linux_backend_select_target(LinuxGpuState* g,
                 "selected GPU could not be resolved uniquely");
         return false;
     }
+    LinuxGpuUuidVerdict merged = LINUX_GPU_UUID_FALLBACK;
+    unsigned int carried = 0;
+    if (!linux_gpu_uuid_confirm_rediscovery(target, role, uuid, knownVerdict,
+            g->adapters, g->adapterUuids, g->adapterCount,
+            replacement.adapters, replacement.adapterUuids, replacement.adapterCount,
+            replacement.adapterReportedCount, (int)replacement.selectedAdapterIndex,
+            &merged, &carried)) {
+        if (uuidVerdict) *uuidVerdict = merged;
+        linux_backend_shutdown(&replacement);
+        gc_strlcpy(err, errSize, merged == LINUX_GPU_UUID_AMBIGUOUS
+            ? "UUID evidence cannot tell which GPU this is; it is not written until a fresh read resolves it"
+            : "a UUID read earlier shows this location holds a different physical GPU");
+        lb_log("linux_backend: rediscovery contradicted by %u carried UUID(s) or earlier ambiguity (verdict=%s); refused\n",
+               carried, linux_gpu_uuid_verdict_name(merged));
+        return false;
+    }
+    if (merged == LINUX_GPU_UUID_MATCHED) replacement.uuidVerdict = merged;
     if (g->graphicsRecovery.covered) {
         if (!linux_backend_recovery_binding_matches(g, &replacement)) {
             linux_backend_shutdown(&replacement);
@@ -734,3 +796,4 @@ LinuxBackendRefreshResult linux_backend_refresh(LinuxGpuState* g) {
     result.health = g->health;
     return result;
 }
+#include "linux_backend_inventory_refresh.h"

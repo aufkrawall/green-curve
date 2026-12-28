@@ -111,6 +111,7 @@ static inline const char* service_request_reject_reason(
             return "release operations cannot be assigned for automatic replay";
     }
     const gc_u32 allowedFlags = SERVICE_REQUEST_FLAG_INTERACTIVE |
+        SERVICE_REQUEST_FLAG_RESET_OWNED_ONLY |
         SERVICE_REQUEST_FLAG_SHARED_SLOT |
         (SERVICE_REQUEST_SHARED_SLOT_MASK <<
             SERVICE_REQUEST_SHARED_SLOT_SHIFT);
@@ -149,16 +150,19 @@ static inline const char* service_request_reject_reason(
         if (!service_apply_origin_is_client_apply(
                 (ServiceApplyOrigin)r->applyOrigin))
             return "apply origin is not a client apply";
+        if ((r->flags & SERVICE_REQUEST_FLAG_RESET_OWNED_ONLY) != 0)
+            return "apply carries reset-only flag";
         if ((r->flags & SERVICE_REQUEST_FLAG_SHARED_SLOT) != 0 &&
             !service_request_shared_slot_coherent(r))
             return "shared-slot apply disagrees with its encoded slot";
     } else if (r->command == SERVICE_CMD_RESET) {
+        const bool ownedOnly = (r->flags & SERVICE_REQUEST_FLAG_RESET_OWNED_ONLY) != 0;
         if (!r->operationId) return "reset without an operation id";
-        if (!basePreconditions || !r->expectedTopologySignature)
+        if (!basePreconditions || (!ownedOnly && !r->expectedTopologySignature))
             return "reset without complete reconnect preconditions";
         if (!r->targetGpu.valid) return "reset without an exact target GPU";
-        if (r->flags || r->resetOcBeforeApply ||
-            r->profileSource || r->profileSlot)
+        if ((r->flags & ~(gc_u32)SERVICE_REQUEST_FLAG_RESET_OWNED_ONLY) ||
+            r->resetOcBeforeApply || r->profileSource || r->profileSlot)
             return "reset carries settings or profile fields";
     } else if (r->command == SERVICE_CMD_GET_OPERATION_RESULT) {
         if (!r->operationId) return "operation query without an operation id";

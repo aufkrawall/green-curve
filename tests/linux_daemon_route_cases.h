@@ -8,7 +8,7 @@ static int run_linux_daemon_route_cases(LinuxGpuController& ctl, ServiceRequest&
                                         ServiceResponse& resp) {
     fixture = DaemonFixture{};
     fixture_controller(ctl);
-    ctl.gpu.adapterCount = 2;
+    ctl.gpu.adapterCount = ctl.gpu.adapterReportedCount = 2;
     ctl.gpu.adapters[1] = ctl.gpu.adapters[0];
     ctl.gpu.adapters[1].pciBus = 2;
     ctl.gpu.adapters[1].nvapiIndex = ctl.gpu.adapters[1].nvmlIndex = 1;
@@ -93,7 +93,7 @@ static int run_linux_daemon_route_cases(LinuxGpuController& ctl, ServiceRequest&
     // the envelope; the card holding the intent marked ACTIVE.
     fixture = DaemonFixture{};
     fixture_controller(ctl);
-    ctl.gpu.adapterCount = 2;
+    ctl.gpu.adapterCount = ctl.gpu.adapterReportedCount = 2;
     ctl.gpu.adapters[1] = other;
     ctl.gpu.adapterUuids[0] = linux_gpu_uuid_parse("GPU-aaaaaaaa-1111-2222-3333-444444444444");
     ctl.gpu.adapterUuids[1] = linux_gpu_uuid_parse("GPU-bbbbbbbb-1111-2222-3333-444444444444");

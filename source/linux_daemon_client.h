@@ -66,6 +66,8 @@ static bool send_simple(unsigned int command, const DesiredSettings* desired,
         req.expectedServiceInstanceId = expected->serviceInstanceId;
         req.expectedGpuGeneration = expected->gpuGeneration;
         req.expectedTopologySignature = expected->topologySignature;
+        if (command == SERVICE_CMD_RESET && expected->topologySignature == 0)
+            req.flags |= SERVICE_REQUEST_FLAG_RESET_OWNED_ONLY;
     }
     req.expectedControlFingerprint = reviewedControls;
     req.expectedControlDomains = reviewedControls ? 511u : 0u;

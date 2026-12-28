@@ -8,11 +8,10 @@
 // closing and stall exclusion (14400-14415), the boot-end record's
 // request-level hooks (15080-15083), and the record a failed hardware rollback
 // leaves on disk (15084, 15140-15153). No driver, socket or GPU is used.
-// Codes 15630-15636 and 15639-15640 drive the same handler
-// with routed requests (service_gpu_route.h): only the full state read may
-// move the daemon, and any other command naming a GPU it is not serving is
-// refused before its handler runs. Codes 15730-15733 check the adapter
-// summaries the stamp publishes.
+// Codes 15630-15636, 15639-15640 (linux_daemon_route_cases.h) test routed requests;
+// 15730-15733 test adapter summaries; linux_daemon_journal_cases.h (15930-15999)
+// and linux_daemon_identity_cases.h (15800-15808, 15817-15820, 15823-15827) test
+// the saved-journal interlock and identity guards.
 #if !defined(_WIN32)
 #include <ctime>
 #include <new>
@@ -73,6 +72,22 @@ struct DaemonFixture {
     int startupStores;
     int selectCalls;
     int captureCalls;
+    bool failApply;  // the hardware write fails without a rollback
+    bool failApplyNoWrite;  // backend refuses pre-write with anyWrite=false
+    bool applyVerifyOnlySuccess;  // verify-only release succeeds with attemptedPhases=0, anyWrite=false
+    bool loseUuidAfterWrite;  // the write's own refresh loses the UUID and write identity
+    bool selectLosesUuid;     // the selection's rediscovery cannot read the selected card's UUID
+    // The last record stored over disk (15930-15939, 15950-15954) and failure knobs.
+    LinuxDaemonStateRecord lastStored;
+    int activeStoreFailures;  // fail only this many ACTIVE stores (0: failActiveStore rules)
+    bool journalUnreadable;   // the loader refuses and removes the journal
+    bool removeUnlinksThenFails;  // unlink happens, the directory sync fails
+    bool failAllStores, fanMarkerPresent, lastResetHadPrevious, lastCaptureHadOwnedFan, selectReplacesUuid, applyLosesUuidKeepResolved;
+    bool limitedCapNoFullReset, failReset, failFanAuto, refreshInventoryDuplicateA, refreshInventoryRecoverB;
+    int removeCalls, removeFailOnCall, fanAutoCalls, refreshCalls, refreshLoseUuidOnCall, refreshInventoryCalls;
+    LinuxResetOwnershipPlan lastResetCapturePlan, lastResetPlan;
+    bool lastResetHadRollbackSnap;
+    LinuxGpuUuid selectReplacementUuid, lastApplyPinnedUuid, lastResetPinnedUuid, refreshInventoryRecoveredUuid;
 };
 static DaemonFixture fixture;
 // Distinct values for every transaction field the rollback reads, so a
@@ -94,55 +109,112 @@ static bool fixture_restored_matches(unsigned int planMHz, unsigned int outgoing
 }
 
 // --- backend -------------------------------------------------------------
-LinuxMutationResult linux_backend_apply(LinuxGpuState*, LinuxApplyCeilingTransaction& ceiling,
-                                        const DesiredSettings*, const DesiredSettings*,
-                                        const DesiredSettings* committed, char* result, size_t resultSize) {
+LinuxMutationResult linux_backend_apply(LinuxGpuState* g, LinuxApplyCeilingTransaction& ceiling,
+                                        const DesiredSettings* requested, const DesiredSettings* previous,
+                                        const DesiredSettings* committed, char* result, size_t resultSize,
+                                        const LinuxHardwareSnapshot*) {
     ++fixture.applyCalls;
     fixture.lastApplied = committed ? *committed : DesiredSettings{};
-    fixture.mutated = &ceiling;
+    fixture.lastApplyPinnedUuid = g->pinnedTransactionUuid; fixture.mutated = &ceiling;
+    if (fixture.failApplyNoWrite) {
+        gc_strlcpy(result, resultSize, "fixture apply refused pre-write");
+        return LinuxMutationResult{};
+    }
+    if (fixture.applyVerifyOnlySuccess) {
+        gc_strlcpy(result, resultSize, "fixture verify-only apply");
+        LinuxMutationResult r = {};
+        r.success = true;
+        r.anyWrite = false;
+        r.attemptedPhases = 0u;
+        r.completedPhases = LINUX_MUTATION_MEM_OFFSET;
+        r.memoryReleased = true;
+        return r;
+    }
+    if (fixture.loseUuidAfterWrite) { g->adapterUuids[g->selectedAdapterIndex] = LinuxGpuUuid{}; g->writeIdentityResolved = false; }
+    if (fixture.applyLosesUuidKeepResolved) { g->adapterUuids[g->selectedAdapterIndex] = LinuxGpuUuid{}; ++g->identityChangeCount; }
     fixture_record(ceiling, 1777, 1888, true);
     gc_strlcpy(result, resultSize, "fixture apply");
     LinuxMutationResult r = {};
-    r.success = r.anyWrite = true;
-    r.attemptedPhases = r.completedPhases = 1u;
+    r.anyWrite = true;
+    r.success = !fixture.failApply;
+    const bool fanWrite = (requested && requested->hasFan) ||
+        (previous && previous->hasFan && (!committed || !committed->hasFan));
+    r.attemptedPhases = r.completedPhases = 1u | (fanWrite ? LINUX_MUTATION_FAN : 0u);
+    if (r.success && fanWrite && (!committed || !committed->hasFan || committed->fanMode == FAN_MODE_AUTO))
+        g->ownedFanCount = 0u;
+    r.memoryReleased = r.success && (!committed || !committed->hasMemOffset) &&
+        ((requested && requested->hasMemOffset) || (previous && previous->hasMemOffset));
     return r;
 }
-LinuxMutationResult linux_backend_reset(LinuxGpuState*, LinuxApplyCeilingTransaction& ceiling,
-                                        const DesiredSettings*, char* result, size_t resultSize) {
-    fixture.mutated = &ceiling;
+LinuxMutationResult linux_backend_reset(LinuxGpuState* g, LinuxApplyCeilingTransaction& ceiling,
+                                        const DesiredSettings* previous, char* result, size_t resultSize,
+                                        LinuxResetOwnershipPlan plan,
+                                        const LinuxHardwareSnapshot* rollbackSnapshot) {
+    fixture.mutated = &ceiling; fixture.lastResetPinnedUuid = g->pinnedTransactionUuid;
+    fixture.lastResetHadPrevious = previous != nullptr;
+    fixture.lastResetPlan = plan;
+    fixture.lastResetHadRollbackSnap = rollbackSnapshot != nullptr;
+    if (fixture.limitedCapNoFullReset &&
+        (!plan.allowOwnedOnlyFallback ||
+         (!plan.verifiedEmptyRelease && plan.requiredOwnedDomains == 0u))) {
+        gc_strlcpy(result, resultSize, "Reset preflight failed: every mutable domain must support snapshot and restore");
+        return LinuxMutationResult{};
+    }
+    if (fixture.loseUuidAfterWrite) g->writeIdentityResolved = false;  // the post-write refresh revoked it
     // Production Reset bounds its rollback by outgoingCeilingMHz; the state it
     // leaves was a HARD pin, which the rollback must still know.
     fixture_record(ceiling, 1666, 1555, true);
-    gc_strlcpy(result, resultSize, "fixture reset");
+    gc_strlcpy(result, resultSize, fixture.failReset ? "fixture reset failed" : "fixture reset");
     LinuxMutationResult r = {};
-    r.success = r.anyWrite = true;
+    r.anyWrite = true;
+    r.success = !fixture.failReset;
+    r.rollbackAttempted = fixture.failReset;
+    r.rollbackSucceeded = fixture.failReset && !fixture.failRestoreSnapshot;
     r.attemptedPhases = r.completedPhases = 1u;
     return r;
 }
-bool linux_backend_restore_snapshot(LinuxGpuState*, LinuxApplyCeilingTransaction& ceiling,
+bool linux_backend_restore_snapshot(LinuxGpuState* g, LinuxApplyCeilingTransaction& ceiling,
                                     const LinuxHardwareSnapshot*, unsigned int, char*, size_t) {
     ++fixture.restoreCalls;
     fixture.restored = &ceiling;
     fixture.restoredValues = ceiling;
-    return !fixture.failRestoreSnapshot;
+    return !fixture.failRestoreSnapshot && g->writeIdentityResolved;  // the real rollback refuses a revoked binding
 }
-bool linux_backend_capture_apply_snapshot(LinuxGpuState*, const DesiredSettings*,
+bool linux_backend_capture_apply_snapshot(LinuxGpuState* g, const DesiredSettings*,
     LinuxHardwareSnapshot* snapshot, char*, size_t, const DesiredSettings*, const DesiredSettings*) {
     *snapshot = LinuxHardwareSnapshot{};
+    if (g && gpu_capability_get(&g->capability, SERVICE_MUTATION_DOMAIN_FAN) != GPU_DOMAIN_CAP_ABSENT) {
+        snapshot->fanValid = true;
+        snapshot->fanCount = 2;
+    }
     return true;
 }
 bool linux_backend_capture_reset_snapshot(LinuxGpuState*, const DesiredSettings*,
-    LinuxHardwareSnapshot* snapshot, char*, size_t) {
+    LinuxHardwareSnapshot* snapshot, char* err, size_t errSize, LinuxResetOwnershipPlan plan) {
+    fixture.lastResetCapturePlan = plan;
     *snapshot = LinuxHardwareSnapshot{};
+    if (fixture.limitedCapNoFullReset &&
+        (!plan.allowOwnedOnlyFallback ||
+         (!plan.verifiedEmptyRelease && plan.requiredOwnedDomains == 0u))) {
+        gc_strlcpy(err, errSize, "Reset cannot read and restore the available memory offset controls");
+        return false;
+    }
     return true;
 }
-bool linux_backend_capture_snapshot(LinuxGpuState*, LinuxHardwareSnapshot* snapshot, char*, size_t) {
+bool linux_backend_capture_snapshot(LinuxGpuState* g, LinuxHardwareSnapshot* snapshot, char*, size_t) {
     *snapshot = LinuxHardwareSnapshot{};
+    if (g && (g->nvml.getClockOffsets || g->nvml.getMemClkVfOffset)) {
+        snapshot->memOffsetValid = true;
+        snapshot->memOffsetExact = true;
+        snapshot->memOffsetSurface = g->nvml.getClockOffsets
+            ? CLOCK_OFFSET_SURFACE_P0 : CLOCK_OFFSET_SURFACE_GLOBAL;
+    }
     return true;
 }
-bool linux_backend_capture_current(const LinuxGpuState*, gc_u64, gc_u32, const DesiredSettings*,
+bool linux_backend_capture_current(const LinuxGpuState*, gc_u64, gc_u32, const DesiredSettings* ownedFan,
     HardwareCaptureObservation*, char* why, size_t size) {
     ++fixture.captureCalls;
+    fixture.lastCaptureHadOwnedFan = ownedFan != nullptr;
     gc_strlcpy(why, size, "fixture");
     return false;
 }
@@ -158,17 +230,31 @@ bool linux_backend_select_target(LinuxGpuState* g, const GpuAdapterInfo* target,
         if (linux_gpu_identity_matches(target, &g->adapters[i])) {
             g->selectedAdapterIndex = i;
             g->selectedGpu = g->adapters[i];
+            if (fixture.selectLosesUuid) g->adapterUuids[i] = LinuxGpuUuid{};
+            if (fixture.selectReplacesUuid) g->adapterUuids[i] = fixture.selectReplacementUuid;
         }
     return g->writeIdentityResolved;
 }
 LinuxBackendRefreshResult linux_backend_refresh(LinuxGpuState* g) {
-    LinuxBackendRefreshResult r = {};
-    r.nvmlReady = g->nvmlReady;
-    r.health = g->health;
-    return r;
+    if (++fixture.refreshCalls == fixture.refreshLoseUuidOnCall) g->adapterUuids[g->selectedAdapterIndex] = LinuxGpuUuid{};
+    LinuxBackendRefreshResult r{}; r.nvmlReady = g->nvmlReady; r.health = g->health; return r;
+}
+bool linux_backend_refresh_inventory(LinuxGpuState* g, char*, size_t) {
+    ++fixture.refreshInventoryCalls;
+    if (fixture.refreshInventoryDuplicateA && g->adapterCount > 1) {
+        g->adapterUuids[1] = g->adapterUuids[0];
+        g->writeIdentityResolved = false;
+        ++g->identityChangeCount;
+        return true;
+    }
+    if (fixture.refreshInventoryRecoverB && g->adapterCount > 1) {
+        g->adapterUuids[1] = fixture.refreshInventoryRecoveredUuid;
+        return true;
+    }
+    return true;
 }
 bool linux_backend_set_curve_fan_percent(LinuxGpuState*, unsigned int) { return true; }
-bool linux_backend_set_fan_auto(LinuxGpuState*) { return true; }
+bool linux_backend_set_fan_auto(LinuxGpuState*) { ++fixture.fanAutoCalls; return !fixture.failFanAuto; }
 bool linux_backend_fans_are_auto(LinuxGpuState*) { return true; }
 FanFixedMaintenanceDecision linux_backend_fixed_fan_check(LinuxGpuState*, int) {
     return {false, false, "fixture"};
@@ -181,17 +267,28 @@ void linux_driver_close(LinuxDriverContext*) {}
 
 // --- persistence -----------------------------------------------------------
 int linux_daemon_lock_instance(const char*, char*, size_t) { return -1; }
-LinuxDaemonStateLoadResult linux_daemon_state_load(const char*, LinuxDaemonStateRecord* record,
+LinuxDaemonStateLoadResult linux_daemon_state_load(const char*, LinuxDaemonStateRecord* out,
                                                    char*, size_t, bool*) {
+    if (fixture.journalUnreadable) {
+        fixture.journalUnreadable = false;
+        fixture.diskPresent = false;
+        return LINUX_DAEMON_STATE_INVALID_REMOVED;
+    }
     if (!fixture.diskPresent) return LINUX_DAEMON_STATE_MISSING;
-    *record = fixture.disk;
+    if (out) *out = fixture.disk;
     return LINUX_DAEMON_STATE_LOADED;
 }
 bool linux_daemon_state_store(const char*, const LinuxDaemonStateRecord* record,
                               char* err, size_t errSize) {
     ++fixture.stateStores;
+    if (fixture.failAllStores) {
+        gc_strlcpy(err, errSize, "fixture: storage unavailable");
+        return false;
+    }
     const bool active = record->state == LINUX_DAEMON_RECORD_ACTIVE;
-    if ((fixture.failActiveStore && active) ||
+    const bool activeFail = active &&
+        (fixture.activeStoreFailures > 0 ? fixture.activeStoreFailures-- > 0 : fixture.failActiveStore);
+    if (activeFail ||
         (fixture.failUncertainStore && record->state == LINUX_DAEMON_RECORD_UNCERTAIN)) {
         gc_strlcpy(err, errSize, "fixture: record not stored");
         return false;
@@ -201,14 +298,25 @@ bool linux_daemon_state_store(const char*, const LinuxDaemonStateRecord* record,
     fixture.disk = *record;
     fixture.diskPresent = true;
     fixture.lastStoredState = record->state;
+    fixture.lastStored = *record;
     if (fixture.failActiveStoreAfterRename && active) {
         gc_strlcpy(err, errSize, "fixture: directory not synced");
         return false;
     }
     return true;
 }
-bool linux_daemon_state_remove(const char*, char* err, size_t errSize) {
-    if (fixture.failStateRemove) {
+bool linux_daemon_state_remove(const char* path, char* err, size_t errSize) {
+    if (path && std::strcmp(path, GC_DAEMON_FAN_MARKER_FILE) == 0) {
+        fixture.fanMarkerPresent = false;
+        return true;
+    }
+    if (fixture.removeUnlinksThenFails) {
+        fixture.diskPresent = false;
+        gc_strlcpy(err, errSize, "fixture: directory sync failed");
+        return false;
+    }
+    ++fixture.removeCalls;
+    if (fixture.failStateRemove || (fixture.removeFailOnCall > 0 && fixture.removeCalls == fixture.removeFailOnCall)) {
         gc_strlcpy(err, errSize, "fixture: state not removed");
         return false;
     }
@@ -225,7 +333,10 @@ bool linux_daemon_startup_store(const char*, const LinuxDaemonStartupRecord*, ch
 bool linux_daemon_guard_load(const char*, LinuxAutoRestoreGuard*, bool*, char*, size_t) { return false; }
 bool linux_daemon_guard_store(const char*, const LinuxAutoRestoreGuard*, char*, size_t) { return true; }
 bool linux_read_boot_id(char* out, size_t size) { gc_strlcpy(out, size, "fixture-boot"); return true; }
-bool linux_fan_ownership_marker_store(const char*, const LinuxFanOwnershipMarker*, char*, size_t) { return true; }
+bool linux_fan_ownership_marker_store(const char*, const LinuxFanOwnershipMarker*, char*, size_t) {
+    fixture.fanMarkerPresent = true;
+    return true;
+}
 int linux_fan_ownership_marker_load(const char*, LinuxFanOwnershipMarker*, char*, size_t) { return 0; }
 bool linux_boot_end_record_store(const char*, const LinuxBootEndRecord* record, char* err, size_t errSize) {
     if (fixture.failBootEndStore || !linux_boot_end_record_valid(record)) {
@@ -265,6 +376,7 @@ static void fixture_controller(LinuxGpuController& ctl) {
     adapter.pciBus = 1;
     gpu.selectedGpu = adapter;
     gpu.selectedAdapterIndex = 0;
+    gpu.adapterReportedCount = 1;
     gpu.writeIdentityResolved = true;
     gpu.nvmlReady = true;
     // A fresh VF read of a small curve, as after a successful binding.
@@ -335,86 +447,11 @@ static ServiceRequest fixture_resume_req() {
 }
 }
 
-// 15140-15151: no ACTIVE record may be published once a hardware rollback has
-// failed, whatever happens to the UNCERTAIN write that follows. The last
-// record written cannot show this: an ACTIVE record that is replaced a moment
-// later is what a daemon death or a full disk in between leaves behind.
-static bool fixture_next_start_replays() {
-    return linux_daemon_boot_action(SERVICE_STARTUP_POLICY_RESTORE_LAST,
-        fixture.diskPresent ? LINUX_DAEMON_STATE_LOADED : LINUX_DAEMON_STATE_MISSING,
-        fixture.disk) == LINUX_DAEMON_BOOT_RESTORE_LAST;
-}
-static int run_failed_rollback_record_cases(LinuxGpuController& ctl) {
-    static ServiceRequest req;
-    static ServiceResponse resp;
-    gc_u64 operationId = 30;
-    struct Case { gc_u32 command; bool failUncertainStore; int code; };
-    static const Case cases[] = {
-        {SERVICE_CMD_RESET, false, 15140}, {SERVICE_CMD_RESET, true, 15143},
-        {SERVICE_CMD_APPLY, false, 15146}, {SERVICE_CMD_APPLY, true, 15149},
-    };
-    for (const Case& c : cases) {
-        fixture = DaemonFixture{};
-        fixture_controller(ctl);
-        fixture_request(req, ctl, SERVICE_CMD_APPLY, operationId++, fixture_observe(ctl));
-        resp = ServiceResponse{};
-        handle_request(ctl, &req, &resp);
-        // The committed Apply is what a replay would write.
-        if (resp.status != SERVICE_STATUS_OK || !fixture_next_start_replays()) return c.code;
-        const LinuxDaemonStateRecord committed = fixture.disk;
-        fixture = DaemonFixture{};
-        fixture.disk = committed;
-        fixture.diskPresent = true;
-        fixture.failRestoreSnapshot = true;
-        fixture.failUncertainStore = c.failUncertainStore;
-        fixture.failStateRemove = c.command == SERVICE_CMD_RESET;
-        fixture.failActiveStore = c.command == SERVICE_CMD_APPLY;
-        fixture_request(req, ctl, c.command, operationId++, fixture_observe(ctl));
-        resp = ServiceResponse{};
-        handle_request(ctl, &req, &resp);
-        if (resp.status != SERVICE_STATUS_ERROR || fixture.restoreCalls != 1 ||
-            !ctl.stateUncertain) return c.code + 1;
-        const gc_u32 expected = c.failUncertainStore ? LINUX_DAEMON_RECORD_PREPARED
-                                                     : LINUX_DAEMON_RECORD_UNCERTAIN;
-        if (fixture.activePublishedAfterFailedRollback || !fixture.diskPresent ||
-            fixture.disk.state != expected || fixture_next_start_replays()) {
-            std::fprintf(stderr, "daemon fixture failed rollback: command=%u disk=%u active=%d\n",
-                         (unsigned int)c.command, (unsigned int)fixture.disk.state,
-                         fixture.activePublishedAfterFailedRollback ? 1 : 0);
-            return c.code + 2;
-        }
-    }
-    // 15152: the ACTIVE record reached the disk although its store reported a
-    // failure, the rollback failed, and UNCERTAIN cannot replace it: the record
-    // is withdrawn instead of left for the next start to replay.
-    fixture = DaemonFixture{};
-    fixture.failActiveStoreAfterRename = true;
-    fixture.failRestoreSnapshot = true;
-    fixture.failUncertainStore = true;
-    fixture_controller(ctl);
-    fixture_request(req, ctl, SERVICE_CMD_APPLY, operationId++, fixture_observe(ctl));
-    resp = ServiceResponse{};
-    handle_request(ctl, &req, &resp);
-    if (resp.status != SERVICE_STATUS_ERROR || !ctl.stateUncertain ||
-        fixture_next_start_replays()) return 15152;
-    // 15153: a rollback that succeeded still puts the committed record back.
-    fixture = DaemonFixture{};
-    fixture_controller(ctl);
-    fixture_request(req, ctl, SERVICE_CMD_APPLY, operationId++, fixture_observe(ctl));
-    resp = ServiceResponse{};
-    handle_request(ctl, &req, &resp);
-    if (resp.status != SERVICE_STATUS_OK) return 15153;
-    fixture.failStateRemove = true;
-    fixture_request(req, ctl, SERVICE_CMD_RESET, operationId++, fixture_observe(ctl));
-    resp = ServiceResponse{};
-    handle_request(ctl, &req, &resp);
-    if (resp.status != SERVICE_STATUS_ERROR || ctl.stateUncertain ||
-        fixture.disk.state != LINUX_DAEMON_RECORD_ACTIVE || !fixture_next_start_replays())
-        return 15153;
-    return 0;
-}
-
+#include "linux_daemon_failed_rollback_cases.h"
 #include "linux_daemon_route_cases.h"
+#include "linux_daemon_journal_cases.h"
+#include "linux_daemon_identity_cases.h"
+#include "linux_daemon_recovery_cases.h"
 
 int run_linux_daemon_commit_rollback_tests() {
     // daemon_run_owned() initializes the request lock; this fixture is the caller.
@@ -744,7 +781,10 @@ int run_linux_daemon_commit_rollback_tests() {
         return 15084;
     }
     if (int r = run_failed_rollback_record_cases(ctl)) return r;
-    return run_linux_daemon_route_cases(ctl, req, resp);
+    if (int r = run_linux_daemon_route_cases(ctl, req, resp)) return r;
+    if (int r = run_linux_daemon_journal_cases(ctl, req, resp)) return r;
+    if (int r = run_linux_daemon_identity_cases(ctl, req, resp)) return r;
+    return run_linux_daemon_recovery_cases(ctl, req, resp);
 }
 #else
 // The Linux daemon is not built for Windows.

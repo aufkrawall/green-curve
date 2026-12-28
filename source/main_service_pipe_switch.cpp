@@ -396,6 +396,12 @@ if (!service_route_admits(request, response)) {
             service_copy_active_state_for_response(response);
             break;
         }
+        if ((request->flags & SERVICE_REQUEST_FLAG_RESET_OWNED_ONLY) != 0) {
+            response->status = SERVICE_STATUS_ERROR;
+            StringCchCopyA(response->message, ARRAY_COUNT(response->message),
+                "Owned-control Reset is only supported on Linux");
+            break;
+        }
         char result[512] = {};
         if (!service_mutation_preconditions_match(
                 request, result, sizeof(result))) {

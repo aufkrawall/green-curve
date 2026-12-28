@@ -339,6 +339,7 @@ static bool nvapi_read_vf_snapshot(LinuxGpuState* g, char* why,
     g->numPopulated = candidate.populated;
     g->vfStructureValid = true;
     g->vfSnapshotFresh = true;
+    if (candidate.populated > 0) g->vfEverObserved = true;
     return true;
 }
 

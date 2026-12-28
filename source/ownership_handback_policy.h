@@ -307,7 +307,7 @@ static inline bool service_ownership_marker_decode(const void* bytes, size_t siz
 // --- Linux on-disk marker ----------------------------------------------------
 
 #define LINUX_FAN_OWNERSHIP_MARKER_MAGIC 0x4E414647u  // "GFAN"
-#define LINUX_FAN_OWNERSHIP_MARKER_VERSION 2u
+#define LINUX_FAN_OWNERSHIP_MARKER_VERSION 3u
 #define LINUX_FAN_OWNERSHIP_BOOT_ID_MAX 40u
 
 struct LinuxFanOwnershipMarkerV1 {
@@ -320,7 +320,8 @@ struct LinuxFanOwnershipMarkerV1 {
 static_assert(sizeof(LinuxFanOwnershipMarkerV1) == 56,
               "the legacy fan marker layout is frozen");
 
-struct LinuxFanOwnershipMarker {
+// FROZEN: version 2 carried adapter identity and UUID without ownedFanCount.
+struct LinuxFanOwnershipMarkerV2 {
     gc_u32 magic;
     gc_u32 version;
     gc_u32 size;
@@ -330,18 +331,39 @@ struct LinuxFanOwnershipMarker {
     LinuxGpuUuid targetUuid;
     gc_u32 targetLocationRole;
 };
+static_assert(sizeof(LinuxFanOwnershipMarkerV2) == 336,
+              "the version-2 fan marker layout is frozen");
+
+struct LinuxFanOwnershipMarker {
+    gc_u32 magic;
+    gc_u32 version;
+    gc_u32 size;
+    gc_u32 handbackAttempts;
+    char bootId[LINUX_FAN_OWNERSHIP_BOOT_ID_MAX];
+    GpuAdapterInfo targetGpu;
+    LinuxGpuUuid targetUuid;
+    gc_u32 targetLocationRole;
+    gc_u32 ownedFanCount;
+};
 // The loader admits a marker by its size, and GpuAdapterInfo is embedded, so
 // this covers a change to either struct.  A changed layout must be frozen as
-// LinuxFanOwnershipMarkerV2 and decoded, or an in-flight handback is dropped.
-static_assert(sizeof(LinuxFanOwnershipMarker) == 336,
+// LinuxFanOwnershipMarkerV3 and decoded, or an in-flight handback is dropped.
+static_assert(sizeof(LinuxFanOwnershipMarker) == 340,
               "LinuxFanOwnershipMarker changed size: freeze the outgoing layout "
               "and teach linux_fan_ownership_marker_decode() its size");
+
+static inline bool linux_fan_ownership_marker_size_known(size_t size) {
+    return size == sizeof(LinuxFanOwnershipMarker) ||
+        size == sizeof(LinuxFanOwnershipMarkerV2) ||
+        size == sizeof(LinuxFanOwnershipMarkerV1);
+}
 
 static inline void linux_fan_ownership_marker_initialize(
     LinuxFanOwnershipMarker* marker, const char* bootId,
     const GpuAdapterInfo* target = nullptr,
     GpuLocationRole role = GPU_LOCATION_ROLE_REQUIRED,
-    const LinuxGpuUuid* uuid = nullptr) {
+    const LinuxGpuUuid* uuid = nullptr,
+    unsigned int ownedFanCount = 0) {
     memset(marker, 0, sizeof(*marker));
     marker->magic = LINUX_FAN_OWNERSHIP_MARKER_MAGIC;
     marker->version = LINUX_FAN_OWNERSHIP_MARKER_VERSION;
@@ -349,6 +371,7 @@ static inline void linux_fan_ownership_marker_initialize(
     if (target) marker->targetGpu = *target;
     marker->targetLocationRole = (gc_u32)role;
     marker->targetUuid = linux_gpu_uuid_retain(uuid, nullptr);
+    marker->ownedFanCount = (gc_u32)ownedFanCount;
     if (bootId) {
         size_t length = strlen(bootId);
         if (length < sizeof(marker->bootId))
@@ -363,6 +386,7 @@ static inline bool linux_fan_ownership_marker_valid(
         marker->size != (gc_u32)sizeof(*marker) ||
         marker->handbackAttempts > OWNERSHIP_HANDBACK_MAX_ATTEMPTS ||
         marker->targetLocationRole > (gc_u32)GPU_LOCATION_ROLE_REQUIRED ||
+        marker->ownedFanCount > MAX_GPU_FANS ||
         (marker->targetGpu.valid && !linux_gpu_bdf_valid(&marker->targetGpu) &&
          !linux_gpu_model_known(&marker->targetGpu)) ||
         (marker->targetUuid.text[0] && !linux_gpu_uuid_valid(&marker->targetUuid)) ||
@@ -390,6 +414,16 @@ static inline bool linux_fan_ownership_marker_decode(const void* bytes, size_t s
     LinuxFanOwnershipMarker decoded = {};
     if (size == sizeof(decoded)) {
         memcpy(&decoded, bytes, size);
+    } else if (size == sizeof(LinuxFanOwnershipMarkerV2)) {
+        LinuxFanOwnershipMarkerV2 old = {};
+        memcpy(&old, bytes, sizeof(old));
+        if (old.magic != LINUX_FAN_OWNERSHIP_MARKER_MAGIC || old.version != 2u ||
+            old.size != sizeof(old) || !memchr(old.bootId, 0, sizeof(old.bootId))) return false;
+        linux_fan_ownership_marker_initialize(&decoded, old.bootId, &old.targetGpu,
+            (GpuLocationRole)old.targetLocationRole, nullptr, 0);
+        memcpy(decoded.bootId, old.bootId, sizeof(decoded.bootId));
+        decoded.handbackAttempts = old.handbackAttempts;
+        decoded.targetUuid = old.targetUuid;
     } else if (size == sizeof(LinuxFanOwnershipMarkerV1)) {
         LinuxFanOwnershipMarkerV1 old = {};
         memcpy(&old, bytes, sizeof(old));

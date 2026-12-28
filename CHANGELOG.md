@@ -29,7 +29,7 @@
 
 ## Unreleased
 
-Safer restore after unexpected shutdowns, clearer stall logs, and per-GPU routing for multi-GPU requests.
+Safer restore after unexpected shutdowns, clearer stall logs, and per-GPU routing and Linux saved state.
 
 ### Improved
 
@@ -50,6 +50,7 @@ Safer restore after unexpected shutdowns, clearer stall logs, and per-GPU routin
 - **Linux setup:** install and uninstall no longer overlap, and uninstall removes all three systemd units. Needs `flock`.
 - **Linux TUI:** broken mouse or escape input can no longer block the keyboard or trigger Apply, a closed terminal exits cleanly, and invalid fan-curve edits are refused.
 - **Multi-GPU requests:** non-switching requests for another GPU are refused; only full state reads switch GPUs.
+- **Linux multi-GPU state:** saved settings stay with their GPU's UUID until that GPU is Reset.
 
 ### Changed
 

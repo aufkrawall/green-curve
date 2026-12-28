@@ -310,10 +310,25 @@ static int daemon_serve_until_stopped(LinuxGpuController& ctl, int srv) {
 static void daemon_release_fan_to_driver(LinuxGpuController& ctl) {
     const bool activeManual = ctl.hasActiveDesired &&
         daemon_desired_takes_manual_fan(&ctl.activeDesired);
-    if (!ctl.gpuReady || (!activeManual &&
-                       !daemon_fan_ownership_shutdown_should_release(ctl))) return;
+    const bool pendingMarker = daemon_fan_ownership_shutdown_should_release(ctl);
+    if (!activeManual && !pendingMarker) return;
+    const bool activeOwned = !ctl.hasActiveDesired || daemon_active_intent_on_served(ctl);
     char ownershipErr[192] = {};
-    if (!daemon_fan_ownership_allows_selected_write(ctl, ownershipErr, sizeof(ownershipErr))) return;
+    if (!ctl.gpuReady || !activeOwned ||
+        !daemon_fan_confirm_live_identity(ctl) ||
+        !daemon_fan_ownership_allows_selected_write(ctl, ownershipErr, sizeof(ownershipErr))) {
+        static const char kShutdownUnproven[] =
+            "shutdown fan handback skipped: GPU ownership cannot be confirmed";
+        const char* detail = ownershipErr[0] ? ownershipErr : kShutdownUnproven;
+        daemon_fan_ownership_latch_incomplete(ctl, detail);
+        if (ctl.fanFault.kind == SERVICE_FAN_FAULT_NONE) {
+            daemon_fan_fault_record(ctl, SERVICE_FAN_FAULT_REPEATED_FAILURES,
+                                    SERVICE_FAN_HANDBACK_FAILED, 0, 0, 0, detail);
+        }
+        daemon_enter_uncertain_after_fan_lockout(ctl, detail, false);
+        dlog("daemon: %s; no fan write, ownership retained for Reset\n", detail);
+        return;
+    }
     bool autoOk = linux_backend_set_fan_auto(&ctl.gpu);
     dlog("daemon: shutdown fan handback: driver auto restore ok=%d\n",
          autoOk ? 1 : 0);
@@ -322,8 +337,7 @@ static void daemon_release_fan_to_driver(LinuxGpuController& ctl) {
     if (autoOk) daemon_fan_ownership_retire(ctl, "shutdown fan handback");
     if (fan_runtime_escalation_after_auto_restore(autoOk) ==
             FAN_RUNTIME_ESCALATION_EMERGENCY_MAX) {
-        bool emergencyOk = linux_backend_set_curve_fan_percent(
-            &ctl.gpu, (unsigned int)FAN_RUNTIME_EMERGENCY_PERCENT);
+        bool emergencyOk = daemon_fan_ownership_force_emergency(ctl);
         dlog("daemon: shutdown fan handback failed; forced %d%% ok=%d\n",
              FAN_RUNTIME_EMERGENCY_PERCENT, emergencyOk ? 1 : 0);
     }

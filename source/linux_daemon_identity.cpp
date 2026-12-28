@@ -22,34 +22,36 @@ static gc_u64 daemon_service_instance_id() {
 static bool daemon_selected_startup_topology(LinuxGpuController& ctl) {
     if (!ctl.gpuReady || !ctl.gpu.writeIdentityResolved || !ctl.gpu.vfSnapshotFresh || !ctl.gpu.numPopulated ||
         ctl.startupPolicy.mode != SERVICE_STARTUP_POLICY_PROFILE) return false;
-    const auto selection = linux_gpu_restore_selection(&ctl.startupPolicy.targetGpu,
-        (GpuLocationRole)ctl.startupPolicy.targetLocationRole, ctl.gpu.adapters, ctl.gpu.adapterCount,
-        &ctl.startupPolicy.targetUuid, ctl.gpu.adapterUuids, nullptr);
-    return selection.writeResolved && selection.index == (int)ctl.gpu.selectedAdapterIndex;
+    return daemon_stored_gpu_index(ctl, ctl.startupPolicy.targetGpu,
+        (GpuLocationRole)ctl.startupPolicy.targetLocationRole, ctl.startupPolicy.targetUuid) ==
+        (int)ctl.gpu.selectedAdapterIndex;
 }
 
 // Protocol v42 adapter summaries (service_adapter_summary.h): every adapter's
 // physical UUID NVML reported, the card holding the active intent, and the
 // runtime summary of the one GPU this daemon serves. The telemetry fallback
 // of a multi-GPU host is not served.
-static void daemon_publish_adapter_summaries(const LinuxGpuController& ctl, ServiceResponse* response) {
+static void daemon_publish_adapter_summaries(LinuxGpuController& ctl, ServiceResponse* response) {
+    linux_controller_expire_session_uuids(ctl);
     ServiceSnapshot& s = response->snapshot;
     const unsigned int count = s.adapterCount < MAX_GPU_ADAPTERS ? s.adapterCount : MAX_GPU_ADAPTERS;
     ServiceGpuUuid uuids[MAX_GPU_ADAPTERS] = {};
     for (unsigned int i = 0; i < count && i < ctl.gpu.adapterCount; ++i)
         service_gpu_uuid_parse(ctl.gpu.adapterUuids[i].text, &uuids[i]);
+    // Gate active-intent attribution on a resolved write binding so a revoked
+    // binding never publishes ACTIVE without RUNTIME.
     int owner = -1;
-    for (unsigned int i = 0; ctl.hasActiveDesired && i < count; ++i)
-        if (linux_gpu_identity_matches(&ctl.activeTarget, &s.adapters[i]))
-            owner = owner == -1 ? (int)i : -2;
-    // A pending fan handback belongs to the card its ownership marker names.
-    int fanHandback = -1;
-    if (ctl.fanOwnershipHandbackPending || ctl.fanOwnershipHandbackDeferred) {
-        const auto marker = linux_gpu_restore_selection(&ctl.fanOwnershipRecord.targetGpu,
-            (GpuLocationRole)ctl.fanOwnershipRecord.targetLocationRole, s.adapters, count,
-            &ctl.fanOwnershipRecord.targetUuid, ctl.gpu.adapterUuids, nullptr);
-        fanHandback = marker.writeResolved ? marker.index : -1;
+    if (ctl.hasActiveDesired && ctl.gpu.writeIdentityResolved) {
+        for (unsigned int i = 0; i < count; ++i)
+            if (linux_gpu_identity_matches(&ctl.activeTarget, &s.adapters[i]) && daemon_intent_uuid_names(ctl, i))
+                owner = owner == -1 ? (int)i : -2;
+        if (owner < 0) owner = -1;
     }
+    // A pending fan handback belongs to the card proven by the same rule
+    // actual recovery enforces (daemon_fan_marker_owner_index).
+    int fanHandback = -1;
+    if (ctl.fanOwnershipHandbackPending || ctl.fanOwnershipHandbackDeferred)
+        fanHandback = daemon_fan_marker_owner_index(ctl, ctl.fanOwnershipRecord);
     ServiceAdapterSummaryInputs in = {};
     in.uuids = uuids;
     in.count = count;
@@ -84,14 +86,17 @@ static void daemon_stamp_state_envelope(LinuxGpuController& ctl, ServiceResponse
     // snapshot was borrowing resp->desired and losing that race silently.
     // Passive capture publishes its dedicated result, with no extra getters,
     // cache publication or ownership handback through normal snapshot assembly.
+    linux_controller_expire_session_uuids(ctl);
     if (!passive) populate_snapshot(ctl, &response->snapshot, &response->controlState);
-    if (ctl.hasActiveDesired) response->desired = ctl.activeDesired;
+    const bool intentOnSelected = daemon_active_intent_on_served(ctl);
+    if (intentOnSelected) response->desired = ctl.activeDesired;
+    else memset(&response->desired, 0, sizeof(response->desired));
     response->state.serviceInstanceId = daemon_service_instance_id();
     response->state.stateRevision = ++g_daemonStateRevision;
     response->state.gpuGeneration = ctl.gpuGeneration;
     response->state.gpuPhase = SERVICE_GPU_PHASE_DEVICE_MISSING;
     response->state.validSections = SERVICE_STATE_SECTION_ACTIVE_INTENT;
-    response->state.activeDesiredValid = ctl.hasActiveDesired;
+    response->state.activeDesiredValid = intentOnSelected;
     // Published on every envelope so a client renders the boot-apply policy
     // without a second round trip.  The in-memory copy is the record the daemon
     // committed, so a failed store never advertises a policy it will not honor.

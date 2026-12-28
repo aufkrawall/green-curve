@@ -13,8 +13,9 @@ static bool linux_backend_preflight(LinuxGpuState* g, const LinuxApplyCeilingTra
                                     const DesiredSettings* d,
                                     const LinuxHardwareSnapshot* snapshot,
                                     char* err, size_t errSize, int graphicsRouteOverride = 0) {
-    if (!g || !d || !g->nvmlReady || !g->writeIdentityResolved) {
-        gc_strlcpy(err, errSize, "GPU write target is unavailable or not uniquely resolved");
+    if (!g || !d || !g->nvmlReady || !linux_backend_confirm_write_identity(g, err, errSize)) {
+        if (err && !err[0])
+            gc_strlcpy(err, errSize, "GPU write target is unavailable or not uniquely resolved");
         return false;
     }
     if (!desired_scalar_intent_valid(d)) {
@@ -52,6 +53,14 @@ static bool linux_backend_preflight(LinuxGpuState* g, const LinuxApplyCeilingTra
         return false;
     }
     if (fanDisposition == FAN_REQUEST_INERT_NO_FAN &&
+        (g->ownedFanCount > 0 || g->persistedOwnedFanCount > 0 || g->fanOwnershipMarkerActive)) {
+        gc_strlcpy(err, errSize,
+            "fan mode Auto cannot release manual fan ownership while no fans are reported");
+        lb_log("fan: REFUSED inert Auto release while manual fan ownership is active "
+               "(owned=%u persisted=%u)\n", g->ownedFanCount, g->persistedOwnedFanCount);
+        return false;
+    }
+    if (fanDisposition == FAN_REQUEST_INERT_NO_FAN &&
         (unavailableDomains & SERVICE_MUTATION_DOMAIN_FAN)) {
         unavailableDomains &= ~(gc_u32)SERVICE_MUTATION_DOMAIN_FAN;
         lb_log("fan: Auto on a GPU without a controllable fan (count=%u reported=%d"
@@ -81,10 +90,15 @@ static bool linux_backend_preflight(LinuxGpuState* g, const LinuxApplyCeilingTra
         (!snapshot->memOffsetValid || (!g->nvml.setMemClkVfOffset && !g->nvml.setClockOffsets))) {
         gc_strlcpy(err, errSize, "memory offset cannot be snapshotted and written safely"); return false;
     }
-    if (d->memOffsetPrecise && (!snapshot->memOffsetExact ||
-        (d->memOffsetSurface && d->memOffsetSurface != snapshot->memOffsetSurface) ||
-        !nvml_exact_clock_surface_available(g->nvml, NVML_CLOCK_MEM, snapshot->memOffsetSurface))) {
-        gc_strlcpy(err, errSize, "exact memory control surface cannot be snapshotted and written safely"); return false;
+    if (d->memOffsetPrecise) {
+        const gc_u32 memSurface = d->memOffsetSurface ? d->memOffsetSurface : snapshot->memOffsetSurface;
+        const bool snapCovered = memSurface != 0 &&
+            ((snapshot->resetMemory.validMask & (1u << memSurface)) != 0 ||
+             (snapshot->memOffsetExact && snapshot->memOffsetSurface == memSurface) ||
+             nvml_exact_clock_read(g->nvml, g->nvmlDevice, NVML_CLOCK_MEM, memSurface).valid);
+        if (!snapCovered || !nvml_exact_clock_surface_available(g->nvml, NVML_CLOCK_MEM, memSurface)) {
+            gc_strlcpy(err, errSize, "exact memory control surface cannot be snapshotted and written safely"); return false;
+        }
     }
     if (!linux_memory_curve_precheck(g, d, snapshot, err, errSize)) return false;
     if (d->hasPowerLimit && !powerInert &&
@@ -113,6 +127,28 @@ static bool linux_backend_preflight(LinuxGpuState* g, const LinuxApplyCeilingTra
     }
     if (fan_request_needs_fan_surface(fanDisposition) && !snapshot->fanValid) {
         gc_strlcpy(err, errSize, "fan state cannot be snapshotted safely"); return false;
+    }
+    if (fan_request_needs_fan_surface(fanDisposition) &&
+        d->fanMode != FAN_MODE_AUTO && !d->fanAuto) {
+        const unsigned int ownedFloor =
+            g->ownedFanCount > g->persistedOwnedFanCount
+                ? g->ownedFanCount : g->persistedOwnedFanCount;
+        if (ownedFloor > 0 && snapshot->fanCount < ownedFloor) {
+            gc_snprintf(err, errSize,
+                "fan count (%u) is below owned fan count (%u); refusing partial manual fan write",
+                snapshot->fanCount, ownedFloor);
+            lb_log("fan: preflight refused manual write; live fan count %u < owned floor %u\n",
+                   snapshot->fanCount, ownedFloor);
+            return false;
+        }
+        if (g->persistedOwnedFanCount > 0 && snapshot->fanCount > g->persistedOwnedFanCount) {
+            gc_snprintf(err, errSize,
+                "fan count (%u) exceeds durable fan ownership count (%u); retry Apply",
+                snapshot->fanCount, g->persistedOwnedFanCount);
+            lb_log("fan: preflight refused manual write; live fan count %u > persisted %u\n",
+                   snapshot->fanCount, g->persistedOwnedFanCount);
+            return false;
+        }
     }
     if ((d->hasXbarOffsetKhz || d->hasXbarMsvddOffsetUv) &&
         !snapshot->xbarValid) {

@@ -41,6 +41,7 @@ struct LinuxGpuController {
     bool backendReadInitAttempted = false;
     // Bumped whenever the bound GPU identity changes; clients compare it.
     gc_u64 gpuGeneration = 1;
+    gc_u64 observedBackendIdentityChanges = 0;
 
     // The committed intent and the GPU it belongs to.
     DesiredSettings activeDesired = {};
@@ -87,6 +88,8 @@ struct LinuxGpuController {
     // Startup found inherited ownership but no usable backend.
     bool fanOwnershipHandbackDeferred = false;
     LinuxFanOwnershipMarker fanOwnershipRecord = {};
+    unsigned int fanOwnershipStoreSeq = 0;
+    bool fanOwnershipMarkerDirty = false; // forces a fresh durable marker store before next manual fan write
     unsigned int fanFailureCount = 0;
     // This GPU's fan command generation: bumped (under g_fanWakeMutex) by
     // every Apply/Reset/state change that wakes its fan worker. It resets the
@@ -99,6 +102,11 @@ struct LinuxGpuController {
     // monotonic serial counter stays process-wide (g_daemonFanFaultSerial)
     // because clients deduplicate announcements on (serial, kind).
     ServiceFanFault fanFault = {};
+    // A journal release that removed the file but could neither make that
+    // durable nor put the record back: every write refuses until this exact
+    // record is stored again (linux_daemon_journal.h).
+    bool journalHoldActive = false;
+    LinuxDaemonStateRecord journalHold = {};
 };
 
 static_assert(std::is_trivially_destructible<LinuxGpuController>::value,
@@ -112,6 +120,22 @@ static_assert(std::is_trivially_destructible<LinuxGpuController>::value,
 static inline void linux_gpu_controller_init(LinuxGpuController* ctl) {
     if (!ctl) return;
     new (ctl) LinuxGpuController{};
+}
+
+// Sync any backend-recorded identity invalidation (session UUID expiry,
+// same-PCI rebind losing or changing the selected UUID, or revoked write
+// authority — including inside backend-internal Apply/Reset/rollback refreshes)
+// into ctl.gpuGeneration so no previously reviewed request survives across it.
+static inline bool linux_controller_sync_identity_generation(LinuxGpuController& ctl) {
+    linux_backend_expire_session_uuids(&ctl.gpu);
+    if (ctl.gpu.identityChangeCount == ctl.observedBackendIdentityChanges) return false;
+    ctl.observedBackendIdentityChanges = ctl.gpu.identityChangeCount;
+    ++ctl.gpuGeneration;
+    return true;
+}
+
+static inline bool linux_controller_expire_session_uuids(LinuxGpuController& ctl) {
+    return linux_controller_sync_identity_generation(ctl);
 }
 
 #endif
