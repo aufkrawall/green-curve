@@ -1,0 +1,42 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 aufkrawall
+// SPDX-License-Identifier: MIT
+//
+// Native Windows integrated service headless simulation fixture.
+// Exercises the REAL Windows service binary (GREEN_CURVE_SERVICE_BINARY)
+// against VirtualOsWorld + virtualized HKLM registry + virtualized multi-user
+// sessions + LockOrderOracle across all 8 domains.
+
+#if !defined(_WIN32)
+#include <cstdio>
+int main() {
+    std::puts("windows_full_sim_fixture: Windows-only fixture skipped");
+    return 0;
+}
+#else
+
+#include "windows_full_sim_scenarios_sys.h"
+
+int main() {
+    win_sim::SimServiceHost host{};
+    int rc = 0;
+
+    if ((rc = win_sim::run_suite_1_generations(host)) != 0) goto done;
+    if ((rc = win_sim::run_suite_2_thermal_fans(host)) != 0) goto done;
+    if ((rc = win_sim::run_suite_3_hot_cold_boot(host)) != 0) goto done;
+    if ((rc = win_sim::run_suite_4_standby_crash(host)) != 0) goto done;
+    if ((rc = win_sim::run_suite_5_driver_lifecycle(host)) != 0) goto done;
+    if ((rc = win_sim::run_suite_6_multi_gpu(host)) != 0) goto done;
+    if ((rc = win_sim::run_suite_7_multi_user_security(host)) != 0) goto done;
+    if ((rc = win_sim::run_suite_8_random_walk(host)) != 0) goto done;
+
+    std::puts("windows_full_sim_fixture: all 8 suites passed (generations+tail-floor, "
+              "thermal/fans, hot/cold boot, standby/fast-startup/crash, driver-lifecycle, "
+              "multi-GPU, multi-user/priv-esc, 40-seed random walk)");
+
+done:
+    host.reset_in_process_globals();
+    win_sim_rt::cleanup_sandbox_dir();
+    return rc;
+}
+
+#endif  // _WIN32

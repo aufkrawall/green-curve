@@ -520,6 +520,66 @@ def run_windows_pipe_fixture(ctx, tmp_dir, extra_flags):
         sys.exit(result.returncode)
     import windows_loader_tests
     windows_loader_tests.run(ctx, tmp_dir)
+    run_windows_full_sim_fixture(ctx, tmp_dir, extra_flags)
+
+
+def run_windows_full_sim_fixture(ctx, tmp_dir, extra_flags):
+    """Build and run the integrated Windows service headless simulation fixture.
+
+    Executes the real GREEN_CURVE_SERVICE_BINARY against VirtualOsWorld,
+    virtualized HKLM registry, virtualized multi-user sessions, and
+    LockOrderOracle across all GPU generations, thermal/fan closed loops,
+    hot/cold boots, standby/Fast Startup/crash handback, fresh driver install
+    and upgrades, multi-GPU isolation, multi-user privilege boundaries, and a
+    40-seed stateful random walk.
+    """
+    if sys.platform != "win32":
+        return
+    tests_dir = os.path.join(ctx.SCRIPT_DIR, "tests")
+    fixture_source = os.path.join(tests_dir, "windows_full_sim_fixture.cpp")
+    fixture_exe = os.path.join(tmp_dir, "windows_full_sim_fixture.exe")
+    service_sources = [
+        os.path.join(ctx.SOURCE_DIR, name) for name in (
+            "app_shared.cpp", "config_utils.cpp", "config_text_utils.cpp",
+            "fan_curve.cpp", "ssp_glue.cpp", "process_hardening.cpp",
+            "service_acl.cpp", "service_path_chain.cpp",
+            "service_acl_handle.cpp", "service_install_location.cpp",
+            "service_acl_claim.cpp", "platform_win32.cpp", "vf_backends.cpp",
+        )
+    ]
+    service_libs = [
+        "-luser32", "-lgdi32", "-ladvapi32", "-lshell32", "-lole32",
+        "-lwtsapi32", "-luserenv", "-luuid", "-ldbghelp", "-lversion",
+        "-lcomctl32", "-lsetupapi", "-lcfgmgr32", "-lbcrypt", "-lwinhttp",
+    ]
+    cmd = [
+        ctx.LLVM_MINGW_CLANG, "-std=c++17", "-O1", "-DNDEBUG",
+        "-DGREEN_CURVE_SERVICE_BINARY=1",
+        f'-DAPP_VERSION="{ctx.APP_VERSION}"',
+        f"-DAPP_BUILD_NUMBER={ctx.APP_BUILD_NUMBER}",
+        "-fno-exceptions", "-fno-rtti",
+        "-Wall", "-Wextra", "-Wno-unused-function", "-Wno-unused-parameter",
+        "-Werror",
+        f"-I{ctx.SOURCE_DIR}", f"-I{tests_dir}",
+        "-o", fixture_exe,
+        fixture_source,
+        *service_sources,
+        *service_libs,
+    ]
+    if extra_flags:
+        cmd.extend(extra_flags)
+    print("Compiling Windows integrated service simulation tests")
+    result = subprocess.run(cmd, cwd=ctx.SCRIPT_DIR)
+    if result.returncode != 0:
+        print("Windows integrated service simulation compilation FAILED")
+        sys.exit(result.returncode)
+    env = os.environ.copy()
+    env["PATH"] = os.path.dirname(ctx.LLVM_MINGW_CLANG) + os.pathsep + env.get("PATH", "")
+    print("Running Windows integrated service simulation tests")
+    result = subprocess.run([fixture_exe], cwd=ctx.SCRIPT_DIR, env=env)
+    if result.returncode != 0:
+        print(f"Windows integrated service simulation FAILED ({result.returncode})")
+        sys.exit(result.returncode)
 
 
 def run_profile_commands_fixture(ctx, built_exe, os_name, arch):

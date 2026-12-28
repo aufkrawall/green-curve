@@ -16,6 +16,7 @@ static void service_lifecycle_latch_write_failure(ServiceLifecycleTrigger trigge
     service_lifecycle_reduce_locked(&lockout);
     LeaveCriticalSection(&g_appLock);
     service_auto_apply_failure_record(trigger, detail);
+    service_release_owned_fan_on_write_failure(context);
     service_disable_automatic_restore(
         SERVICE_AUTO_RESTORE_LOCKOUT_AUTOMATIC_APPLY_FAILED, context);
 }
