@@ -11,7 +11,8 @@
 // Codes 15630-15636 and 15639-15640 drive the same handler
 // with routed requests (service_gpu_route.h): only the full state read may
 // move the daemon, and any other command naming a GPU it is not serving is
-// refused before its handler runs.
+// refused before its handler runs. Codes 15730-15733 check the adapter
+// summaries the stamp publishes.
 #if !defined(_WIN32)
 #include <ctime>
 #include <new>

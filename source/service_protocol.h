@@ -91,7 +91,8 @@ enum {
     // v39 appends ServiceFanFault (a fan the runtime handed back) to ServiceSnapshot.
     // v40 appends ServiceLiveSensors (clocks, power draw, utilization) to it.
     // v41 appends ServiceVfTailFloor (the measured flatten-tail depth).
-    // v42 gives targetGpu one routing meaning for every command (service_gpu_route.h).
+    // v42 gives targetGpu one routing meaning for every command (service_gpu_route.h)
+    // and appends each adapter's UUID and summary to ServiceSnapshot.
     SERVICE_PROTOCOL_VERSION = 42,
 };
 
@@ -545,6 +546,7 @@ static_assert(offsetof(ServiceGpuHealth, capabilityDomainsPacked) == 20,
 #include "service_fan_fault.h"           // v39 snapshot record
 #include "service_live_sensors.h"        // v40 snapshot record
 #include "service_vf_tail_floor.h"       // v41 snapshot record
+#include "service_adapter_summary.h"     // v42 per-adapter UUID and summary
 
 struct ServiceSnapshot {
     gc_bool8 initialized;
@@ -644,6 +646,7 @@ struct ServiceSnapshot {
     ServiceFanFault fanFault;                  // v39
     ServiceLiveSensors liveSensors;            // v40
     ServiceVfTailFloor vfTailFloor;            // v41
+    ServiceAdapterSummary adapterSummaries[MAX_GPU_ADAPTERS];  // v42, parallel to adapters[]
 };
 
 struct ServiceRequest {
@@ -703,7 +706,7 @@ static_assert(sizeof(DesiredSettings) == 4488,
               "DesiredSettingsSchema<N> with a widening migration, then bump "
               "LINUX_DAEMON_RECORD_VERSION, LINUX_DAEMON_STARTUP_VERSION and "
               "SERVICE_ACTIVE_DESIRED_VERSION (see desired_settings_schema.h)");
-static_assert(sizeof(ServiceSnapshot) == 4616,
+static_assert(sizeof(ServiceSnapshot) == 4936,
               "ServiceSnapshot changed without an IPC protocol-version bump");
 static_assert(sizeof(ServiceRequest) == 5096,
               "ServiceRequest changed without an IPC protocol-version bump");
@@ -776,7 +779,7 @@ struct ServiceResponse {
     char message[512];
     HardwareCaptureObservation capture;
 };
-static_assert(sizeof(ServiceResponse) == 19744,
+static_assert(sizeof(ServiceResponse) == 20064,
               "ServiceResponse changed without an IPC protocol-version bump");
 
 static_assert(offsetof(ServiceResponse, magic) == 0, "ServiceResponse.magic must be at offset 0");

@@ -400,6 +400,10 @@ static inline bool linux_fan_ownership_marker_decode(const void* bytes, size_t s
         memcpy(decoded.bootId, old.bootId, sizeof(old.bootId));
         decoded.handbackAttempts = old.handbackAttempts;
     } else return false;
+    // Earlier builds could persist canonical nil UUID text; treat it as absent
+    // rather than invalidating the marker and discarding an active handback.
+    if (linux_gpu_uuid_is_nil(&decoded.targetUuid))
+        decoded.targetUuid = LinuxGpuUuid{};
     if (!linux_fan_ownership_marker_valid(&decoded)) return false;
     *out = decoded;
     return true;

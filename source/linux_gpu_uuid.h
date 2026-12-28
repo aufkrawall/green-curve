@@ -11,14 +11,25 @@ struct LinuxGpuUuid { char text[96]; };
 
 static inline bool linux_gpu_uuid_valid(const LinuxGpuUuid* uuid) {
     if (!uuid || memcmp(uuid->text, "GPU-", 4) != 0) return false;
+    bool nonZero = false;
     for (unsigned int i = 4; i < 40; ++i) {
         char c = uuid->text[i];
         if (i == 12 || i == 17 || i == 22 || i == 27) {
             if (c != '-') return false;
-        } else if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
+        } else if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+            if (c != '0') nonZero = true;
+        } else {
             return false;
+        }
     }
-    return uuid->text[40] == 0;
+    return nonZero && uuid->text[40] == 0;
+}
+
+// Canonical all-zero UUID text that older builds could persist before nil UUIDs
+// were normalized to absent; callers decoding persisted records clear it rather
+// than discarding the rest of the record's binding.
+static inline bool linux_gpu_uuid_is_nil(const LinuxGpuUuid* uuid) {
+    return uuid && strcmp(uuid->text, "GPU-00000000-0000-0000-0000-000000000000") == 0;
 }
 
 static inline LinuxGpuUuid linux_gpu_uuid_parse(const char* text) {

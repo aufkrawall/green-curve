@@ -190,7 +190,10 @@ int record_cases() {
 
 int wire_cases() {
     if (sizeof(ServiceVfTailFloor) != 16 ||
-        offsetof(ServiceSnapshot, vfTailFloor) + sizeof(ServiceVfTailFloor) != sizeof(ServiceSnapshot))
+        offsetof(ServiceSnapshot, liveSensors) + sizeof(ServiceLiveSensors) !=
+            offsetof(ServiceSnapshot, vfTailFloor) ||
+        offsetof(ServiceSnapshot, vfTailFloor) + sizeof(ServiceVfTailFloor) !=
+            offsetof(ServiceSnapshot, adapterSummaries))
         return 14650;
     VfTailFloor stored = {};
     vf_tail_floor_update(&stored, measure_log_case(), 0xABCD1234u, 1u, 2u);

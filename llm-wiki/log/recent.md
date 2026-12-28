@@ -5,6 +5,22 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2026-12-27: Adapter UUIDs and per-adapter summaries (protocol v42)
+
+- `ServiceSnapshot.adapterSummaries[]` (`service_adapter_summary.h`) carries
+  each adapter's NVML UUID (binary, withheld when two adapters share one), the
+  card holding Green Curve settings, and the runtime summary (phase, health,
+  lockout, uncertainty, fan ownership/fault) of the card the service runs;
+  see [multi-gpu.md](../multi-gpu.md). Snapshot 4936 B, response 20064 B.
+- Linux publishes every adapter's UUID from discovery; Windows builds an
+  identity-bound UUID inventory for every adapter (`nvml_adapter_uuid_policy.h`)
+  via an optional `nvmlDeviceGetUUID` after the PCI match; a pending fan
+  handback is marked on its card.
+- Tests `15700-15729`, `15737-15738` (UUID text including nil-UUID alignment
+  across `service_gpu_uuid_parse()`, `linux_gpu_uuid_valid()`, and persisted
+  v2 fan marker decoding, builder, NVML matcher, every validator rule), `15730-15733` (the production daemon stamp),
+  and `15734-15736` (Windows `nvml_refresh_adapter_uuids()`).
+
 ## 2026-12-27: One GPU route for every command (protocol v42)
 
 - `ServiceRequest.targetGpu` now has one meaning on both platforms: the GPU a

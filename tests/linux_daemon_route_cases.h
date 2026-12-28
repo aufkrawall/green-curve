@@ -87,5 +87,26 @@ static int run_linux_daemon_route_cases(LinuxGpuController& ctl, ServiceRequest&
     resp = ServiceResponse{};
     handle_request(ctl, &req, &resp);
     if (resp.status != SERVICE_STATUS_ERROR || fixture.selectCalls != 1) return 15653;
+
+    // 15730-15733: the v42 adapter summaries the production stamp publishes.
+    // Both UUIDs, the runtime summary on the served card only, agreeing with
+    // the envelope; the card holding the intent marked ACTIVE.
+    fixture = DaemonFixture{};
+    fixture_controller(ctl);
+    ctl.gpu.adapterCount = 2;
+    ctl.gpu.adapters[1] = other;
+    ctl.gpu.adapterUuids[0] = linux_gpu_uuid_parse("GPU-aaaaaaaa-1111-2222-3333-444444444444");
+    ctl.gpu.adapterUuids[1] = linux_gpu_uuid_parse("GPU-bbbbbbbb-1111-2222-3333-444444444444");
+    ctl.hasActiveDesired = true;
+    ctl.activeTarget = served;
+    if (routed(SERVICE_CMD_GET_SNAPSHOT, served) != SERVICE_STATUS_OK) return 15730;
+    const ServiceAdapterSummary* summary = resp.snapshot.adapterSummaries;
+    if (!(summary[0].flags & SERVICE_ADAPTER_UUID) || !(summary[1].flags & SERVICE_ADAPTER_UUID) ||
+        summary[0].uuid.bytes[0] != 0xaa || summary[1].uuid.bytes[0] != 0xbb) return 15731;
+    if (!(summary[0].flags & SERVICE_ADAPTER_RUNTIME) || !(summary[0].flags & SERVICE_ADAPTER_ACTIVE) ||
+        summary[1].flags != SERVICE_ADAPTER_UUID ||
+        summary[0].gpuPhase != resp.state.gpuPhase) return 15732;
+    if (!validate_service_state_envelope_for_ipc(&resp.state, &resp.snapshot, &resp.desired,
+                                                 &resp.controlState)) return 15733;
     return 0;
 }

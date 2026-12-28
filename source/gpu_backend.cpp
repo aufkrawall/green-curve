@@ -100,6 +100,8 @@ static void close_nvapi() {
     g_app.selectedGpuOrdinalFallback = false;
     memset(g_app.adapters, 0, sizeof(g_app.adapters));
     g_app.adapterCount = 0;
+    memset(g_app.adapterNvmlUuidIdentity, 0, sizeof(g_app.adapterNvmlUuidIdentity));
+    memset(g_app.adapterNvmlUuid, 0, sizeof(g_app.adapterNvmlUuid));
     LeaveCriticalSection(&g_appLock);
     // Clear GPU handle and hardware-init guards so the next call to
     // hardware_initialize() fully re-enumerates GPUs instead of returning
@@ -154,6 +156,8 @@ static void reset_gpu_runtime_selection() {
     EnterCriticalSection(&g_appLock);
     g_app.adapterCount = 0;
     memset(g_app.adapters, 0, sizeof(g_app.adapters));
+    memset(g_app.adapterNvmlUuidIdentity, 0, sizeof(g_app.adapterNvmlUuidIdentity));
+    memset(g_app.adapterNvmlUuid, 0, sizeof(g_app.adapterNvmlUuid));
     memset(&g_app.selectedGpu, 0, sizeof(g_app.selectedGpu));
     g_app.selectedGpuIdentityValid = false;
     g_app.selectedGpuOrdinalFallback = false;

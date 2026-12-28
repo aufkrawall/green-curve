@@ -650,12 +650,58 @@ int nvml_binding_cases() {
     g_app.selectedGpuIndex = 0;
     if (!nvml_select_device_for_selected_gpu(detail, sizeof(detail)) ||
         g_app.selectedNvmlIndex != 0 || g_app.selectedGpuOrdinalFallback) return 7105;
+
+    // 15734-15736: nvml_refresh_adapter_uuids() end-to-end with scripted
+    // getUuid: matches by PCI identity in reverse NVML order, rejects a
+    // different PCI domain/function, and fails closed on an unidentified device.
+    static const char* uuids[2] = {};
+    g_app = {};
+    g_app.adapterCount = 2;
+    g_app.adapters[0] = gpu(0, model, 1);
+    g_app.adapters[1] = gpu(1, model, 2);
+    g_app.selectedGpu = g_app.adapters[0];
+    g_app.selectedGpuIndex = 0;
+    nvmlAdapterCount = 2;
+    pciInfo[0] = {};
+    pciInfo[1] = {};
+    pciInfo[0].pciDeviceId = pciInfo[1].pciDeviceId = model;
+    pciInfo[0].bus = 2;
+    pciInfo[1].bus = 1;
+    snprintf(pciInfo[0].busId, sizeof(pciInfo[0].busId), "0000:02:00.0");
+    snprintf(pciInfo[1].busId, sizeof(pciInfo[1].busId), "0000:01:00.0");
+    uuids[0] = "GPU-bbbbbbbb-1111-2222-3333-444444444444";
+    uuids[1] = "GPU-aaaaaaaa-1111-2222-3333-444444444444";
+    g_nvml_api.getPciInfo = [](nvmlDevice_t device, nvmlPciInfo_t* pci) -> nvmlReturn_t {
+        *pci = *reinterpret_cast<const nvmlPciInfo_t*>(device);
+        return NVML_SUCCESS;
+    };
+    g_nvml_api.getUuid = [](nvmlDevice_t device, char* out, unsigned int length) -> nvmlReturn_t {
+        const size_t idx = (size_t)(reinterpret_cast<const nvmlPciInfo_t*>(device) - pciInfo);
+        if (idx >= 2 || !uuids[idx]) return NVML_ERROR_UNKNOWN;
+        snprintf(out, length, "%s", uuids[idx]);
+        return NVML_SUCCESS;
+    };
+    nvml_refresh_adapter_uuids();
+    if (g_app.adapterNvmlUuid[0][0] != 0xaa || g_app.adapterNvmlUuid[1][0] != 0xbb ||
+        !nvml_adapter_uuid_identity_equal(g_app.adapterNvmlUuidIdentity[0], g_app.adapters[0]) ||
+        !nvml_adapter_uuid_identity_equal(g_app.adapterNvmlUuidIdentity[1], g_app.adapters[1]))
+        return 15734;
+    // Different PCI function or domain refuses the match.
+    snprintf(pciInfo[1].busId, sizeof(pciInfo[1].busId), "0000:01:00.1");
+    nvml_refresh_adapter_uuids();
+    if (g_app.adapterNvmlUuid[0][0] != 0 || g_app.adapterNvmlUuid[1][0] != 0xbb) return 15735;
+    snprintf(pciInfo[1].busId, sizeof(pciInfo[1].busId), "0000:01:00.0");
+    // Any unidentified NVML device fails closed and clears all cached UUIDs.
+    pciInfo[0].pciDeviceId = 0;
+    nvml_refresh_adapter_uuids();
+    if (g_app.adapterNvmlUuid[0][0] != 0 || g_app.adapterNvmlUuid[1][0] != 0) return 15736;
+    g_nvml_api.getUuid = nullptr;
     if (int r = windows_route_cases()) return r;
     return windows_gui_selection_sync_cases();
 }
 
-// PCI-identity selection and routing synchronize adapter fields under
-// g_appLock, which the harness, unlike the app, does not initialize at startup.
+// PCI-identity selection, UUID refresh and routing synchronize adapter fields
+// under g_appLock, which the harness, unlike the app, does not initialize.
 int nvml_binding_tests() {
     InitializeCriticalSection(&g_appLock);
     const int result = nvml_binding_cases();
