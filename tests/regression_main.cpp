@@ -1178,6 +1178,7 @@ int run_vf_stock_base_tests();
 // (tests/gpu_generation_sim_tests.cpp, 13000-13083).
 int run_gpu_generation_sim_tests();
 int run_gpu_generation_sim_edge_tests();
+int run_sim_virtual_world_tests();
 int run_linux_vf_read_tests();
 int run_linux_vf_write_tests();
 int run_linux_nvml_lifetime_tests();
@@ -3055,6 +3056,10 @@ static int run_all_tests(int argc, char** argv) {
     if (int gpuGenEdgeFailure = run_gpu_generation_sim_edge_tests()) {
         fprintf(stderr, "Multi-generation GPU edge simulation regression failed: %d\n", gpuGenEdgeFailure);
         return gpuGenEdgeFailure;
+    }
+    if (int simWorldFailure = run_sim_virtual_world_tests()) {
+        fprintf(stderr, "Virtual GPU/OS simulation world self-test failed: %d\n", simWorldFailure);
+        return simWorldFailure;
     }
     if (int captureFailure = run_hardware_capture_tests()) {
         fprintf(stderr, "hardware capture regression failed: %d\n", captureFailure);

@@ -1,0 +1,651 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 aufkrawall
+// SPDX-License-Identifier: MIT
+//
+// Unified deterministic virtual hardware + thermal physics + OS + lock-order
+// simulation world shared by the Linux and Windows headless simulators and the
+// stateful fuzz harness. Zero sleeps, deterministic integer physics, binary
+// NVML + NvAPI ABI compatibility across all GPU families.
+
+#ifndef GREEN_CURVE_TESTS_SIM_VIRTUAL_WORLD_H
+#define GREEN_CURVE_TESTS_SIM_VIRTUAL_WORLD_H
+
+#include "sim_gpu_profiles.h"
+#include "nvapi_client_lock_table.h"
+#include "vf_curve_units.h"
+
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+
+namespace gc_sim {
+
+struct VirtualFanState {
+    unsigned int policy = NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW;
+    unsigned int targetDutyPct = 0;    // driver intended duty when manual
+    unsigned int measuredDutyPct = 0;  // physical/reported duty (0 in zero-RPM)
+    unsigned int rpm = 0;
+    bool vbiosZeroRpmStopped = true;
+
+    // Injectable per-fan hardware / driver faults.
+    bool seized = false;              // motor stuck at 0 RPM even under manual duty
+    bool writeRefused = false;        // setFanSpeed returns error
+    bool autoRefused = false;         // setDefaultFanSpeed / auto policy returns error
+    bool policyReadFails = false;     // getFanControlPolicy returns operational error
+    bool policyReadUnsupported = false;
+    bool targetReadUnsupported = false;
+    bool rpmUnsupported = false;
+    bool spinUpLagNextRead = false;   // measured reads 0 on first read after manual write
+};
+
+struct OverdriveExcursion {
+    bool occurred = false;
+    unsigned int gpuIndex = 0;
+    unsigned int livePeakMHz = 0;
+    unsigned int ceilingMHz = 0;
+    bool pinActive = false;
+    char phase[96] = {};
+};
+
+struct VirtualGpuDevice {
+    SimGpuProfile profile{};
+    bool present = true;
+
+    // Clock / VF / power / lock registers.
+    int rawControlDelta[VF_NUM_POINTS] = {};
+    int scalarGpuOffsetP0MHz = 0;
+    int scalarGpuOffsetGlobalMHz = 0;
+    int scalarMemOffsetP0EffMHz = 0;
+    int scalarMemOffsetGlobalEffMHz = 0;
+    unsigned int powerLimitMw = 250000;
+    bool pinActive = false;
+    unsigned int pinMinMHz = 0;
+    unsigned int pinMaxMHz = 0;
+    bool voltageLockActive = false;
+    unsigned int voltageLockUv = 0;
+    int xbarOffsetKhz = 0;
+    int xbarMsvddOffsetUv = 0;
+    int sysClkOffsetKhz = 0;
+    int videoClkOffsetKhz = 0;
+
+    // Fan and thermal physics state (integer milli-degC for determinism).
+    VirtualFanState fans[MAX_GPU_FANS] = {};
+    int ambientTempMilliC = 25000;
+    int gpuTempMilliC = 38000;
+    int loadWatts = 18;
+    unsigned int utilizationGpuPct = 4;
+    unsigned int utilizationMemPct = 6;
+    int manualBoostShiftKHz = 0; // explicit extra boost offset for deterministic tests
+
+    // Injectable driver quirks and transient faults.
+    bool memoryWipesVfTable = false;
+    bool memoryMovesTopology = false;
+    bool onePointPerBatchWrite = false;
+    bool ignoreBatchWrites = false;
+    bool ignoreVfMask[VF_NUM_POINTS] = {};
+    bool tempReadFails = false;
+    bool clockOffsetReadFails = false;
+    bool clockOffsetWriteFails = false;
+    bool memOffsetWriteFails = false;
+    bool powerReadFails = false;
+    bool powerWriteFails = false;
+    bool lockWriteRefused = false;
+    bool lockResetRefused = false;
+    bool vfStatusFails = false;
+    bool vfControlFails = false;
+    bool vfSetFails = false;
+    bool gpuLost = false;
+    bool nvapiHandleInvalidated = false;
+    int topologyVoltShiftUv = 0;
+
+    // Stability / overdrive monitoring across active transitions.
+    bool monitorOverdrive = false;
+    unsigned int safeTransitionCeilingMHz = 0;
+    OverdriveExcursion firstExcursion{};
+    int overdriveExcursionCount = 0;
+
+    // Telemetry & mutation counters for isolation / runaway assertions.
+    int peakTempMilliC = 38000;
+    unsigned long long timeAbove85CMs = 0;
+    unsigned long long timeAbove92CMs = 0;
+    int totalHardwareWrites = 0;
+    int vfWriteCount = 0;
+    int scalarGpuWriteCount = 0;
+    int scalarMemWriteCount = 0;
+    int powerWriteCount = 0;
+    int lockWriteCount = 0;
+    int fanWriteCount = 0;
+    int xbarWriteCount = 0;
+
+    void init(const SimGpuProfile& prof, int initialTempC = 38, int ambientC = 25) {
+        *this = VirtualGpuDevice{};
+        profile = prof;
+        powerLimitMw = prof.powerDefaultMw;
+        ambientTempMilliC = ambientC * 1000;
+        gpuTempMilliC = initialTempC * 1000;
+        peakTempMilliC = gpuTempMilliC;
+        for (unsigned int i = 0; i < MAX_GPU_FANS; ++i) {
+            fans[i] = VirtualFanState{};
+            fans[i].policyReadUnsupported = !prof.supportsFanPolicyApi;
+            fans[i].targetReadUnsupported = !prof.supportsFanTargetApi;
+            fans[i].rpmUnsupported = !prof.supportsFanRpmApi;
+        }
+        update_fan_kinematics();
+    }
+
+    void reset_hardware_to_stock(int newTempC = -1) {
+        std::memset(rawControlDelta, 0, sizeof(rawControlDelta));
+        scalarGpuOffsetP0MHz = 0;
+        scalarGpuOffsetGlobalMHz = 0;
+        scalarMemOffsetP0EffMHz = 0;
+        scalarMemOffsetGlobalEffMHz = 0;
+        powerLimitMw = profile.powerDefaultMw;
+        pinActive = false;
+        pinMinMHz = 0;
+        pinMaxMHz = 0;
+        voltageLockActive = false;
+        voltageLockUv = 0;
+        xbarOffsetKhz = 0;
+        xbarMsvddOffsetUv = 0;
+        sysClkOffsetKhz = 0;
+        videoClkOffsetKhz = 0;
+        for (unsigned int i = 0; i < profile.fanCount && i < MAX_GPU_FANS; ++i) {
+            fans[i].policy = NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW;
+            fans[i].targetDutyPct = 0;
+        }
+        if (newTempC >= 0) gpuTempMilliC = newTempC * 1000;
+        update_fan_kinematics();
+    }
+
+    void set_workload(int watts, unsigned int gpuUtilPct, unsigned int memUtilPct = 25) {
+        loadWatts = watts < 5 ? 5 : watts;
+        utilizationGpuPct = gpuUtilPct > 100 ? 100 : gpuUtilPct;
+        utilizationMemPct = memUtilPct > 100 ? 100 : memUtilPct;
+    }
+
+    int effective_temp_c() const { return (gpuTempMilliC + 500) / 1000; }
+
+    int compute_thermal_boost_shift_khz() const {
+        if (profile.boostKHzPerDegC == 0) return manualBoostShiftKHz;
+        const int deltaMilliC = profile.referenceTempMilliC - gpuTempMilliC;
+        long long shift = ((long long)deltaMilliC * (long long)profile.boostKHzPerDegC) / 1000LL;
+        if (shift > profile.maxColdBoostKHz) shift = profile.maxColdBoostKHz;
+        if (shift < profile.maxHotDropKHz) shift = profile.maxHotDropKHz;
+        return (int)shift + manualBoostShiftKHz;
+    }
+
+    int active_scalar_gpu_offset_mhz() const {
+        return profile.modernClockOffsetsApi ? scalarGpuOffsetP0MHz : scalarGpuOffsetGlobalMHz;
+    }
+
+    void evaluate_live_curve(VFCurvePoint* outCurve, int* outOffsetsKHz,
+                             gc_i64* outOffsetsHz = nullptr) const {
+        std::memset(outCurve, 0, sizeof(VFCurvePoint) * VF_NUM_POINTS);
+        if (outOffsetsKHz) std::memset(outOffsetsKHz, 0, sizeof(int) * VF_NUM_POINTS);
+        if (outOffsetsHz) std::memset(outOffsetsHz, 0, sizeof(gc_i64) * VF_NUM_POINTS);
+        const int boostKHz = compute_thermal_boost_shift_khz();
+        const int scalarKHz = active_scalar_gpu_offset_mhz() * 1000;
+        unsigned int runningFloorKHz = 0;
+        for (int i = 0; i < profile.pointCount && i < VF_NUM_POINTS; ++i) {
+            const int rawOffKHz = vf_graphics_offset_khz(profile.backend, rawControlDelta[i]);
+            gc_i64 rawOffHz = 0;
+            (void)vf_graphics_offset_hz(profile.backend, rawControlDelta[i], &rawOffHz);
+            int physicalOffKHz = rawOffKHz;
+            if (profile.driverFlattenTailCapKHz < 0 &&
+                physicalOffKHz < profile.driverFlattenTailCapKHz) {
+                physicalOffKHz = profile.driverFlattenTailCapKHz;
+            }
+            const unsigned int voltUv = profile.baseVoltUv[i] +
+                (unsigned int)(topologyVoltShiftUv >= 0 ? topologyVoltShiftUv : 0);
+            const int ptBoost = voltUv >= profile.boostShiftMinVoltUv ? boostKHz : 0;
+            long long effKHz = (long long)profile.stockBaseKHz[i] + ptBoost +
+                (long long)scalarKHz + physicalOffKHz;
+            if (effKHz < 135000LL) effKHz = 135000LL;
+            if (profile.boostBinStepKHz > 0) {
+                const long long step = (long long)profile.boostBinStepKHz;
+                effKHz = ((effKHz + step / 2) / step) * step;
+            }
+            unsigned int liveKHz = (unsigned int)effKHz;
+            if (liveKHz < runningFloorKHz) liveKHz = runningFloorKHz;
+            runningFloorKHz = liveKHz;
+            outCurve[i].freq_kHz = liveKHz;
+            outCurve[i].volt_uV = voltUv;
+            if (outOffsetsKHz) outOffsetsKHz[i] = rawOffKHz;
+            if (outOffsetsHz) outOffsetsHz[i] = rawOffHz;
+        }
+    }
+
+    unsigned int current_live_operating_clock_mhz() const {
+        VFCurvePoint live[VF_NUM_POINTS]{};
+        evaluate_live_curve(live, nullptr, nullptr);
+        if (profile.pointCount <= 0) return 0;
+        unsigned int peakKHz = live[profile.pointCount - 1].freq_kHz;
+        if (utilizationGpuPct < 15 && profile.pointCount > 4) {
+            peakKHz = live[2].freq_kHz;
+        }
+        unsigned int mhz = peakKHz / 1000u;
+        if (pinActive && pinMaxMHz > 0 && mhz > pinMaxMHz) mhz = pinMaxMHz;
+        if (pinActive && pinMinMHz > 0 && mhz < pinMinMHz) mhz = pinMinMHz;
+        return mhz;
+    }
+
+    void check_overdrive(unsigned int gpuIdx, const char* phase) {
+        if (!monitorOverdrive || !profile.supportsHardPin || loadWatts < 100 ||
+            safeTransitionCeilingMHz == 0) {
+            return;
+        }
+        VFCurvePoint live[VF_NUM_POINTS]{};
+        evaluate_live_curve(live, nullptr, nullptr);
+        unsigned int uncappedPeakMHz = profile.pointCount > 0
+            ? live[profile.pointCount - 1].freq_kHz / 1000u : 0u;
+        unsigned int effectivePeakMHz = uncappedPeakMHz;
+        if (pinActive && pinMaxMHz > 0 && effectivePeakMHz > pinMaxMHz) {
+            effectivePeakMHz = pinMaxMHz;
+        }
+        // Allow 30 MHz (2 Boost bins) headroom for discrete bin quantization.
+        if (effectivePeakMHz > safeTransitionCeilingMHz + 30u) {
+            ++overdriveExcursionCount;
+            if (!firstExcursion.occurred) {
+                firstExcursion.occurred = true;
+                firstExcursion.gpuIndex = gpuIdx;
+                firstExcursion.livePeakMHz = effectivePeakMHz;
+                firstExcursion.ceilingMHz = safeTransitionCeilingMHz;
+                firstExcursion.pinActive = pinActive;
+                std::snprintf(firstExcursion.phase, sizeof(firstExcursion.phase),
+                              "%s", phase ? phase : "write");
+            }
+        }
+    }
+
+    unsigned int vbios_auto_duty_pct(int tempC, bool& zeroRpmStopped) const {
+        if (profile.supportsZeroRpm) {
+            if (zeroRpmStopped) {
+                if (tempC < profile.vbiosZeroRpmStartC) return 0;
+                zeroRpmStopped = false;
+            } else if (tempC <= profile.vbiosZeroRpmStopC) {
+                zeroRpmStopped = true;
+                return 0;
+            }
+        } else {
+            zeroRpmStopped = false;
+        }
+        if (tempC <= 45) return profile.fanMinPct;
+        if (tempC >= 82) return profile.fanMaxPct;
+        const int spanT = 82 - 45;
+        const int spanD = (int)profile.fanMaxPct - (int)profile.fanMinPct;
+        int duty = (int)profile.fanMinPct + ((tempC - 45) * spanD) / spanT;
+        if (duty < (int)profile.fanMinPct) duty = (int)profile.fanMinPct;
+        if (duty > (int)profile.fanMaxPct) duty = (int)profile.fanMaxPct;
+        return (unsigned int)duty;
+    }
+
+    void update_fan_kinematics() {
+        const int tempC = effective_temp_c();
+        for (unsigned int i = 0; i < profile.fanCount && i < MAX_GPU_FANS; ++i) {
+            VirtualFanState& f = fans[i];
+            unsigned int cmdDuty = 0;
+            if (f.policy == NVML_FAN_POLICY_MANUAL) {
+                f.vbiosZeroRpmStopped = false;
+                cmdDuty = f.targetDutyPct;
+            } else {
+                cmdDuty = vbios_auto_duty_pct(tempC, f.vbiosZeroRpmStopped);
+            }
+            if (f.seized) {
+                // Real hardware quirk: NVML measured duty may still echo the
+                // intended PWM while tach RPM is 0!
+                f.measuredDutyPct = cmdDuty;
+                f.rpm = 0;
+            } else if (f.spinUpLagNextRead) {
+                f.measuredDutyPct = 0;
+                f.rpm = 0;
+            } else {
+                f.measuredDutyPct = cmdDuty;
+                f.rpm = cmdDuty == 0 ? 0u : (500u + cmdDuty * 25u);
+            }
+        }
+    }
+
+    void step_thermal(unsigned long long dtMs) {
+        if (!present || dtMs == 0) return;
+        unsigned long long remaining = dtMs;
+        while (remaining > 0) {
+            const unsigned long long stepMs = remaining > 500ull ? 500ull : remaining;
+            remaining -= stepMs;
+            update_fan_kinematics();
+
+            // Compute effective spinning fan duty fraction [0..1000] (milli-fraction).
+            long long activeCoolingFrac = 0;
+            if (profile.fanCount > 0) {
+                long long sumSpinning = 0;
+                for (unsigned int i = 0; i < profile.fanCount && i < MAX_GPU_FANS; ++i) {
+                    const VirtualFanState& f = fans[i];
+                    if (f.seized) continue;
+                    unsigned int effectiveDuty = (f.policy == NVML_FAN_POLICY_MANUAL)
+                        ? f.targetDutyPct
+                        : f.measuredDutyPct;
+                    sumSpinning += (long long)effectiveDuty * 10LL; // 0..1000
+                }
+                activeCoolingFrac = sumSpinning / (long long)profile.fanCount;
+            } else {
+                // Fanless laptop EC tracks load & temp automatically.
+                activeCoolingFrac = 750;
+            }
+
+            // Thermal conductance (mW per C above ambient).
+            const long long conductanceMwPerC =
+                (long long)profile.passiveCoolingMwPerC +
+                ((long long)profile.maxActiveCoolingMwPerC * activeCoolingFrac) / 1000LL;
+            const long long deltaMilliC = (long long)gpuTempMilliC - (long long)ambientTempMilliC;
+            const long long coolingMw = (deltaMilliC * conductanceMwPerC) / 1000LL;
+            // Apply power limit cap to effective heat input.
+            long long effectiveWatts = loadWatts;
+            const long long capWatts = (long long)(powerLimitMw / 1000u);
+            if (capWatts > 0 && effectiveWatts > capWatts) effectiveWatts = capWatts;
+            const long long netMw = effectiveWatts * 1000LL - coolingMw;
+            // dT (milli-C) = (netMw * stepMs) / thermalMassMjPerC.
+            const long long mass = profile.thermalMassMjPerC > 1000 ? profile.thermalMassMjPerC : 100000;
+            const long long dMilliC = (netMw * (long long)stepMs) / mass;
+            gpuTempMilliC += (int)dMilliC;
+            if (gpuTempMilliC < ambientTempMilliC) gpuTempMilliC = ambientTempMilliC;
+            if (gpuTempMilliC > 115000) gpuTempMilliC = 115000;
+            if (gpuTempMilliC > peakTempMilliC) peakTempMilliC = gpuTempMilliC;
+            if (gpuTempMilliC >= 85000) timeAbove85CMs += stepMs;
+            if (gpuTempMilliC >= 92000) timeAbove92CMs += stepMs;
+        }
+        update_fan_kinematics();
+    }
+
+    bool all_fans_auto_or_emergency() const {
+        if (profile.fanCount == 0 || profile.fanCountRefused) return true;
+        for (unsigned int i = 0; i < profile.fanCount && i < MAX_GPU_FANS; ++i) {
+            if (fans[i].policy == NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW) continue;
+            if (fans[i].policy == NVML_FAN_POLICY_MANUAL &&
+                fans[i].targetDutyPct >= profile.fanMaxPct) continue;
+            return false;
+        }
+        return true;
+    }
+
+    bool all_fans_auto() const {
+        if (profile.fanCount == 0 || profile.fanCountRefused) return true;
+        for (unsigned int i = 0; i < profile.fanCount && i < MAX_GPU_FANS; ++i) {
+            if (fans[i].policy != NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW) return false;
+        }
+        return true;
+    }
+};
+
+// Dynamic lock-order & VEH safety oracle. Tracks acquired locks on the current
+// thread and asserts strict lock order + zero driver/disk calls under LOCK_APP.
+enum SimLockId : int {
+    SIM_LOCK_DISPATCH = 1,
+    SIM_LOCK_RUNTIME = 2,
+    SIM_LOCK_CONFIG = 3,
+    SIM_LOCK_APP = 4,
+    SIM_LOCK_FAN_WAKE = 5,
+    SIM_LOCK_UPDATE_STATE = 6,
+};
+
+struct LockOrderOracle {
+    int stack[16] = {};
+    int depth = 0;
+    int inversionCount = 0;
+    int driverCallUnderAppLockCount = 0;
+    int diskIoUnderAppLockCount = 0;
+    char firstViolation[192] = {};
+
+    void reset() { *this = LockOrderOracle{}; }
+
+    void note_violation(const char* msg) {
+        if (!firstViolation[0] && msg) {
+            std::snprintf(firstViolation, sizeof(firstViolation), "%s", msg);
+        }
+    }
+
+    void acquire(SimLockId id) {
+        for (int i = 0; i < depth; ++i) {
+            if (stack[i] == (int)id) {
+                // Re-entrant acquisition of the same lock is allowed for CS/mutex.
+                if (depth < 16) stack[depth++] = (int)id;
+                return;
+            }
+            // Enforce strict hierarchy: DISPATCH < RUNTIME < CONFIG < APP < FAN_WAKE.
+            if (stack[i] > (int)id) {
+                ++inversionCount;
+                char buf[192] = {};
+                std::snprintf(buf, sizeof(buf),
+                              "lock-order inversion: acquiring lock %d while holding lock %d",
+                              (int)id, stack[i]);
+                note_violation(buf);
+            }
+        }
+        if (depth < 16) stack[depth++] = (int)id;
+    }
+
+    void release(SimLockId id) {
+        for (int i = depth - 1; i >= 0; --i) {
+            if (stack[i] == (int)id) {
+                for (int j = i; j + 1 < depth; ++j) stack[j] = stack[j + 1];
+                --depth;
+                return;
+            }
+        }
+    }
+
+    bool holding(SimLockId id) const {
+        for (int i = 0; i < depth; ++i) {
+            if (stack[i] == (int)id) return true;
+        }
+        return false;
+    }
+
+    void check_driver_call(const char* apiName) {
+        if (holding(SIM_LOCK_APP)) {
+            ++driverCallUnderAppLockCount;
+            char buf[192] = {};
+            std::snprintf(buf, sizeof(buf),
+                          "VEH safety violation: driver call '%s' while holding appLock",
+                          apiName ? apiName : "?");
+            note_violation(buf);
+        }
+    }
+
+    void check_disk_io(const char* opName) {
+        if (holding(SIM_LOCK_APP)) {
+            ++diskIoUnderAppLockCount;
+            char buf[192] = {};
+            std::snprintf(buf, sizeof(buf),
+                          "blocking I/O violation: disk op '%s' while holding appLock",
+                          opName ? opName : "?");
+            note_violation(buf);
+        }
+    }
+};
+
+struct VirtualOsWorld {
+    // Hardware bus.
+    VirtualGpuDevice gpus[MAX_GPU_ADAPTERS] = {};
+    unsigned int gpuCount = 0;
+    unsigned int nvmlOrder[MAX_GPU_ADAPTERS] = {};
+    unsigned int nvapiOrder[MAX_GPU_ADAPTERS] = {};
+
+    // Driver DLL state.
+    bool nvmlInstalled = true;
+    bool nvapiInstalled = true;
+    int nvmlInitRefs = 0;
+    bool nvmlForceUninitialized = false;
+    bool nvapiInitialized = false;
+    bool nvapiSessionLost = false;
+    bool vehFaultOnNextNvml = false;
+    int vehFaultsTriggered = 0;
+    unsigned int driverVersionMs = 0x00200000u; // 32.0
+    unsigned int driverVersionLs = 0x000F17CEu; // .15.6094
+    char driverVersionText[64] = "572.60";
+
+    // Virtual clocks & boot identity.
+    unsigned long long monotonicMs = 100000ull;
+    unsigned long long boottimeMs = 100000ull;
+    unsigned long long bootGeneration = 1ull;
+    char bootId[64] = "sim-boot-0001";
+
+    LockOrderOracle lockOracle{};
+
+    void reset() {
+        gpuCount = 0;
+        for (unsigned int i = 0; i < MAX_GPU_ADAPTERS; ++i) {
+            gpus[i] = VirtualGpuDevice{};
+            nvmlOrder[i] = i;
+            nvapiOrder[i] = i;
+        }
+        nvmlInstalled = true;
+        nvapiInstalled = true;
+        nvmlInitRefs = 0;
+        nvmlForceUninitialized = false;
+        nvapiInitialized = false;
+        nvapiSessionLost = false;
+        vehFaultOnNextNvml = false;
+        vehFaultsTriggered = 0;
+        driverVersionMs = 0x00200000u;
+        driverVersionLs = 0x000F17CEu;
+        std::snprintf(driverVersionText, sizeof(driverVersionText), "%s", "572.60");
+        monotonicMs = 100000ull;
+        boottimeMs = 100000ull;
+        bootGeneration = 1ull;
+        std::snprintf(bootId, sizeof(bootId), "sim-boot-%04llu", bootGeneration);
+        lockOracle.reset();
+    }
+
+    unsigned int add_gpu(const SimGpuProfile& prof, int initialTempC = 38, int ambientC = 25) {
+        if (gpuCount >= MAX_GPU_ADAPTERS) return MAX_GPU_ADAPTERS;
+        const unsigned int idx = gpuCount++;
+        gpus[idx].init(prof, initialTempC, ambientC);
+        nvmlOrder[idx] = idx;
+        nvapiOrder[idx] = idx;
+        return idx;
+    }
+
+    void advance_time(unsigned long long dtMs) {
+        monotonicMs += dtMs;
+        boottimeMs += dtMs;
+        for (unsigned int i = 0; i < gpuCount; ++i) {
+            gpus[i].step_thermal(dtMs);
+        }
+    }
+
+    // Standby / suspend: boottime advances while monotonic stops; hardware
+    // optionally resets to stock at the chosen wake temperature.
+    void suspend_for(unsigned long long sleepMs, int wakeTempC = 30,
+                     bool hardwareResetsToStock = true) {
+        boottimeMs += sleepMs;
+        for (unsigned int i = 0; i < gpuCount; ++i) {
+            if (!gpus[i].present) continue;
+            if (hardwareResetsToStock) {
+                gpus[i].reset_hardware_to_stock(wakeTempC);
+            } else if (wakeTempC >= 0) {
+                gpus[i].gpuTempMilliC = wakeTempC * 1000;
+                gpus[i].update_fan_kinematics();
+            }
+        }
+    }
+
+    // Machine reboot: advances bootGeneration / bootId and resets GPU hardware
+    // to stock at bootTempC (supports cold boot 15C and hot reboot 82C).
+    void reboot(int bootTempC = 35, int ambientC = 25) {
+        ++bootGeneration;
+        std::snprintf(bootId, sizeof(bootId), "sim-boot-%04llu", bootGeneration);
+        monotonicMs = 10000ull;
+        boottimeMs = 10000ull;
+        nvmlInitRefs = 0;
+        nvapiInitialized = false;
+        nvapiSessionLost = false;
+        for (unsigned int i = 0; i < gpuCount; ++i) {
+            gpus[i].ambientTempMilliC = ambientC * 1000;
+            gpus[i].reset_hardware_to_stock(bootTempC);
+            gpus[i].gpuLost = false;
+            gpus[i].nvapiHandleInvalidated = false;
+        }
+    }
+
+    void upgrade_driver(unsigned int newLs, const char* versionText,
+                        int stockShiftKHz = 0, bool resetHardware = true) {
+        driverVersionLs = newLs;
+        std::snprintf(driverVersionText, sizeof(driverVersionText), "%s",
+                      versionText ? versionText : "580.00");
+        nvmlInstalled = true;
+        nvapiInstalled = true;
+        nvmlInitRefs = 0;
+        nvapiInitialized = false;
+        nvapiSessionLost = false;
+        for (unsigned int i = 0; i < gpuCount; ++i) {
+            if (stockShiftKHz != 0) {
+                for (int pt = 0; pt < gpus[i].profile.pointCount && pt < VF_NUM_POINTS; ++pt) {
+                    long long f = (long long)gpus[i].profile.stockBaseKHz[pt] + stockShiftKHz;
+                    if (f < 210000LL) f = 210000LL;
+                    gpus[i].profile.stockBaseKHz[pt] = (unsigned int)f;
+                }
+            }
+            if (resetHardware) gpus[i].reset_hardware_to_stock(-1);
+            gpus[i].gpuLost = false;
+            gpus[i].nvapiHandleInvalidated = false;
+        }
+    }
+
+    // Lookup physical GPU index from opaque NVML/NvAPI handles (encoded as 1-based).
+    VirtualGpuDevice* gpu_from_handle(void* h, unsigned int* idxOut = nullptr) {
+        const uintptr_t raw = reinterpret_cast<uintptr_t>(h);
+        if (raw == 0 || raw > gpuCount) return nullptr;
+        const unsigned int idx = (unsigned int)(raw - 1u);
+        if (idxOut) *idxOut = idx;
+        return &gpus[idx];
+    }
+
+    static void* handle_for_gpu(unsigned int idx) {
+        return reinterpret_cast<void*>(static_cast<uintptr_t>(idx + 1u));
+    }
+
+    unsigned int visible_nvml_count() const {
+        unsigned int n = 0;
+        for (unsigned int i = 0; i < gpuCount; ++i) {
+            if (gpus[nvmlOrder[i]].present) ++n;
+        }
+        return n;
+    }
+
+    VirtualGpuDevice* visible_nvml_gpu(unsigned int logicalIdx, unsigned int* physIdxOut = nullptr) {
+        unsigned int seen = 0;
+        for (unsigned int i = 0; i < gpuCount; ++i) {
+            const unsigned int phys = nvmlOrder[i];
+            if (!gpus[phys].present) continue;
+            if (seen == logicalIdx) {
+                if (physIdxOut) *physIdxOut = phys;
+                return &gpus[phys];
+            }
+            ++seen;
+        }
+        return nullptr;
+    }
+
+    VirtualGpuDevice* visible_nvapi_gpu(unsigned int logicalIdx, unsigned int* physIdxOut = nullptr) {
+        unsigned int seen = 0;
+        for (unsigned int i = 0; i < gpuCount; ++i) {
+            const unsigned int phys = nvapiOrder[i];
+            if (!gpus[phys].present) continue;
+            if (seen == logicalIdx) {
+                if (physIdxOut) *physIdxOut = phys;
+                return &gpus[phys];
+            }
+            ++seen;
+        }
+        return nullptr;
+    }
+};
+
+// Active world pointer for C-ABI NVML/NvAPI callbacks.
+inline VirtualOsWorld*& active_world() {
+    static VirtualOsWorld* world = nullptr;
+    return world;
+}
+
+}  // namespace gc_sim
+
+#endif  // GREEN_CURVE_TESTS_SIM_VIRTUAL_WORLD_H
