@@ -165,7 +165,20 @@ static bool linux_backend_set_curve_fan_percent(LinuxGpuState*, unsigned int dut
     lastDuty = (int)duty;
     return true;
 }
+#include "fan_emergency_handback_policy.h"
 static bool linux_backend_set_fan_auto(LinuxGpuState*) { return !autoRefused; }
+static bool linux_backend_emergency_fan_handback(LinuxGpuState* gpu, FanEmergencyHandbackReport* out) {
+    const bool autoOk = linux_backend_set_fan_auto(gpu);
+    FanEmergencyHandbackReport rep = {};
+    if (autoOk) {
+        rep.outcome = FAN_HANDBACK_OUTCOME_VERIFIED_AUTO;
+    } else {
+        const bool emgOk = linux_backend_set_curve_fan_percent(gpu, (unsigned int)FAN_RUNTIME_EMERGENCY_PERCENT);
+        rep.outcome = emgOk ? FAN_HANDBACK_OUTCOME_EMERGENCY_COOLING : FAN_HANDBACK_OUTCOME_FAILED;
+    }
+    if (out) *out = rep;
+    return autoOk;
+}
 static bool linux_backend_fans_are_auto(LinuxGpuState*) { return false; }
 static bool daemon_fan_ownership_resume_deferred_handback(LinuxGpuController& ctl) {
     if (!ctl.fanOwnershipHandbackDeferred) return false;

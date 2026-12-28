@@ -9,37 +9,52 @@
 // ownership and stop the fan worker (service_disable_automatic_restore).
 // Without this handback, an active manual curve or fixed duty would stay
 // stranded on the GPU with no worker left to adjust it as load rises.
-static void service_release_owned_fan_on_write_failure(const char* origin) {
+// Returns true when unresolved or emergency manual fan ownership remains and
+// the caller MUST keep ownership/fault records instead of clearing intent.
+static bool service_release_owned_fan_on_write_failure(const char* origin) {
     const bool running = g_app.fanCurveRuntimeActive || g_app.fanFixedRuntimeActive;
     const bool ownedNonAuto = service_owned_fan_is_non_auto();
-    if (!running && !ownedNonAuto) return;
+    if (!running && !ownedNonAuto) return false;
     const char* where = (origin && origin[0]) ? origin : "failed apply";
     if (g_app.deviceRemoved || nvml_crash_recovery_active()) {
         debug_log("apply failure fan handback: skipping NVML release during %s"
                   " (deviceRemoved=%d crashRecovery=%d)\n",
             where, g_app.deviceRemoved ? 1 : 0,
             nvml_crash_recovery_active() ? 1 : 0);
-        return;
+        return false;
     }
+    // Cover recovery NVML calls under the hardware wedge watchdog even when no
+    // fan worker is running to provide incidental heartbeat coverage.
+    ServiceHardwareWorkScope hardwareWork("failed-apply fan handback");
+    FanEmergencyHandbackReport report = {};
     char fanDetail[192] = {};
-    if (service_reset_fan_to_driver(fanDetail, sizeof(fanDetail))) {
+    const bool autoVerified = nvml_emergency_fan_handback(
+        &report, fanDetail, sizeof(fanDetail));
+    stop_fan_curve_runtime();
+    if (autoVerified) {
+        EnterCriticalSection(&g_appLock);
+        g_app.activeFanMode = FAN_MODE_AUTO;
+        g_app.activeFanFixedPercent = 0;
+        LeaveCriticalSection(&g_appLock);
         populate_control_state(&g_serviceControlState);
         g_serviceControlStateValid = true;
-        debug_log("apply failure fan handback: returned owned manual fan to driver Auto (%s)\n",
-            where);
-        return;
+        debug_log("apply failure fan handback: returned owned manual fan to driver Auto (%s; %s)\n",
+            where, fanDetail[0] ? fanDetail : "verified");
+        return false;
     }
-    char emergencyDetail[192] = {};
-    const bool emergencyOk = nvml_set_fan_manual(FAN_RUNTIME_EMERGENCY_PERCENT,
-        nullptr, emergencyDetail, sizeof(emergencyDetail));
-    stop_fan_curve_runtime();
+    ServiceFanFault fault = {};
+    fault.kind = SERVICE_FAN_FAULT_REPEATED_FAILURES;
+    fault.handback = fan_emergency_handback_to_wire(report.outcome);
+    fault.serial = 1;
+    set_message(fault.detail, sizeof(fault.detail), "%s; %s",
+        report.summary[0] ? report.summary : "emergency handback incomplete", where);
+    service_fan_runtime_handback_publish(&fault);
     populate_control_state(&g_serviceControlState);
     g_serviceControlStateValid = true;
-    debug_log("apply failure fan handback: driver Auto failed during %s (%s);"
-              " emergency %d%% ok=%d (%s)\n",
-        where, fanDetail[0] ? fanDetail : "unknown",
-        FAN_RUNTIME_EMERGENCY_PERCENT, emergencyOk ? 1 : 0,
-        emergencyDetail[0] ? emergencyDetail : "none");
+    debug_log("apply failure fan handback: incomplete Auto during %s outcome=%s %s\n",
+        where, fan_emergency_handback_outcome_name(report.outcome),
+        report.summary[0] ? report.summary : "none");
+    return true;
 }
 
 // A failed automatic hardware write: the reducer locks out, the cause is
@@ -53,9 +68,11 @@ static void service_lifecycle_latch_write_failure(ServiceLifecycleTrigger trigge
     service_lifecycle_reduce_locked(&lockout);
     LeaveCriticalSection(&g_appLock);
     service_auto_apply_failure_record(trigger, detail);
-    service_release_owned_fan_on_write_failure(context);
+    const bool keepEmergencyOwnership =
+        service_release_owned_fan_on_write_failure(context);
     service_disable_automatic_restore(
-        SERVICE_AUTO_RESTORE_LOCKOUT_AUTOMATIC_APPLY_FAILED, context);
+        SERVICE_AUTO_RESTORE_LOCKOUT_AUTOMATIC_APPLY_FAILED, context,
+        false, keepEmergencyOwnership);
 }
 
 static bool service_lifecycle_pending_logon_snapshot(

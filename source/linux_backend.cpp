@@ -12,6 +12,7 @@
 #include "vf_backends.h"
 #include "fan_curve.h"
 #include "fan_runtime_policy.h"
+#include "fan_emergency_handback_policy.h"
 #include "linux_curve_targets.h"
 // service_request_replaces_lock_domain() plus the F-APPLY-CEILING decision the
 // apply transaction shares with Windows.

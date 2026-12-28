@@ -1,0 +1,273 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 aufkrawall
+// SPDX-License-Identifier: MIT
+//
+// Shared, platform-neutral emergency fan handback policy.
+//
+// Ordinary manual fan writes (nvml_set_fan_manual) are transactional: they
+// abort on the first failing fan and roll back earlier fans.  Emergency
+// cooling handback has the opposite requirement — one fan refusing Auto or
+// refusing manual duty must NEVER prevent other controllable fans from
+// reaching driver Auto or maximum cooling, and must NEVER roll back a fan
+// that already achieved a safe state.
+//
+// Outcomes distinguish verified Auto, verified emergency cooling, partial
+// protection, failed handback, and unknown/unverified state so neither the
+// Windows service nor the Linux daemon ever silently claims an unresolved
+// manual fan was handed back cleanly.
+
+#ifndef GREEN_CURVE_FAN_EMERGENCY_HANDBACK_POLICY_H
+#define GREEN_CURVE_FAN_EMERGENCY_HANDBACK_POLICY_H
+
+#include "fan_curve.h"
+#include "fan_runtime_policy.h"
+#include "service_protocol.h"
+
+#include <stdio.h>
+#include <string.h>
+
+enum FanHandbackPerFanState : unsigned char {
+    FAN_HANDBACK_FAN_UNVISITED = 0,
+    FAN_HANDBACK_FAN_VERIFIED_AUTO = 1,
+    FAN_HANDBACK_FAN_VERIFIED_EMERGENCY = 2,
+    FAN_HANDBACK_FAN_FAILED = 3,
+    FAN_HANDBACK_FAN_UNKNOWN = 4,
+};
+
+enum FanEmergencyHandbackOutcome : unsigned char {
+    FAN_HANDBACK_OUTCOME_ABSENT = 0,
+    FAN_HANDBACK_OUTCOME_VERIFIED_AUTO = 1,
+    FAN_HANDBACK_OUTCOME_EMERGENCY_COOLING = 2,
+    FAN_HANDBACK_OUTCOME_PARTIAL = 3,
+    FAN_HANDBACK_OUTCOME_FAILED = 4,
+    FAN_HANDBACK_OUTCOME_UNKNOWN = 5,
+};
+
+struct FanHandbackReadResult {
+    bool readOk;
+    bool policyKnown;
+    bool policyUnsupported;
+    bool isAuto;
+    bool isManual;
+    bool targetKnown;
+    int targetPct;
+    bool measuredKnown;
+    int measuredPct;
+};
+
+struct FanEmergencyHandbackReport {
+    FanEmergencyHandbackOutcome outcome;
+    unsigned int fanCount;
+    unsigned int autoVerifiedCount;
+    unsigned int emergencyVerifiedCount;
+    unsigned int failedCount;
+    unsigned int unknownCount;
+    int emergencyPercent;
+    bool autoAcceptedWithoutPolicyReadback;
+    FanHandbackPerFanState perFan[MAX_GPU_FANS];
+    char summary[192];
+};
+
+static inline const char* fan_emergency_handback_outcome_name(
+    FanEmergencyHandbackOutcome outcome) {
+    switch (outcome) {
+        case FAN_HANDBACK_OUTCOME_ABSENT: return "absent";
+        case FAN_HANDBACK_OUTCOME_VERIFIED_AUTO: return "verified-auto";
+        case FAN_HANDBACK_OUTCOME_EMERGENCY_COOLING: return "emergency-cooling";
+        case FAN_HANDBACK_OUTCOME_PARTIAL: return "partial";
+        case FAN_HANDBACK_OUTCOME_FAILED: return "failed";
+        case FAN_HANDBACK_OUTCOME_UNKNOWN: return "unknown";
+    }
+    return "unknown";
+}
+
+static inline bool fan_emergency_handback_is_fully_auto(
+    FanEmergencyHandbackOutcome outcome) {
+    return outcome == FAN_HANDBACK_OUTCOME_ABSENT ||
+           outcome == FAN_HANDBACK_OUTCOME_VERIFIED_AUTO;
+}
+
+static inline bool fan_emergency_handback_is_safe(
+    FanEmergencyHandbackOutcome outcome) {
+    return outcome == FAN_HANDBACK_OUTCOME_ABSENT ||
+           outcome == FAN_HANDBACK_OUTCOME_VERIFIED_AUTO ||
+           outcome == FAN_HANDBACK_OUTCOME_EMERGENCY_COOLING;
+}
+
+static inline bool fan_emergency_handback_keeps_ownership(
+    FanEmergencyHandbackOutcome outcome) {
+    return !fan_emergency_handback_is_fully_auto(outcome);
+}
+
+static inline gc_u8 fan_emergency_handback_to_wire(
+    FanEmergencyHandbackOutcome outcome) {
+    switch (outcome) {
+        case FAN_HANDBACK_OUTCOME_ABSENT:
+        case FAN_HANDBACK_OUTCOME_VERIFIED_AUTO:
+            return (gc_u8)SERVICE_FAN_HANDBACK_DRIVER_AUTO;
+        case FAN_HANDBACK_OUTCOME_EMERGENCY_COOLING:
+            return (gc_u8)SERVICE_FAN_HANDBACK_EMERGENCY_MAX;
+        case FAN_HANDBACK_OUTCOME_PARTIAL:
+        case FAN_HANDBACK_OUTCOME_FAILED:
+        case FAN_HANDBACK_OUTCOME_UNKNOWN:
+            return (gc_u8)SERVICE_FAN_HANDBACK_FAILED;
+    }
+    return (gc_u8)SERVICE_FAN_HANDBACK_FAILED;
+}
+
+// Single bounded pass:
+//   1. Attempt driver Auto independently on every fan; never abort on error.
+//   2. Read back every fan; lock in verified Auto (and Auto when policy
+//      readback is unsupported and Auto write succeeded).
+//   3. For every fan NOT in a verified Auto state, independently attempt
+//      emergency cooling (FAN_RUNTIME_EMERGENCY_PERCENT clamped to driver
+//      [minPct, maxPct]). Never abort on error; never roll back any fan.
+//   4. Read back those fans and classify each as AUTO, EMERGENCY, FAILED, or
+//      UNKNOWN.
+// Callbacks:
+//   tryAuto(unsigned int fan) -> bool (true if driver accepted Auto write)
+//   tryEmergency(unsigned int fan, int pct) -> bool (true if accepted write)
+//   readFan(unsigned int fan) -> FanHandbackReadResult
+template <typename TryAuto, typename TryEmergency, typename ReadFan>
+static inline FanEmergencyHandbackReport fan_emergency_handback_execute(
+    unsigned int fanCount,
+    int minPct,
+    int maxPct,
+    bool rangeKnown,
+    TryAuto&& tryAuto,
+    TryEmergency&& tryEmergency,
+    ReadFan&& readFan) {
+    FanEmergencyHandbackReport report = {};
+    report.emergencyPercent = fan_manual_effective_percent(
+        FAN_RUNTIME_EMERGENCY_PERCENT, minPct, maxPct, rangeKnown);
+    if (fanCount == 0) {
+        report.outcome = FAN_HANDBACK_OUTCOME_ABSENT;
+        snprintf(report.summary, sizeof(report.summary), "no controllable fans");
+        return report;
+    }
+    if (fanCount > MAX_GPU_FANS) fanCount = MAX_GPU_FANS;
+    report.fanCount = fanCount;
+
+    bool autoWriteOk[MAX_GPU_FANS] = {};
+    bool emergencyWriteAttempted[MAX_GPU_FANS] = {};
+    bool emergencyWriteOk[MAX_GPU_FANS] = {};
+    bool acceptedUnsupportedAuto[MAX_GPU_FANS] = {};
+    bool allPolicyUnsupported = true;
+
+    for (unsigned int f = 0; f < fanCount; ++f) {
+        autoWriteOk[f] = tryAuto(f);
+    }
+
+    for (unsigned int f = 0; f < fanCount; ++f) {
+        const FanHandbackReadResult rd = readFan(f);
+        if (rd.readOk && rd.policyKnown && rd.isAuto) {
+            report.perFan[f] = FAN_HANDBACK_FAN_VERIFIED_AUTO;
+            allPolicyUnsupported = false;
+        } else if (rd.readOk && rd.policyUnsupported && autoWriteOk[f]) {
+            acceptedUnsupportedAuto[f] = true;
+            report.perFan[f] = FAN_HANDBACK_FAN_VERIFIED_AUTO;
+        } else {
+            if (!rd.readOk || !rd.policyUnsupported) allPolicyUnsupported = false;
+        }
+    }
+
+    for (unsigned int f = 0; f < fanCount; ++f) {
+        if (report.perFan[f] == FAN_HANDBACK_FAN_VERIFIED_AUTO) continue;
+        emergencyWriteAttempted[f] = true;
+        emergencyWriteOk[f] = tryEmergency(f, report.emergencyPercent);
+    }
+
+    for (unsigned int f = 0; f < fanCount; ++f) {
+        if (!emergencyWriteAttempted[f]) continue;
+        const FanHandbackReadResult rd = readFan(f);
+        if (rd.readOk && rd.policyKnown && rd.isAuto) {
+            report.perFan[f] = FAN_HANDBACK_FAN_VERIFIED_AUTO;
+        } else if (rd.readOk && rd.policyUnsupported && autoWriteOk[f]) {
+            report.perFan[f] = FAN_HANDBACK_FAN_VERIFIED_AUTO;
+            acceptedUnsupportedAuto[f] = true;
+        } else if (rd.readOk &&
+                   (!rd.policyKnown || rd.isManual) &&
+                   fan_manual_write_confirmed(
+                       report.emergencyPercent,
+                       rd.measuredKnown ? rd.measuredPct : 0,
+                       rd.targetPct, rd.targetKnown)) {
+            report.perFan[f] = FAN_HANDBACK_FAN_VERIFIED_EMERGENCY;
+        } else if (!emergencyWriteOk[f]) {
+            report.perFan[f] = FAN_HANDBACK_FAN_FAILED;
+        } else {
+            report.perFan[f] = FAN_HANDBACK_FAN_UNKNOWN;
+        }
+    }
+
+    bool anyUnsupportedAccepted = false;
+    for (unsigned int f = 0; f < fanCount; ++f) {
+        if (acceptedUnsupportedAuto[f]) anyUnsupportedAccepted = true;
+        switch (report.perFan[f]) {
+            case FAN_HANDBACK_FAN_VERIFIED_AUTO:
+                ++report.autoVerifiedCount;
+                break;
+            case FAN_HANDBACK_FAN_VERIFIED_EMERGENCY:
+                ++report.emergencyVerifiedCount;
+                break;
+            case FAN_HANDBACK_FAN_FAILED:
+                ++report.failedCount;
+                break;
+            case FAN_HANDBACK_FAN_UNKNOWN:
+            case FAN_HANDBACK_FAN_UNVISITED:
+            default:
+                ++report.unknownCount;
+                break;
+        }
+    }
+    report.autoAcceptedWithoutPolicyReadback =
+        anyUnsupportedAccepted && allPolicyUnsupported;
+
+    if (report.failedCount == 0 && report.unknownCount == 0) {
+        report.outcome = report.emergencyVerifiedCount > 0
+            ? FAN_HANDBACK_OUTCOME_EMERGENCY_COOLING
+            : FAN_HANDBACK_OUTCOME_VERIFIED_AUTO;
+    } else if (report.autoVerifiedCount + report.emergencyVerifiedCount > 0) {
+        report.outcome = FAN_HANDBACK_OUTCOME_PARTIAL;
+    } else if (report.failedCount > 0) {
+        report.outcome = FAN_HANDBACK_OUTCOME_FAILED;
+    } else {
+        report.outcome = FAN_HANDBACK_OUTCOME_UNKNOWN;
+    }
+
+    size_t pos = 0;
+    int n = snprintf(report.summary, sizeof(report.summary),
+                     "auto=%u/%u emg=%u/%u fail=%u unk=%u (emg=%d%%)",
+                     report.autoVerifiedCount, report.fanCount,
+                     report.emergencyVerifiedCount, report.fanCount,
+                     report.failedCount, report.unknownCount,
+                     report.emergencyPercent);
+    if (n > 0) pos = (size_t)n < sizeof(report.summary) ? (size_t)n : sizeof(report.summary) - 1;
+    unsigned int listed = 0;
+    for (unsigned int f = 0; f < fanCount && pos + 16 < sizeof(report.summary); ++f) {
+        if (report.perFan[f] == FAN_HANDBACK_FAN_VERIFIED_AUTO ||
+            report.perFan[f] == FAN_HANDBACK_FAN_VERIFIED_EMERGENCY)
+            continue;
+        if (listed >= 4) {
+            int more = snprintf(report.summary + pos, sizeof(report.summary) - pos, " ...");
+            if (more > 0) pos += (size_t)more < sizeof(report.summary) - pos
+                ? (size_t)more : sizeof(report.summary) - pos - 1;
+            break;
+        }
+        const char* tag = report.perFan[f] == FAN_HANDBACK_FAN_FAILED
+            ? (autoWriteOk[f] ? "emg-fail" : "auto+emg-fail")
+            : "unverified";
+        int part = snprintf(report.summary + pos, sizeof(report.summary) - pos,
+                            "%sf%u:%s", listed == 0 ? " [" : ",", f + 1u, tag);
+        if (part > 0) {
+            size_t avail = sizeof(report.summary) - pos - 1;
+            pos += (size_t)part < avail ? (size_t)part : avail;
+        }
+        ++listed;
+    }
+    if (listed > 0 && pos + 1 < sizeof(report.summary)) {
+        report.summary[pos++] = ']';
+        report.summary[pos] = '\0';
+    }
+    return report;
+}
+
+#endif // GREEN_CURVE_FAN_EMERGENCY_HANDBACK_POLICY_H

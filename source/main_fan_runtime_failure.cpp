@@ -95,20 +95,19 @@ static void escalate_fan_runtime_handback(const FanRuntimeHandbackCause* cause) 
     debug_log("fan runtime escalation: cause=%s failures=%u; handing the fan back to the driver"
               " (outside g_appLock, thread=%lu): %s\n",
         gc_fan_fault_kind_name(kind), failures, GetCurrentThreadId(), summary);
-    char autoDetail[128] = {};
-    bool autoRestored = nvml_set_fan_auto(autoDetail, sizeof(autoDetail));
-    bool emergencyOk = false;
-    char emergencyDetail[128] = {};
+    FanEmergencyHandbackReport report = {};
+    char fanDetail[192] = {};
+    bool autoRestored = false;
+    {
+        ServiceHardwareWorkScope hardwareWork("fan runtime handback");
+        autoRestored = nvml_emergency_fan_handback(&report, fanDetail, sizeof(fanDetail));
+    }
+    const bool emergencySafe = !autoRestored &&
+        report.outcome == FAN_HANDBACK_OUTCOME_EMERGENCY_COOLING;
     if (!autoRestored) {
-        emergencyOk = nvml_set_fan_manual(FAN_RUNTIME_EMERGENCY_PERCENT, nullptr,
-            emergencyDetail, sizeof(emergencyDetail));
-        if (emergencyOk) {
-            debug_log("fan runtime failure emergency: set fan to %d%% after auto-restore failed\n",
-                FAN_RUNTIME_EMERGENCY_PERCENT);
-        } else {
-            debug_log("fan runtime failure emergency: could not set fan to %d%% after auto-restore failed: %s\n",
-                FAN_RUNTIME_EMERGENCY_PERCENT, emergencyDetail);
-        }
+        debug_log("fan runtime failure emergency: outcome=%s %s\n",
+            fan_emergency_handback_outcome_name(report.outcome),
+            report.summary[0] ? report.summary : fanDetail);
     }
     // In the service this may be the fan worker stopping itself; that is a
     // signal, not a join (stop_service_fan_runtime_thread).
@@ -124,27 +123,34 @@ static void escalate_fan_runtime_handback(const FanRuntimeHandbackCause* cause) 
 
     ServiceFanFault fault = {};
     fault.kind = kind;
-    fault.handback = autoRestored ? SERVICE_FAN_HANDBACK_DRIVER_AUTO
-        : emergencyOk ? SERVICE_FAN_HANDBACK_EMERGENCY_MAX : SERVICE_FAN_HANDBACK_FAILED;
+    fault.handback = fan_emergency_handback_to_wire(report.outcome);
     if (kind == SERVICE_FAN_FAULT_STALL && cause) {
         fault.fanIndex = cause->fanIndex < MAX_GPU_FANS ? cause->fanIndex : 0;
         fault.commandedPercent = (gc_u32)clamp_percent(cause->commandedPercent);
         fault.stalledForMs = cause->stalledForMs > 0xFFFFFFFFull
             ? 0xFFFFFFFFu : (gc_u32)cause->stalledForMs;
     }
-    StringCchCopyA(fault.detail, ARRAY_COUNT(fault.detail), summary);
+    if (!autoRestored && report.summary[0]) {
+        // Put the compact per-fan handback summary first so the 104-byte wire
+        // detail never truncates the failing fan tag (e.g. [f3:auto+emg-fail]).
+        set_message(fault.detail, sizeof(fault.detail), "%s; %s",
+            report.summary, summary);
+    } else {
+        StringCchCopyA(fault.detail, ARRAY_COUNT(fault.detail), summary);
+    }
     fault.serial = 1;  // the service numbers its own records
     if (app_is_service_process()) service_fan_runtime_handback_publish(&fault);
 
     char reportDetails[768] = {};
     if (autoRestored) {
         set_message(reportDetails, sizeof(reportDetails), "%s. Driver auto fan restored%s%s%s.",
-            summary, autoDetail[0] ? " (" : "", autoDetail, autoDetail[0] ? ")" : "");
+            summary, fanDetail[0] ? " (" : "", fanDetail, fanDetail[0] ? ")" : "");
     } else {
         set_message(reportDetails, sizeof(reportDetails),
-            "%s. Attempt to restore driver auto fan failed%s%s. %s",
-            summary, autoDetail[0] ? ": " : "", autoDetail,
-            emergencyOk ? "Fan forced to 100%." : "Forcing the fan to 100% also failed.");
+            "%s. Attempt to restore driver auto fan did not fully succeed (%s). %s",
+            summary, report.summary[0] ? report.summary : fanDetail,
+            emergencySafe ? "All remaining controllable fans forced to emergency duty."
+                          : "Emergency fan cooling could not be confirmed on all fans.");
     }
     char logErr[256] = {};
     if (!write_error_report_log(

@@ -7,6 +7,7 @@
 #include "control_readback_policy.h"
 #include "memory_offset_units.h"
 #include "ownership_handback_policy.h"
+#include "fan_emergency_handback_policy.h"
 #include <cstdio>
 #include <cstring>
 
@@ -85,6 +86,10 @@ static void stop_fan_curve_runtime() {}
 static bool app_is_service_process() { return true; }
 static void stop_service_fan_runtime_thread() {}
 static bool nvml_set_fan_auto(char*, size_t) { return true; }
+static bool nvml_emergency_fan_handback(FanEmergencyHandbackReport* out, char*, size_t) {
+    if (out) { *out = {}; out->outcome = FAN_HANDBACK_OUTCOME_VERIFIED_AUTO; }
+    return true;
+}
 static void clear_runtime_selective_gpu_offset_request() {}
 static int release(nvmlDevice_t) { ++releases; return NVML_SUCCESS; }
 #include "main_gpu_rollback.h"

@@ -68,21 +68,24 @@ static ApplyRecoveryResult rollback_to_safe_defaults() {
             recovery.power.verified ? 1 : 0,
             g_app.powerLimitWriteUncertain ? 1 : 0);
     }
-    // Stop fan runtime and return to driver auto.
-    stop_fan_curve_runtime();
-    if (app_is_service_process() && g_serviceFanThread) {
-        stop_service_fan_runtime_thread();
-    }
+    // Return manual fans to driver Auto (or per-fan emergency duty) before
+    // retiring the runtime worker so one failing fan cannot strand others.
     if (!g_app.fanIsAuto || g_app.activeFanMode != FAN_MODE_AUTO) {
-        char fanDetail[128] = {};
-        if (nvml_set_fan_auto(fanDetail, sizeof(fanDetail))) {
+        FanEmergencyHandbackReport fanReport = {};
+        char fanDetail[192] = {};
+        if (nvml_emergency_fan_handback(&fanReport, fanDetail, sizeof(fanDetail))) {
             g_app.fanIsAuto = true;
             g_app.activeFanMode = FAN_MODE_AUTO;
             g_app.activeFanFixedPercent = 0;
         } else {
-            debug_log("rollback: Fan control did not return to driver auto: %s\n",
+            debug_log("rollback: Fan control did not fully return to driver auto (outcome=%s): %s\n",
+                fan_emergency_handback_outcome_name(fanReport.outcome),
                 fanDetail[0] ? fanDetail : "");
         }
+    }
+    stop_fan_curve_runtime();
+    if (app_is_service_process() && g_serviceFanThread) {
+        stop_service_fan_runtime_thread();
     }
     clear_runtime_selective_gpu_offset_request();
     // Also clear in-memory selective offset state so the GUI does not

@@ -16,6 +16,7 @@
 #define linux_backend_select_target fixture_select_target
 #define linux_backend_set_fan_auto fixture_fan_auto
 #define linux_backend_set_curve_fan_percent fixture_fan_percent
+#define linux_backend_emergency_fan_handback fixture_emergency_handback
 namespace linux_fan_ownership_fixture {
 // The daemon's per-GPU state, passed explicitly like the daemon does.
 static LinuxGpuController fixture;
@@ -52,6 +53,7 @@ static bool linux_backend_select_target(LinuxGpuState* gpu, const GpuAdapterInfo
     gpu->writeIdentityResolved = true;
     return true;
 }
+#include "fan_emergency_handback_policy.h"
 static bool linux_backend_set_fan_auto(LinuxGpuState* gpu) {
     ++writes;
     ++autoWrites;
@@ -64,6 +66,18 @@ static bool linux_backend_set_curve_fan_percent(LinuxGpuState* gpu, unsigned int
     writtenAdapter = (int)gpu->selectedAdapterIndex;
     return true;
 }
+static bool linux_backend_emergency_fan_handback(LinuxGpuState* gpu, FanEmergencyHandbackReport* out) {
+    const bool autoOk = linux_backend_set_fan_auto(gpu);
+    FanEmergencyHandbackReport rep = {};
+    if (autoOk) {
+        rep.outcome = FAN_HANDBACK_OUTCOME_VERIFIED_AUTO;
+    } else {
+        const bool emgOk = linux_backend_set_curve_fan_percent(gpu, (unsigned int)FAN_RUNTIME_EMERGENCY_PERCENT);
+        rep.outcome = emgOk ? FAN_HANDBACK_OUTCOME_EMERGENCY_COOLING : FAN_HANDBACK_OUTCOME_FAILED;
+    }
+    if (out) *out = rep;
+    return autoOk;
+}
 #define GC_DAEMON_FAN_MARKER_FILE "fixture-marker"
 #define GC_DAEMON_GUARD_FILE "fixture-guard"
 #include "linux_fan_ownership.h"
@@ -75,6 +89,7 @@ static bool linux_backend_set_curve_fan_percent(LinuxGpuState* gpu, unsigned int
 #undef linux_backend_select_target
 #undef linux_backend_set_fan_auto
 #undef linux_backend_set_curve_fan_percent
+#undef linux_backend_emergency_fan_handback
 
 static void initialize(unsigned int count = 2) {
     fixture.gpu = {};

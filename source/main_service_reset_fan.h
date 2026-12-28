@@ -42,14 +42,23 @@ static bool service_shutdown_owned_fan() {
     if (!g_app.fanCurveRuntimeActive && !g_app.fanFixedRuntimeActive &&
         !service_owned_fan_is_non_auto())
         return true;
+    ServiceHardwareWorkScope hardwareWork("shutdown fan handback");
+    FanEmergencyHandbackReport report = {};
     char fanDetail[192] = {};
-    if (service_reset_fan_to_driver(fanDetail, sizeof(fanDetail))) return true;
-    char emergencyDetail[192] = {};
-    const bool emergencyOk = nvml_set_fan_manual(FAN_RUNTIME_EMERGENCY_PERCENT,
-        nullptr, emergencyDetail, sizeof(emergencyDetail));
-    debug_log("service_main: shutdown fan Auto failed (%s); emergency %d%% ok=%d (%s)\n",
-        fanDetail, FAN_RUNTIME_EMERGENCY_PERCENT, emergencyOk ? 1 : 0, emergencyDetail);
-    return emergencyOk;
+    const bool autoVerified = nvml_emergency_fan_handback(
+        &report, fanDetail, sizeof(fanDetail));
+    if (autoVerified) {
+        stop_fan_curve_runtime();
+        g_app.activeFanMode = FAN_MODE_AUTO;
+        g_app.activeFanFixedPercent = 0;
+        debug_log("service_main: shutdown fan handback verified Auto (%s)\n",
+            fanDetail[0] ? fanDetail : "ok");
+        return true;
+    }
+    debug_log("service_main: shutdown fan handback outcome=%s (%s)\n",
+        fan_emergency_handback_outcome_name(report.outcome),
+        report.summary[0] ? report.summary : (fanDetail[0] ? fanDetail : "unknown"));
+    return fan_emergency_handback_is_safe(report.outcome);
 }
 
 static void service_reset_retain_owned_fan(int fanMode, int fanPercent, const FanCurveConfig* fanCurve) {

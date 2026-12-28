@@ -15,6 +15,111 @@ bool linux_backend_set_fan_auto(LinuxGpuState* g) {
     return g && nvml_set_fan(g, FAN_MODE_AUTO, true, 0);
 }
 
+bool linux_backend_emergency_fan_handback(LinuxGpuState* g,
+                                          FanEmergencyHandbackReport* reportOut) {
+    FanEmergencyHandbackReport empty = {};
+    if (reportOut) *reportOut = empty;
+    if (!g || !g->nvmlDevice) {
+        empty.outcome = FAN_HANDBACK_OUTCOME_FAILED;
+        snprintf(empty.summary, sizeof(empty.summary), "GPU handle unavailable for emergency fan handback");
+        if (reportOut) *reportOut = empty;
+        return false;
+    }
+    NvmlApi* a = &g->nvml;
+    unsigned int numFans = 0;
+    if (!a->getNumFans || a->getNumFans(g->nvmlDevice, &numFans) != NVML_SUCCESS) {
+        empty.outcome = FAN_HANDBACK_OUTCOME_FAILED;
+        snprintf(empty.summary, sizeof(empty.summary), "fan count unavailable for emergency handback");
+        if (reportOut) *reportOut = empty;
+        return false;
+    }
+    if (numFans == 0) {
+        empty.outcome = FAN_HANDBACK_OUTCOME_ABSENT;
+        snprintf(empty.summary, sizeof(empty.summary), "no controllable fans");
+        if (reportOut) *reportOut = empty;
+        g->fanWriteLogged = false;
+        return true;
+    }
+    if (numFans > MAX_GPU_FANS) numFans = MAX_GPU_FANS;
+    auto tryAuto = [&](unsigned int fan) -> bool {
+        nvmlReturn_t defRc = NVML_ERROR_NOT_SUPPORTED;
+        nvmlReturn_t polRc = NVML_ERROR_NOT_SUPPORTED;
+        if (a->setDefaultFanSpeed)
+            defRc = a->setDefaultFanSpeed(g->nvmlDevice, fan);
+        if (a->setFanControlPolicy)
+            polRc = a->setFanControlPolicy(g->nvmlDevice, fan,
+                NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW);
+        const bool ok = defRc == NVML_SUCCESS || polRc == NVML_SUCCESS;
+        if (!ok) {
+            lb_log("fan emergency handback: fan %u auto failed (default=%d policy=%d)\n",
+                   fan, (int)defRc, (int)polRc);
+        }
+        return ok;
+    };
+    auto tryEmergency = [&](unsigned int fan, int pct) -> bool {
+        if (!a->setFanSpeed) return false;
+        if (a->setFanControlPolicy) {
+            nvmlReturn_t pr = a->setFanControlPolicy(g->nvmlDevice, fan, NVML_FAN_POLICY_MANUAL);
+            if (pr != NVML_SUCCESS) {
+                lb_log("fan emergency handback: fan %u manual policy failed (%d); attempting speed %d%%\n",
+                       fan, (int)pr, pct);
+            }
+        }
+        nvmlReturn_t sr = a->setFanSpeed(g->nvmlDevice, fan, (unsigned int)pct);
+        if (sr != NVML_SUCCESS) {
+            lb_log("fan emergency handback: fan %u emergency %d%% failed (%d)\n",
+                   fan, pct, (int)sr);
+            return false;
+        }
+        return true;
+    };
+    auto readFan = [&](unsigned int fan) -> FanHandbackReadResult {
+        FanHandbackReadResult rd = {};
+        if (a->getFanControlPolicy) {
+            unsigned int policy = 0;
+            const nvmlReturn_t pr = a->getFanControlPolicy(g->nvmlDevice, fan, &policy);
+            if (pr == NVML_SUCCESS) {
+                rd.readOk = true;
+                rd.policyKnown = true;
+                rd.isAuto = (policy == NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW);
+                rd.isManual = (policy == NVML_FAN_POLICY_MANUAL);
+            } else if (pr == NVML_ERROR_NOT_SUPPORTED) {
+                rd.readOk = true;
+                rd.policyUnsupported = true;
+            }
+        } else {
+            rd.readOk = true;
+            rd.policyUnsupported = true;
+        }
+        if (a->getTargetFanSpeed) {
+            unsigned int tgt = 0;
+            if (a->getTargetFanSpeed(g->nvmlDevice, fan, &tgt) == NVML_SUCCESS) {
+                rd.readOk = true;
+                rd.targetKnown = true;
+                rd.targetPct = (int)tgt;
+            }
+        }
+        if (a->getFanSpeed) {
+            unsigned int pct = 0;
+            if (a->getFanSpeed(g->nvmlDevice, fan, &pct) == NVML_SUCCESS) {
+                rd.readOk = true;
+                rd.measuredKnown = true;
+                rd.measuredPct = (int)pct;
+            }
+        }
+        return rd;
+    };
+    const FanEmergencyHandbackReport report = fan_emergency_handback_execute(
+        numFans, g->fanMinPct, g->fanMaxPct, g->fanRangeKnown,
+        tryAuto, tryEmergency, readFan);
+    const bool autoVerified = fan_emergency_handback_is_fully_auto(report.outcome);
+    if (autoVerified) g->fanWriteLogged = false;
+    if (reportOut) *reportOut = report;
+    lb_log("fan emergency handback: outcome=%s %s\n",
+           fan_emergency_handback_outcome_name(report.outcome), report.summary);
+    return autoVerified;
+}
+
 FanFixedMaintenanceDecision linux_backend_fixed_fan_check(LinuxGpuState* g,
                                                           int requestedPercent) {
     FanFixedMaintenanceDecision result = {false, false, "holding"};

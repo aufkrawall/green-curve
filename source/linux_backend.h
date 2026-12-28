@@ -336,8 +336,10 @@ LinuxMutationResult linux_backend_apply(LinuxGpuState* g, LinuxApplyCeilingTrans
 LinuxMutationResult linux_backend_reset(LinuxGpuState* g, LinuxApplyCeilingTransaction& ceiling,
                                         const DesiredSettings* previous,
                                         char* result, size_t resultSize);
+#include "fan_emergency_handback_policy.h"
 bool linux_backend_set_curve_fan_percent(LinuxGpuState* g, unsigned int percent);
 bool linux_backend_set_fan_auto(LinuxGpuState* g);
+bool linux_backend_emergency_fan_handback(LinuxGpuState* g, FanEmergencyHandbackReport* reportOut);
 bool linux_backend_fans_are_auto(LinuxGpuState* g);
 // Whether a committed FIXED duty is still what every fan holds
 // (fan_fixed_maintenance_policy.h).  Read-only.

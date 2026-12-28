@@ -197,3 +197,164 @@ static bool nvml_set_fan_auto(char* detail, size_t detailSize) {
         live_fan_policy_readback_unsupported() ? 1 : 0, g_app.fanIsAuto ? 1 : 0);
     return false;
 }
+
+// Non-transactional emergency cooling handback (fan_emergency_handback_policy.h).
+// Attempts driver Auto independently on every fan; any fan not verified in Auto
+// independently receives emergency duty (100%, clamped to driver range). Never
+// aborts on the first failed fan, never rolls back a fan that reached a safe
+// state, and performs no Sleep() retries.
+static bool nvml_emergency_fan_handback(FanEmergencyHandbackReport* reportOut,
+                                        char* detail, size_t detailSize) {
+    FanEmergencyHandbackReport empty = {};
+    if (reportOut) *reportOut = empty;
+    if (!nvml_ensure_ready()) {
+        empty.outcome = FAN_HANDBACK_OUTCOME_FAILED;
+        set_message(empty.summary, sizeof(empty.summary), "NVML not ready for emergency fan handback");
+        if (reportOut) *reportOut = empty;
+        set_message(detail, detailSize, "%s", empty.summary);
+        return false;
+    }
+    if (!g_app.fanSupported && g_app.fanCount == 0) {
+        empty.outcome = FAN_HANDBACK_OUTCOME_ABSENT;
+        set_message(empty.summary, sizeof(empty.summary), "no controllable fans");
+        if (reportOut) *reportOut = empty;
+        set_message(detail, detailSize, "%s", empty.summary);
+        return true;
+    }
+    unsigned int count = 0;
+    if (!nvml_read_controllable_fan_count(&count, detail, detailSize)) {
+        if (g_app.fanCount > 0 && g_app.fanCount <= MAX_GPU_FANS) {
+            count = g_app.fanCount;
+            debug_log("nvml_emergency_fan_handback: fan count query failed; falling back to cached count=%u\n",
+                count);
+        } else {
+            empty.outcome = FAN_HANDBACK_OUTCOME_FAILED;
+            set_message(empty.summary, sizeof(empty.summary),
+                detail && detail[0] ? "%s" : "fan count unavailable for emergency handback",
+                detail && detail[0] ? detail : "");
+            if (reportOut) *reportOut = empty;
+            set_message(detail, detailSize, "%s", empty.summary);
+            return false;
+        }
+    }
+    g_app.fanSupported = true;
+    g_app.fanCount = count;
+    if (!g_app.fanRangeKnown && g_nvml_api.getMinMaxFanSpeed) {
+        unsigned int mn = 0, mx = 0;
+        if (g_nvml_api.getMinMaxFanSpeed(g_app.nvmlDevice, &mn, &mx) == NVML_SUCCESS &&
+            mx > 0 && mx <= 100 && mn <= mx) {
+            g_app.fanMinPct = mn;
+            g_app.fanMaxPct = mx;
+            g_app.fanRangeKnown = true;
+        }
+    }
+    auto tryAuto = [&](unsigned int fan) -> bool {
+        nvmlReturn_t defaultResult = NVML_ERROR_NOT_SUPPORTED;
+        nvmlReturn_t policyResult = NVML_ERROR_NOT_SUPPORTED;
+        if (g_nvml_api.setDefaultFanSpeed) {
+            char phase[128] = {};
+            StringCchPrintfA(phase, ARRAY_COUNT(phase), "Emergency handback auto default: fan=%u", fan);
+            set_last_apply_phase(phase);
+            defaultResult = g_nvml_api.setDefaultFanSpeed(g_app.nvmlDevice, fan);
+        }
+        if (g_nvml_api.setFanControlPolicy) {
+            char phase[128] = {};
+            StringCchPrintfA(phase, ARRAY_COUNT(phase), "Emergency handback auto policy: fan=%u", fan);
+            set_last_apply_phase(phase);
+            policyResult = g_nvml_api.setFanControlPolicy(g_app.nvmlDevice, fan,
+                NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW);
+        }
+        const bool ok = defaultResult == NVML_SUCCESS || policyResult == NVML_SUCCESS;
+        if (!ok) {
+            debug_log("nvml_emergency_fan_handback: fan=%u auto failed (default=%d policy=%d)\n",
+                fan, (int)defaultResult, (int)policyResult);
+        }
+        return ok;
+    };
+    auto tryEmergency = [&](unsigned int fan, int pct) -> bool {
+        if (!g_nvml_api.setFanSpeed) {
+            debug_log("nvml_emergency_fan_handback: fan=%u setFanSpeed missing\n", fan);
+            return false;
+        }
+        if (g_nvml_api.setFanControlPolicy) {
+            char phase[128] = {};
+            StringCchPrintfA(phase, ARRAY_COUNT(phase), "Emergency handback manual policy: fan=%u", fan);
+            set_last_apply_phase(phase);
+            const nvmlReturn_t pr = g_nvml_api.setFanControlPolicy(
+                g_app.nvmlDevice, fan, NVML_FAN_POLICY_MANUAL);
+            if (pr != NVML_SUCCESS) {
+                debug_log("nvml_emergency_fan_handback: fan=%u manual policy write failed (%s); still attempting speed %d%%\n",
+                    fan, nvml_err_name(pr), pct);
+            }
+        }
+        char phase[128] = {};
+        StringCchPrintfA(phase, ARRAY_COUNT(phase), "Emergency handback speed: fan=%u pct=%d", fan, pct);
+        set_last_apply_phase(phase);
+        const nvmlReturn_t sr = g_nvml_api.setFanSpeed(g_app.nvmlDevice, fan, (unsigned int)pct);
+        if (sr != NVML_SUCCESS) {
+            debug_log("nvml_emergency_fan_handback: fan=%u emergency %d%% failed (%s)\n",
+                fan, pct, nvml_err_name(sr));
+            return false;
+        }
+        return true;
+    };
+    auto readFan = [&](unsigned int fan) -> FanHandbackReadResult {
+        FanHandbackReadResult rd = {};
+        if (g_nvml_api.getFanControlPolicy) {
+            unsigned int pol = 0;
+            const nvmlReturn_t pr = g_nvml_api.getFanControlPolicy(g_app.nvmlDevice, fan, &pol);
+            if (pr == NVML_SUCCESS) {
+                rd.readOk = true;
+                rd.policyKnown = true;
+                rd.isAuto = (pol == NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW);
+                rd.isManual = (pol == NVML_FAN_POLICY_MANUAL);
+                g_app.fanPolicy[fan] = pol;
+                g_app.readback.fan.policy[fan] = true;
+                g_app.readback.fan.policyUnsupported[fan] = false;
+            } else if (pr == NVML_ERROR_NOT_SUPPORTED) {
+                rd.readOk = true;
+                rd.policyUnsupported = true;
+                g_app.readback.fan.policy[fan] = false;
+                g_app.readback.fan.policyUnsupported[fan] = true;
+            } else {
+                g_app.readback.fan.policy[fan] = false;
+                g_app.readback.fan.policyUnsupported[fan] = false;
+            }
+        } else {
+            rd.readOk = true;
+            rd.policyUnsupported = true;
+            g_app.readback.fan.policy[fan] = false;
+            g_app.readback.fan.policyUnsupported[fan] = true;
+        }
+        if (g_nvml_api.getTargetFanSpeed) {
+            unsigned int tgt = 0;
+            if (g_nvml_api.getTargetFanSpeed(g_app.nvmlDevice, fan, &tgt) == NVML_SUCCESS) {
+                rd.readOk = true;
+                rd.targetKnown = true;
+                rd.targetPct = (int)tgt;
+                g_app.fanTargetPercent[fan] = tgt;
+                g_app.readback.fan.target[fan] = true;
+            }
+        }
+        if (g_nvml_api.getFanSpeed) {
+            unsigned int pct = 0;
+            if (g_nvml_api.getFanSpeed(g_app.nvmlDevice, fan, &pct) == NVML_SUCCESS) {
+                rd.readOk = true;
+                rd.measuredKnown = true;
+                rd.measuredPct = (int)pct;
+                g_app.fanPercent[fan] = pct;
+                g_app.readback.fan.measured[fan] = true;
+            }
+        }
+        return rd;
+    };
+    const FanEmergencyHandbackReport report = fan_emergency_handback_execute(
+        count, (int)g_app.fanMinPct, (int)g_app.fanMaxPct, g_app.fanRangeKnown,
+        tryAuto, tryEmergency, readFan);
+    g_app.fanIsAuto = fan_emergency_handback_is_fully_auto(report.outcome);
+    if (reportOut) *reportOut = report;
+    set_message(detail, detailSize, "%s", report.summary);
+    debug_log("nvml_emergency_fan_handback: outcome=%s %s\n",
+        fan_emergency_handback_outcome_name(report.outcome), report.summary);
+    return fan_emergency_handback_is_fully_auto(report.outcome);
+}

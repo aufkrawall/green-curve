@@ -144,17 +144,13 @@ static void daemon_fan_ownership_release_for_uncertain(LinuxGpuController& ctl, 
              "gpuReady=%d target not selected\n", why, ctl.gpuReady ? 1 : 0);
         return;
     }
-    bool autoOk = linux_backend_set_fan_auto(&ctl.gpu);
-    bool emergency = false;
-    if (fan_runtime_escalation_after_auto_restore(autoOk) ==
-            FAN_RUNTIME_ESCALATION_EMERGENCY_MAX) {
-        emergency = linux_backend_set_curve_fan_percent(
-            &ctl.gpu, (unsigned int)FAN_RUNTIME_EMERGENCY_PERCENT);
-    }
-    dlog("daemon fan ownership: uncertain state (%s) returned the fan: driver auto ok=%d%s\n",
-         why, autoOk ? 1 : 0,
-         autoOk ? "" : (emergency ? "; forced emergency duty"
-                                  : "; emergency duty ALSO failed"));
+    FanEmergencyHandbackReport report = {};
+    bool autoOk = linux_backend_emergency_fan_handback(&ctl.gpu, &report);
+    const bool emergencySafe = !autoOk &&
+        report.outcome == FAN_HANDBACK_OUTCOME_EMERGENCY_COOLING;
+    dlog("daemon fan ownership: uncertain state (%s) outcome=%s %s\n",
+         why, fan_emergency_handback_outcome_name(report.outcome),
+         report.summary[0] ? report.summary : (emergencySafe ? "emergency" : "failed"));
     if (autoOk) daemon_fan_ownership_retire(ctl, why);
 }
 
@@ -301,17 +297,11 @@ static void daemon_fan_ownership_run_handback(LinuxGpuController& ctl, LinuxFanO
         return;
     }
     ctl.fanOwnershipRecord = inFlight;
-    bool autoOk = linux_backend_set_fan_auto(&ctl.gpu);
-    bool emergency = false;
-    if (fan_runtime_escalation_after_auto_restore(autoOk) ==
-            FAN_RUNTIME_ESCALATION_EMERGENCY_MAX) {
-        emergency = linux_backend_set_curve_fan_percent(
-            &ctl.gpu, (unsigned int)FAN_RUNTIME_EMERGENCY_PERCENT);
-    }
-    dlog("daemon fan ownership: startup handback driver auto ok=%d%s\n",
-         autoOk ? 1 : 0,
-         autoOk ? "" : (emergency ? "; forced emergency duty"
-                                  : "; emergency duty ALSO failed"));
+    FanEmergencyHandbackReport report = {};
+    bool autoOk = linux_backend_emergency_fan_handback(&ctl.gpu, &report);
+    dlog("daemon fan ownership: startup handback outcome=%s %s\n",
+         fan_emergency_handback_outcome_name(report.outcome),
+         report.summary[0] ? report.summary : "none");
     if (autoOk) {
         daemon_fan_ownership_retire(ctl, "startup handback returned the fan");
     } else {

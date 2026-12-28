@@ -12,6 +12,7 @@
 #include "desired_settings_ui_policy.h"
 #include "fan_intent_policy.h"
 #include "fan_runtime_policy.h"
+#include "fan_emergency_handback_policy.h"
 #include "service_scoped_apply_policy.h"
 
 #include <cstdarg>
@@ -63,6 +64,30 @@ static bool nvml_set_fan_manual(int pct, bool*, char* detail, size_t size, bool 
     lastManualPct = pct;
     if (emergencyRefused) { set_message(detail, size, "refused"); return false; }
     return true;
+}
+struct ServiceHardwareWorkScope {
+    explicit ServiceHardwareWorkScope(const char*) {}
+};
+static bool nvml_emergency_fan_handback(FanEmergencyHandbackReport* out, char* detail, size_t size) {
+    const bool autoOk = nvml_set_fan_auto(detail, size);
+    FanEmergencyHandbackReport rep = {};
+    if (autoOk) {
+        rep.outcome = FAN_HANDBACK_OUTCOME_VERIFIED_AUTO;
+        rep.fanCount = g_app.fanCount;
+        rep.autoVerifiedCount = g_app.fanCount;
+    } else {
+        const bool emgOk = nvml_set_fan_manual(FAN_RUNTIME_EMERGENCY_PERCENT, nullptr, detail, size);
+        rep.outcome = emgOk ? FAN_HANDBACK_OUTCOME_EMERGENCY_COOLING : FAN_HANDBACK_OUTCOME_FAILED;
+        rep.fanCount = g_app.fanCount;
+        rep.emergencyVerifiedCount = emgOk ? g_app.fanCount : 0;
+        rep.failedCount = emgOk ? 0 : g_app.fanCount;
+        std::snprintf(rep.summary, sizeof(rep.summary),
+                      emgOk ? "auto=0/%u emg=%u/%u fail=0 unk=0 (emg=100%%)"
+                            : "auto=0/%u emg=0/%u fail=%u unk=0",
+                      g_app.fanCount, g_app.fanCount, g_app.fanCount);
+    }
+    if (out) *out = rep;
+    return autoOk;
 }
 static void stop_fan_curve_runtime() {
     if (g_app.fanCurveRuntimeActive || g_app.fanFixedRuntimeActive) ++runtimeStops;

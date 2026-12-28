@@ -547,7 +547,9 @@ static bool nvml_ensure_ready();
 // Historical recovery entry-point name; it now requests the nonce-bound clean
 // process restart and is defined in main_service_runtime_identity.cpp.
 static void launch_recovery_thread();
+#include "fan_emergency_handback_policy.h"
 static bool nvml_set_fan_auto(char* detail, size_t detailSize);
+static bool nvml_emergency_fan_handback(FanEmergencyHandbackReport* reportOut, char* detail, size_t detailSize);
 static bool live_fan_policy_readback_complete();
 static bool live_fan_policy_readback_unsupported();
 static bool nvml_set_fan_manual(int pct, bool* exactApplied, char* detail, size_t detailSize, bool runtimeTick = false);

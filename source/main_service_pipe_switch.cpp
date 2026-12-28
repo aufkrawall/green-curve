@@ -247,6 +247,9 @@ switch (request->command) {
                 break;
             }
         }
+        // Cover pre-write GPU preparation, Apply, failed-Apply fan handback,
+        // and post-Apply snapshot reads under the hardware wedge watchdog.
+        ServiceHardwareWorkScope hardwareWork("service apply");
         bool ok = true;
         if (enforcePublishedGpuBinding && !request->expectedControlFingerprint) {
             GpuAdapterInfo publishedTarget = {};
@@ -361,12 +364,13 @@ switch (request->command) {
             lockoutEvent.type = SERVICE_LIFECYCLE_EVENT_LOCKOUT;
             service_lifecycle_reduce_locked(&lockoutEvent);
             LeaveCriticalSection(&g_appLock);
-            service_release_owned_fan_on_write_failure(
+            const bool keepEmergencyFan = service_release_owned_fan_on_write_failure(
                 explicitUserApply ? "explicit apply failure" : "automatic apply failure");
             service_disable_automatic_restore(SERVICE_AUTO_RESTORE_LOCKOUT_AUTOMATIC_APPLY_FAILED,
                 explicitUserApply
                     ? "explicit apply hardware write did not complete"
-                    : "automatic apply hardware write did not complete");
+                    : "automatic apply hardware write did not complete",
+                false, keepEmergencyFan);
         }
         response->status = ok ? SERVICE_STATUS_OK : SERVICE_STATUS_ERROR;
         // Only a real apply can report a partial verify; every
@@ -449,6 +453,9 @@ switch (request->command) {
             unlock_service_runtime();
             break;
         }
+        // Cover pre-write GPU preparation, Reset, and post-Reset snapshot reads
+        // under the hardware wedge watchdog.
+        ServiceHardwareWorkScope hardwareWork("service reset");
         bool ok = service_prepare_requested_gpu(request, true, result,
             sizeof(result));
         if (ok) {
@@ -501,10 +508,14 @@ switch (request->command) {
             lockoutEvent.type = SERVICE_LIFECYCLE_EVENT_LOCKOUT;
             service_lifecycle_reduce_locked(&lockoutEvent);
             LeaveCriticalSection(&g_appLock);
+            const bool keepRunningFan =
+                g_app.fanCurveRuntimeActive || g_app.fanFixedRuntimeActive;
+            const bool keepEmergencyOwnership =
+                !keepRunningFan && service_owned_fan_is_non_auto();
             service_disable_automatic_restore(
                 SERVICE_AUTO_RESTORE_LOCKOUT_AUTOMATIC_APPLY_FAILED,
                 "explicit Reset hardware write did not complete",
-                g_app.fanCurveRuntimeActive || g_app.fanFixedRuntimeActive);
+                keepRunningFan, keepEmergencyOwnership);
         }
         response->status = ok ? SERVICE_STATUS_OK : SERVICE_STATUS_ERROR;
         StringCchCopyA(response->message, ARRAY_COUNT(response->message), result);

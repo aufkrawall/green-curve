@@ -83,18 +83,23 @@ static void daemon_fan_runtime_lockout(LinuxGpuController& ctl, gc_u32 kind, con
                                        unsigned int fanIndex, int commandedPercent,
                                        unsigned long long stalledForMs) {
     const char* why = reason && reason[0] ? reason : "fan runtime locked out";
-    bool autoOk = linux_backend_set_fan_auto(&ctl.gpu);
-    bool emergencyOk = false;
+    FanEmergencyHandbackReport report = {};
+    bool autoOk = linux_backend_emergency_fan_handback(&ctl.gpu, &report);
     if (fan_runtime_escalation_after_auto_restore(autoOk) ==
             FAN_RUNTIME_ESCALATION_EMERGENCY_MAX) {
-        emergencyOk = linux_backend_set_curve_fan_percent(
-            &ctl.gpu, (unsigned int)FAN_RUNTIME_EMERGENCY_PERCENT);
-        dlog("daemon: fan runtime emergency: driver auto restore failed, forced %d%% ok=%d\n",
-             FAN_RUNTIME_EMERGENCY_PERCENT, emergencyOk ? 1 : 0);
+        dlog("daemon: fan runtime emergency: outcome=%s %s\n",
+             fan_emergency_handback_outcome_name(report.outcome),
+             report.summary[0] ? report.summary : "none");
     }
-    const gc_u8 handback = autoOk ? (gc_u8)SERVICE_FAN_HANDBACK_DRIVER_AUTO
-        : (emergencyOk ? (gc_u8)SERVICE_FAN_HANDBACK_EMERGENCY_MAX
-                       : (gc_u8)SERVICE_FAN_HANDBACK_FAILED);
+    const gc_u8 handback = fan_emergency_handback_to_wire(report.outcome);
+    char faultDetail[SERVICE_FAN_FAULT_DETAIL_CHARS] = {};
+    if (!autoOk && report.summary[0]) {
+        // Put the compact per-fan handback summary first so the 104-byte wire
+        // detail never truncates the failing fan tag (e.g. [f3:auto+emg-fail]).
+        snprintf(faultDetail, sizeof(faultDetail), "%s; %s", report.summary, why);
+    } else {
+        gc_strlcpy(faultDetail, sizeof(faultDetail), why);
+    }
     const bool hadIntent = ctl.hasActiveDesired;
     const int previousMode = fan_owned_intent_mode(
         hadIntent && ctl.activeDesired.hasFan, ctl.activeDesired.fanMode,
@@ -138,7 +143,7 @@ static void daemon_fan_runtime_lockout(LinuxGpuController& ctl, gc_u32 kind, con
          ctl.hasActiveDesired ? 1 : 0,
          stateErr[0] ? stateErr : "persisted");
     daemon_fan_fault_record(ctl, kind, handback,
-        fanIndex, commandedPercent, stalledForMs, why);
+        fanIndex, commandedPercent, stalledForMs, faultDetail);
     daemon_enter_uncertain_after_fan_lockout(ctl, why, autoOk);
     daemon_standby_fan_stash_note_lockout(ctl, kind, hadIntent, &previousDesired,
         &previousTarget, wasUncertain, autoOk, recordPersisted);

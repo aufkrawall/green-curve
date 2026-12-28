@@ -397,24 +397,22 @@ static bool service_ownership_handback_run_locked(const char* origin,
 
     // Fan first: it is the only owned state that is unsafe without a
     // controller.  Idempotent when the driver already owns the fan.
+    // Non-transactional emergency handback ensures one failing fan never
+    // strands other controllable fans or rolls back verified protection.
     bool fanOk = true;
-    char fanDetail[128] = {};
+    char fanDetail[192] = {};
     if (g_app.fanSupported) {
         set_last_apply_phase("ownership handback: fan to driver auto");
-        fanOk = nvml_set_fan_auto(fanDetail, sizeof(fanDetail));
+        FanEmergencyHandbackReport fanReport = {};
+        fanOk = nvml_emergency_fan_handback(&fanReport, fanDetail, sizeof(fanDetail));
         if (fanOk) {
             g_app.fanIsAuto = true;
             g_app.activeFanMode = FAN_MODE_AUTO;
             g_app.activeFanFixedPercent = 0;
-        } else if (fan_runtime_escalation_after_auto_restore(false) ==
-                   FAN_RUNTIME_ESCALATION_EMERGENCY_MAX) {
-            char emergencyDetail[128] = {};
-            bool emergencyOk = nvml_set_fan_manual(FAN_RUNTIME_EMERGENCY_PERCENT,
-                nullptr, emergencyDetail, sizeof(emergencyDetail));
-            debug_log("ownership handback (%s): driver auto fan refused (%s);"
-                      " forced %d%% ok=%d\n", origin,
-                fanDetail[0] ? fanDetail : "unknown", FAN_RUNTIME_EMERGENCY_PERCENT,
-                emergencyOk ? 1 : 0);
+        } else {
+            debug_log("ownership handback (%s): fan handback incomplete outcome=%s %s\n",
+                origin, fan_emergency_handback_outcome_name(fanReport.outcome),
+                fanReport.summary[0] ? fanReport.summary : "unknown");
         }
     }
     debug_log("ownership handback (%s): fan -> driver auto ok=%d%s%s\n", origin,
