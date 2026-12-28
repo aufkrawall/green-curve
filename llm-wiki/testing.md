@@ -1,5 +1,79 @@
 # Testing
 
+## Comprehensive headless GPU/OS simulation suite (2026-12-28)
+
+Source anchors: `tests/sim_gpu_profiles.h`, `tests/sim_virtual_world.h`,
+`tests/sim_driver_dispatch.h`, `tests/sim_invariants.h`,
+`tests/sim_virtual_world_tests.cpp` (`15520-15545`),
+`tests/linux_full_sim_fixture.cpp` + `tests/linux_full_sim_harness.h` +
+`tests/linux_full_sim_scenarios.h`,
+`tests/windows_full_sim_fixture.cpp` + `tests/windows_full_sim_win32_shim.h` +
+`tests/windows_full_sim_harness.h` + `tests/windows_full_sim_scenarios_core.h` +
+`tests/windows_full_sim_scenarios_sys.h`,
+`tests/sim_differential_tests.cpp` (`15850-15899`),
+`tests/stateful_sim_fuzz.h` + `tests/fuzz-corpus/stateful_sim/`,
+`tools/sim_gates.py`, `tools/security_gates.py`.
+
+- **Unified virtual GPU/OS world (`15520-15545`):** deterministic integer
+  milli-°C closed-loop thermal plant, temperature-driven Boost drift (covering
+  15 °C cold boot through 82 °C hot boot), binary-ABI NVML and NvAPI callback
+  dispatch (`sim_driver_dispatch.h`), instantaneous `F-APPLY-CEILING` overdrive
+  watchdog (`VirtualGpuDevice::check_overdrive()`), `LockOrderOracle` (ABBA
+  inversions and driver/disk calls under `g_appLock`), and 9 virtual silicon
+  profiles: Pascal GP102, Turing TU102, Ampere GA102, Lovelace AD102 (3 fans),
+  Blackwell GB205 (including optional `-1005 MHz` driver tail-floor saturation),
+  Unsupported/Future (asserting default read+write stays enabled), Fanless
+  Notebook, CMP mining board, and Integrated SoC. Eight universal safety
+  oracles (`15500-15511` in `tests/sim_invariants.h`) assert thermal safety,
+  zero orphaned manual fans, runtime/intent/snapshot truthfulness, zero
+  overdrive excursions, lock-order safety, cross-GPU write isolation,
+  unsupported-GPU read+write preservation, and rising-temperature fan tracking.
+- **Integrated Linux daemon simulator (`tests/linux_full_sim_fixture.cpp`):**
+  wired in `LINUX_FIXTURES` (cross-linked on Windows, executed natively on
+  Linux/WSL plain and under ASan+UBSan). Compiles and executes real
+  `source/linux_backend.cpp` + `source/linux_daemon.cpp` + fan runtime,
+  ownership handback, boot-end pause, and standby fan-stash logic over
+  `VirtualOsWorld` with a deterministic lockstep virtual-clock fan worker
+  across 5 deterministic suites plus a 40-seed × 60-step stateful random walk.
+- **Integrated Windows service simulator (`tests/windows_full_sim_fixture.cpp`):**
+  wired in `run_windows_full_sim_fixture()` (run by `build.py --test` and
+  `--test --asan`). Compiles and executes real `GREEN_CURVE_SERVICE_BINARY`
+  (`source/main.cpp`) over virtualized `nvml.dll`/`nvapi64.dll` (including
+  mapped vs on-disk version checks), virtual monotonic/unbiased clocks, virtual
+  HKLM `SOFTWARE\GreenCurve*` registry (volatile keys cleared on reboot),
+  virtual WTS multi-user sessions, and `LockOrderOracle` across 8 deterministic
+  suites (all GPU generations + Blackwell tail-floor learning/persistence/pre-write
+  refusal; closed-loop thermal/fans/zero-RPM/hysteresis/3-fan stall/tach-less
+  and Suite 2E failed-Apply manual-fan handback; hot 82 °C & cold 15 °C logon
+  restore; standby/Fast Startup/wake-window stash vs stall exclusion/crash
+  handback; fresh driver install, driver upgrade 572.60 -> 580.10, PnP
+  `deviceRemoved`; multi-GPU swapped NVML/NvAPI order + dual identical Ampere
+  PCI BDFs; multi-user Admin/Standard/RDP/Low-IL/spoofed-PID/shared-slot-only/
+  machine-scope-policy/file-write-path/logon-logoff/admission-fairness
+  boundaries) plus a 40-seed × 60-step stateful random walk (which uncovered
+  the failed-Apply manual-fan handback defect fixed in `fan-control.md`).
+- **Cross-platform differential tests (`tests/sim_differential_tests.cpp`,
+  `15850-15899`, both harnesses):** verifies Windows vs Linux policy parity
+  across all GPU profiles, thermal Boost points, Blackwell tail-floor learning
+  and driver-upgrade invalidation, zero-RPM/hysteresis fan ticks, 3-fan stall
+  vs tach-less GPUs, `F-APPLY-CEILING` transitions, standby fan stash vs stall
+  exclusion, unclean-boot pause, multi-GPU ownership, and multi-user IPC
+  authority/admission fairness.
+- **Stateful libFuzzer target (`stateful_sim`, `GC_FUZZ_STATEFUL_SIM = 10`):**
+  coverage-guided fuzzer (`tests/stateful_sim_fuzz.h` + 6 binary seeds under
+  `tests/fuzz-corpus/stateful_sim/`) running on both Windows and Linux under
+  ASan+UBSan, exploring multi-step combinations of curves, offsets, fans,
+  thermal ticks, stalls, standby, driver upgrades, reboots, multi-GPU
+  retargets, multi-user IPC, and failed-Apply handback.
+- **Source gates (`tools/sim_gates.py`, wired via `tools/security_gates.py`):**
+  enforces GPU profile roster completeness, all 8 safety oracles, simulator/
+  differential/fuzzer wiring, and `service_release_owned_fan_on_write_failure()`
+  ordering ahead of `service_disable_automatic_restore()`.
+- **Verification limits:** all hardware, driver, thermal, power-state, WTS,
+  and registry interactions in these suites are software simulations; physical
+  GPUs, live SCM/systemd lifecycle transitions, and real driver upgrades remain
+  separately verified.
+
 ## Comprehensive audit regression coverage (2026-12-26)
 
 - **Windows pipe listener startup and end (`tests/windows_pipe_listener_cases.h`, Case 8 of `tests/windows_pipe_regression.cpp`, `740-752`):** runs the production listener. On a name another server holds, startup fails with `ERROR_ACCESS_DENIED`, no second worker was started, and the foreign pipe still has one instance; on a free name every worker is up before readiness. A main-thread wake for a superseded restart leaves the same threads serving; the stop event ends them.

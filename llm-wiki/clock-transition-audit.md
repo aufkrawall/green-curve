@@ -1,5 +1,20 @@
 # Clock transition hardening
 
+## Headless multi-generation overdrive verification (2026-12-28)
+
+- The unified virtual GPU world (`tests/sim_virtual_world.h`,
+  `VirtualGpuDevice::check_overdrive()`) now enforces an instantaneous
+  overdrive watchdog across every VF, scalar-offset, and lock-reset write while
+  under simulated 3D load (`oracle_check_no_overdrive()`, `15507`).
+- Both integrated OS simulators (`tests/linux_full_sim_fixture.cpp`,
+  `tests/windows_full_sim_fixture.cpp`), cross-platform differential tests
+  (`tests/sim_differential_tests.cpp`, `15875-15882`), and the 10th libFuzzer
+  target (`stateful_sim`, `tests/stateful_sim_fuzz.h`) exercise
+  `F-APPLY-CEILING` plans, Pascal absent-clamp rules, Ampere
+  `memoryMayDropFlatten` guards, and failed-rollback cap retention across
+  Pascal..Blackwell and Unsupported/Future profiles. Physical under-load
+  hardware replay remains tracked separately.
+
 ## Linux per-transaction ceiling state (2026-11-25)
 
 - F-APPLY-CEILING state for one Linux apply or Reset is a single explicit

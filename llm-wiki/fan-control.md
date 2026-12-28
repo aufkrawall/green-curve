@@ -1,5 +1,37 @@
 # Fan Control
 
+## Windows failed-Apply owned-fan handback (2026-12-28)
+
+Source anchors: `source/main_service_lifecycle_apply.cpp`
+(`service_release_owned_fan_on_write_failure()`,
+`service_lifecycle_latch_write_failure()`),
+`source/main_service_pipe_switch.cpp`,
+`tests/windows_full_sim_scenarios_core.h` (Suite 2E and Suite 8),
+`tools/sim_gates.py`.
+
+- **Defect caught by simulation:** the Windows service 40-seed stateful random
+  walk surfaced a thermal-safety gap when an Apply (interactive pipe
+  `SERVICE_CMD_APPLY` or automatic lifecycle restore) failed with
+  `writeAttempted == true` while Green Curve already owned a running manual fan
+  curve or fixed duty. Calling `service_disable_automatic_restore(...,
+  keepRunningFan=false)` retired `g_serviceHasActiveDesired` and stopped the
+  fan worker without returning the hardware fan to driver Auto, stranding the
+  GPU in manual mode at its last duty while the service snapshot reported Auto
+  (Linux already handed back via `daemon_fan_ownership_release_for_uncertain()`).
+- **Invariant:** before `service_disable_automatic_restore()` retires ownership
+  and stops the fan worker after a failed write, both Windows sites invoke
+  `service_release_owned_fan_on_write_failure()` under the runtime lock. When
+  a manual fan runtime or owned non-Auto fan intent exists, it skips NVML only
+  if `g_app.deviceRemoved || nvml_crash_recovery_active()`; otherwise it hands
+  the fan back to driver Auto via `service_reset_fan_to_driver()`, falls back
+  to emergency `FAN_RUNTIME_EMERGENCY_PERCENT` (100%) and stops the fan runtime
+  if Auto is refused, refreshes `g_serviceControlState`, and logs diagnostics.
+- **Verification:** Suite 2E (dedicated regression test covering both Auto
+  handback and refused-Auto emergency 100%) and Suite 8 (40-seed random walk)
+  of `tests/windows_full_sim_fixture.cpp` under normal and ASan/UBSan builds,
+  plus source gate enforcement in `tools/sim_gates.py`. Software-simulated only;
+  no live physical-GPU failed-Apply injection was run.
+
 ## Windows fan hysteresis re-verify and Linux fan-ownership hardening (2026-12-26)
 
 Source anchors: `source/fan_runtime_policy.h` (`fan_curve_windows_tick_target()`),

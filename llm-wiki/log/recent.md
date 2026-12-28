@@ -5,6 +5,43 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2026-12-28: Comprehensive headless GPU/OS simulation suite and failed-Apply fan handback fix
+
+- Built a unified deterministic virtual hardware/OS simulation world
+  (`tests/sim_gpu_profiles.h`, `tests/sim_virtual_world.h`,
+  `tests/sim_driver_dispatch.h`, `tests/sim_invariants.h`,
+  `tests/sim_virtual_world_tests.cpp`) covering 9 GPU profiles (Pascal, Turing,
+  Ampere, Lovelace, Blackwell with optional `-1005 MHz` tail-floor saturation,
+  Unsupported/Future with default read+write, Fanless Notebook, CMP mining,
+  Integrated SoC), closed-loop integer milli-°C thermal physics, Boost drift,
+  instantaneous `F-APPLY-CEILING` overdrive detection, `LockOrderOracle`, and
+  8 universal safety oracles.
+- Added full integrated headless simulators executing real production code:
+  `tests/linux_full_sim_fixture.cpp` (real `linux_backend.cpp` +
+  `linux_daemon.cpp` + fan worker/ownership/boot-end/standby-stash across 5
+  suites + 40-seed random walk, wired into `LINUX_FIXTURES`) and
+  `tests/windows_full_sim_fixture.cpp` (real `GREEN_CURVE_SERVICE_BINARY`
+  over virtualized driver DLLs, clocks, HKLM registry, and WTS multi-user
+  sessions across 8 suites + 40-seed random walk, wired into
+  `run_windows_full_sim_fixture()`).
+- **Real bug found and fixed:** Windows random-walk exploration caught an
+  orphaned manual GPU fan when a failed Apply with `writeAttempted == true`
+  retired active intent via `service_disable_automatic_restore()` without
+  returning the hardware fan to driver Auto. Fixed via
+  `service_release_owned_fan_on_write_failure()` in
+  `source/main_service_lifecycle_apply.cpp` (called before
+  `service_disable_automatic_restore()` in both `main_service_pipe_switch.cpp`
+  and `main_service_lifecycle_apply.cpp`, falling back to emergency 100% if
+  Auto is refused and skipping NVML during `deviceRemoved`/crash recovery),
+  covered by Suite 2E, Suite 8, and `tools/sim_gates.py`.
+- Added cross-platform differential tests (`tests/sim_differential_tests.cpp`,
+  `15850-15899`), the 10th libFuzzer target `stateful_sim`
+  (`tests/stateful_sim_fuzz.h` + 6 binary corpus seeds under
+  `tests/fuzz-corpus/stateful_sim/`), and `tools/sim_gates.py`.
+- Software-simulated verification only; physical GPUs, live SCM/systemd
+  transitions, and real standby/driver-upgrade replays remain unverified by
+  this suite.
+
 ## 2026-12-26: Correction pass on the audit fixes after an independent review
 
 All seven review findings were confirmed against the code and fixed at their
