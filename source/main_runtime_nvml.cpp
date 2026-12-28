@@ -188,7 +188,8 @@ static bool nvml_set_clock_offset_domain(unsigned int domain, int offsetMHz, boo
         if (r == NVML_SUCCESS) g_app.offsetReadPstate = (int)info.pstate;
     }
 
-    if (r != NVML_SUCCESS) {
+    if (r != NVML_SUCCESS &&
+        (r == NVML_ERROR_NOT_SUPPORTED || r == NVML_ERROR_FUNCTION_NOT_FOUND)) {
         if (domain == NVML_CLOCK_GRAPHICS && g_nvml_api.setGpcClkVfOffset) {
             r = g_nvml_api.setGpcClkVfOffset(g_app.nvmlDevice, offsetMHz);
         } else if (domain == NVML_CLOCK_MEM && g_nvml_api.setMemClkVfOffset) {

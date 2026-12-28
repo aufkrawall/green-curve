@@ -8,8 +8,17 @@ struct LinuxApplyTransactionContext {
     ScalarCurveSubmissionReview scalarReview{};
     bool composedGpuOffset = false;
     LinuxApplyCeilingTransaction* ceiling = nullptr;
+    const LinuxHardwareSnapshot* snapshot = nullptr;
+    const DesiredSettings* previousIntent = nullptr;
+    bool vfBaselineResetAttempted = false;
 };
 static int handoffUnlocks;
+static bool apply_curve_offsets_verified(LinuxGpuState*, const int*, const bool*, int, const gc_i64*, const bool*) {
+    return true;
+}
+static bool nvapi_read_vf_snapshot(LinuxGpuState*, char*, size_t) {
+    return true;
+}
 static bool linux_apply_reset_baseline(LinuxGpuState* g, const LinuxApplyCeilingTransaction&, const DesiredSettings* d) {
     return linux_write_named_graphics(g, desired_named_graphics_surface(*d), 0);
 }

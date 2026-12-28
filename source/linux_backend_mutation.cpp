@@ -585,6 +585,20 @@ LinuxMutationResult linux_backend_apply(LinuxGpuState* g, LinuxApplyCeilingTrans
             " add to the curve's own offset", snapshot.gpuOffsetMHz);
         return mutation;
     }
+    // Pre-write refusal when a non-resetting positive scalar request would
+    // stack onto an existing selective VF offset whose curve cannot be read
+    // and cleared safely.
+    if (!d->resetOcBeforeApply && d->hasGpuOffset && d->gpuOffsetMHz > 0 &&
+        !curveBuild.composedGpuOffset && desired_named_graphics_surface(*d) == 0 &&
+        previousIntent && previousIntent->hasGpuOffset &&
+        previousIntent->gpuOffsetExcludeLowCount > 0 && !snapshot.curveValid) {
+        LinuxMutationResult mutation = {};
+        if (result) gc_snprintf(result, resultSize,
+            "Cannot apply +%d MHz GPU offset over an active selective VF offset"
+            " because the VF curve cannot be read and cleared safely. Nothing was changed.",
+            d->gpuOffsetMHz);
+        return mutation;
+    }
     if (cleanupPointCount > 0) {
         lb_log("apply: added %d zero-offset cleanup point(s) for replaced "
                "VF intent\n", cleanupPointCount);
