@@ -5,6 +5,52 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2026-12-28: Simulation review fixes, emergency handback policy, and mutation testing
+
+- Replaced transactional `nvml_set_fan_manual(100)` across emergency handback
+  paths on Windows and Linux with shared non-transactional
+  `fan_emergency_handback_execute()` (`source/fan_emergency_handback_policy.h`),
+  putting compact per-fan summary (`[f3:...]`) first in `ServiceFanFault::detail`
+  so per-fan fault tags are not truncated and preserving emergency/unresolved
+  ownership until verified Auto or Reset.
+- Closed watchdog coverage gaps by wrapping
+  `service_release_owned_fan_on_write_failure()`, `service_shutdown_owned_fan()`,
+  `escalate_fan_runtime_handback()`, and post-lock `SERVICE_CMD_APPLY` /
+  `SERVICE_CMD_RESET` bodies in `ServiceHardwareWorkScope`.
+- **Additional production defect caught and fixed:** strengthened cold-boot
+  overflow test `15747` exposed that Windows
+  `source/gpu_backend_apply_lock_pretail.h` hardcoded `baseIsPostReset = false`
+  even on proven unshaped stock curves (`CURVE_PLAN_EVIDENCE_UNSHAPED_LIVE`),
+  letting infeasible cold-boot profiles arm a clamp and sleep before refusing.
+  Windows now uses `LIVE_BASE` on proven unshaped stock (`AGREEMENT` retained
+  for shaped curves), matching Linux; covered by `15747` and mutation `M9`.
+- **Two additional real split-backend bugs caught by `GC_SIM_EXTENDED=1`:**
+  `seed=27 step=102` (Turing) exposed uncapped positive scalar stacking over
+  positive selective VF offsets during non-resetting Apply (fixed via
+  `apply_clear_positive_vf_before_scalar()` in
+  `source/gpu_backend_apply_scalar_shift_runtime.h`, Suite 9D-2 `15844-15845`);
+  `seed=37 steps 85->87->88` (Ampere) exposed stale selective VF state masking
+  a live non-zero NVML scalar in `source/main_gpu_state.cpp`, leaving `+89 MHz`
+  live after releasing a hard pin on a `-8 MHz` selective Apply (fixed by
+  treating live non-zero NVML scalar as authoritative on split backends, Suite
+  9D-3 `15846-15847`).
+- **Direct-IPC observation (Linux):** raw legacy direct-IPC requests sending
+  `hasGpuOffset=1` with `resetOcBeforeApply=false` over an uncleared unlocked
+  VF curve bypass `linux_tui_prepare_apply_request()`; documented as a design
+  limit in `clock-transition-audit.md`.
+- Upgraded QA infrastructure: centralized `tests/test_exit_status.h` (preventing
+  POSIX `% 256` silent pass), proper `pl_mutex_destroy(&g_lock)` across Linux
+  restarts, wired `LockOrderOracle::check_disk_io()`, window-peak and
+  degraded-cooling thermal safety oracles (`15500`, `15512-15515`),
+  `tests/sim_fault_scheduler.h` + 192-entry ring trace,
+  `tests/sim_reference_model.h` (`15550-15563`) with tight
+  `ref_transition_ceiling_mhz()`, extended Windows Suite 9 (`15820-15843`) and
+  Linux Suite 6 (`15900-15925`), fixed PnP disable/re-enable (`15779`) and
+  Linux true failed rollback (`15914-15918`), upgraded `stateful_sim` with
+  production emergency handback + real `VfTailFloor` learning + persistent
+  `fanOwned`/`fanFaultPublished` tracking, and added `tools/sim_mutation_check.py`
+  (`M1`-`M11`, 11/11 killed, 0 survived).
+
 ## 2026-12-28: Comprehensive headless GPU/OS simulation suite and failed-Apply fan handback fix
 
 - Built a unified deterministic virtual hardware/OS simulation world

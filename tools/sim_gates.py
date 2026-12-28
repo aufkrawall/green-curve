@@ -72,8 +72,13 @@ def check_all(ctx, require_text, forbid_text):
     #    sites MUST call service_release_owned_fan_on_write_failure() BEFORE
     #    service_disable_automatic_restore().
     lifecycle_apply_cpp = os.path.join(ctx.SOURCE_DIR, "main_service_lifecycle_apply.cpp")
-    require_text(lifecycle_apply_cpp, "static void service_release_owned_fan_on_write_failure(",
+    require_text(lifecycle_apply_cpp, "static bool service_release_owned_fan_on_write_failure(",
                  "Windows service defines owned-fan release for failed writes")
+    require_text(lifecycle_apply_cpp, 'ServiceHardwareWorkScope hardwareWork("failed-apply fan handback");',
+                 "failed-apply fan handback runs under hardware wedge watchdog coverage")
+    require_text(os.path.join(ctx.SOURCE_DIR, "fan_emergency_handback_policy.h"),
+                 "fan_emergency_handback_execute(",
+                 "shared non-transactional emergency fan handback policy exists")
     for rel_src in ("main_service_pipe_switch.cpp",
                     "main_service_lifecycle_apply.cpp"):
         src_path = os.path.join(ctx.SOURCE_DIR, rel_src)
@@ -89,7 +94,8 @@ def check_all(ctx, require_text, forbid_text):
             if pos < 0:
                 break
             line_start = call_region.rfind("\n", 0, pos) + 1
-            if "static void " not in call_region[line_start:pos]:
+            if "static bool " not in call_region[line_start:pos] and \
+               "static void " not in call_region[line_start:pos]:
                 has_call = True
                 break
             idx = pos + 1
@@ -99,3 +105,35 @@ def check_all(ctx, require_text, forbid_text):
                   f"service_disable_automatic_restore() so a failed Apply "
                   f"never strands a manual GPU fan")
             sys.exit(1)
+
+    # 5. Exit-status normalization, mutex lifetime, lock-order wiring, fault
+    #    scheduler, reference model, and shared emergency handback wiring.
+    require_text(os.path.join(tests_dir, "test_exit_status.h"), "gc_test_exit_code(",
+                 "centralized POSIX exit-code normalizer exists")
+    for fx in ("regression_main.cpp", "linux_full_sim_fixture.cpp", "windows_full_sim_fixture.cpp"):
+        require_text(os.path.join(tests_dir, fx), "gc_test_exit_code(",
+                     f"{fx} normalizes failure exit statuses via gc_test_exit_code()")
+    require_text(os.path.join(tests_dir, "linux_full_sim_harness.h"), "pl_mutex_destroy(&g_lock);",
+                 "Linux simulator destroys g_lock cleanly across restarts")
+    require_text(os.path.join(tests_dir, "windows_full_sim_win32_shim.h"), "check_disk_io(",
+                 "Windows simulation shim wires LockOrderOracle::check_disk_io()")
+    require_text(os.path.join(tests_dir, "linux_full_sim_harness.h"), "check_disk_io(",
+                 "Linux simulation harness wires LockOrderOracle::check_disk_io()")
+    require_text(os.path.join(tests_dir, "sim_fault_scheduler.h"), "SimFaultScheduler",
+                 "deterministic transaction-level fault scheduler header exists")
+    require_text(os.path.join(tests_dir, "sim_reference_model.h"), "ref_verify_successful_apply(",
+                 "independent reference model header exists")
+    require_text(os.path.join(tests_dir, "stateful_sim_fuzz.h"), "fan_emergency_handback_execute(",
+                 "stateful fuzzer executes production emergency fan handback policy")
+    require_text(os.path.join(tests_dir, "stateful_sim_fuzz.h"), "vf_tail_floor_measure(",
+                 "stateful fuzzer exercises real tail-floor learning")
+    for win_src in ("main_runtime_nvml_fans.cpp", "main_service_lifecycle_apply.cpp",
+                    "main_fan_runtime_failure.cpp", "main_service_ownership_handback.cpp",
+                    "main_service_reset_fan.h", "main_gpu_rollback.h"):
+        require_text(os.path.join(ctx.SOURCE_DIR, win_src), "nvml_emergency_fan_handback(",
+                     f"{win_src} uses non-transactional nvml_emergency_fan_handback()")
+    for lnx_src in ("linux_fan_ownership.h", "linux_fan_runtime.h"):
+        require_text(os.path.join(ctx.SOURCE_DIR, lnx_src), "linux_backend_emergency_fan_handback(",
+                     f"{lnx_src} uses shared linux_backend_emergency_fan_handback()")
+    require_text(os.path.join(tools_dir, "sim_mutation_check.py"), "MUTATIONS",
+                 "simulation mutation testing runner exists")

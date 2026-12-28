@@ -17,6 +17,8 @@
 #if defined(_WIN32)
 
 #include "windows_full_sim_scenarios_core.h"
+#include "sim_reference_model.h"
+#include <cstdlib>
 
 namespace win_sim {
 
@@ -127,25 +129,88 @@ inline int run_suite_5_driver_lifecycle(SimServiceHost& host) {
                       15778, "standby sleep bypassed awake-time proof; must refuse and latch lockout");
     }
 
-    // 5C. Device Manager disable/enable (deviceRemoved) keeps fan worker completely NVML-idle.
+    // 5C. Device Manager disable/re-enable (deviceRemoved + arrival + re-init +
+    //     read/write access accounting + index change recovery).
     {
         host.reset_all();
-        host.world.add_gpu(gc_sim::make_ampere_ga102_profile(), 48, 25);
+        host.world.add_gpu(gc_sim::make_ampere_ga102_profile(1), 48, 25);
         WIN_SIM_CHECK(host.start_service(), 15779, "pnp disable start failed");
+        const GpuAdapterInfo origGpu = g_app.selectedGpu;
+        WIN_SIM_CHECK(origGpu.valid, 15779, "pnp origGpu invalid");
 
         DesiredSettings d = make_base_desired();
         d.hasFan = true; d.fanMode = FAN_MODE_CURVE; d.fanAuto = false;
         d.fanCurve = make_safe_curve(false, 1000);
         WIN_SIM_CHECK(host.apply(d).status == SERVICE_STATUS_OK, 15779, "pnp pre-apply failed");
 
+        // Simulate real removal: mark deviceRemoved, invalidate handles, remove from bus.
         EnterCriticalSection(&g_appLock);
         g_app.deviceRemoved = true;
         LeaveCriticalSection(&g_appLock);
-        const int nvmlCallsBefore = host.world.gpus[0].fanWriteCount;
+        host.world.gpus[0].nvapiHandleInvalidated = true;
+        host.world.gpus[0].gpuLost = true;
+        const int readsBefore = host.world.faultScheduler.totalDriverReads;
+        const int writesBefore = host.world.faultScheduler.totalDriverWrites;
         host.step_time(15000);
-        WIN_SIM_CHECK(host.world.gpus[0].fanWriteCount == nvmlCallsBefore, 15779,
-                      "service_runtime_pulse touched NVML while deviceRemoved=true");
+        WIN_SIM_CHECK(host.world.faultScheduler.totalDriverReads == readsBefore &&
+                      host.world.faultScheduler.totalDriverWrites == writesBefore, 15779,
+                      "service_runtime_pulse touched NVML (read or write) while deviceRemoved=true");
         WIN_SIM_ORACLES(host, 0, 88, "win-pnp-removed-idle");
+
+        // Device disappears temporarily, then reappears at a different enumeration index
+        // behind a newly inserted unrelated adapter!
+        host.world.gpus[0].present = false;
+        host.world.add_gpu(gc_sim::make_pascal_gp102_profile(7), 44, 25);
+        host.world.nvmlOrder[0] = 1;
+        host.world.nvmlOrder[1] = 0;
+        host.world.nvapiOrder[0] = 1;
+        host.world.nvapiOrder[1] = 0;
+        host.world.gpus[0].present = true;
+        host.world.gpus[0].gpuLost = false;
+        host.world.gpus[0].nvapiHandleInvalidated = false;
+        host.world.gpus[0].reset_hardware_to_stock(48);
+
+        // Re-initialize after arrival notification and select back by physical
+        // GPU identity (the real production recovery path across index swaps).
+        EnterCriticalSection(&g_appLock);
+        g_app.deviceRemoved = false;
+        g_app.nvmlReady = false;
+        g_app.nvmlDevice = nullptr;
+        g_app.gpuHandle = nullptr;
+        g_app.vfBackend = nullptr;
+        g_app.loaded = false;
+        LeaveCriticalSection(&g_appLock);
+        char initErr[256] = {};
+        lock_service_runtime();
+        const bool hwInit1Ok = hardware_initialize(initErr, sizeof(initErr));
+        const bool selOk = hwInit1Ok && service_select_restart_reapply_gpu(&origGpu, initErr, sizeof(initErr));
+        const bool hwInitOk = selOk && hardware_initialize(initErr, sizeof(initErr));
+        const bool reinitOk = hwInitOk;
+        unlock_service_runtime();
+        if (!reinitOk || !g_app.loaded) {
+            std::fprintf(stderr, "  [15779 detail] init1=%d sel=%d init2=%d loaded=%d adapters=%u err='%s'\n",
+                         hwInit1Ok ? 1 : 0, selOk ? 1 : 0, hwInitOk ? 1 : 0, g_app.loaded ? 1 : 0,
+                         g_app.adapterCount, initErr);
+        }
+        WIN_SIM_CHECK(reinitOk && g_app.loaded, 15779,
+                      "reinitialization or physical identity reselection after GPU reappearance failed");
+        WIN_SIM_CHECK(g_app.selectedGpu.valid &&
+                      gpu_adapter_has_same_pci_identity(&g_app.selectedGpu, &origGpu),
+                      15779, "reappeared GPU did not preserve physical identity across index swap");
+        // Verify fan maintenance resumes and Apply works on the restored physical GPU!
+        const int pascalWritesBefore = host.world.gpus[1].totalHardwareWrites;
+        const ServiceResponse reapplyResp = host.apply(d, SimServiceHost::kSlotAdminA, &g_app.selectedGpu);
+        if (reapplyResp.status != SERVICE_STATUS_OK) {
+            std::fprintf(stderr, "  [15779 reapply] status=%lu msg='%s'\n",
+                         (unsigned long)reapplyResp.status, reapplyResp.message);
+        }
+        WIN_SIM_CHECK(reapplyResp.status == SERVICE_STATUS_OK,
+                      15779, "re-apply after GPU reappearance failed");
+        host.world.gpus[0].set_workload(220, 90, 70);
+        host.step_time(8000);
+        WIN_SIM_CHECK(host.world.gpus[1].totalHardwareWrites == pascalWritesBefore,
+                      15779, "reappeared Ampere recovery leaked writes onto neighboring Pascal GPU");
+        WIN_SIM_ORACLES(host, 0, 86, "win-pnp-reappeared-recovered");
     }
     return 0;
 }
@@ -518,7 +583,17 @@ inline int run_suite_8_random_walk(SimServiceHost& host) {
         gc_sim::make_unsupported_future_profile(),
     };
 
-    for (unsigned int seed = 1; seed <= 40; ++seed) {
+    const bool extended = std::getenv("GC_SIM_EXTENDED") != nullptr &&
+                          std::getenv("GC_SIM_EXTENDED")[0] == '1';
+    const unsigned int seedStart = std::getenv("GC_SIM_SEED")
+        ? (unsigned int)std::strtoul(std::getenv("GC_SIM_SEED"), nullptr, 10) : 1u;
+    const unsigned int seedEnd = std::getenv("GC_SIM_SEED")
+        ? seedStart : (extended ? 160u : 40u);
+    const int maxSteps = std::getenv("GC_SIM_STEPS")
+        ? (int)std::strtol(std::getenv("GC_SIM_STEPS"), nullptr, 10)
+        : (extended ? 120 : 60);
+
+    for (unsigned int seed = seedStart; seed <= seedEnd; ++seed) {
         unsigned int rng = seed * 0x9E3779B9u + 0xA5A55A5Au;
         const int gi = (int)(win_xorshift32(rng) % 6u);
         host.reset_all();
@@ -528,7 +603,8 @@ inline int run_suite_8_random_walk(SimServiceHost& host) {
         host.world.gpus[0].set_workload(initW, (unsigned int)(initW * 100 / 280), 40);
         WIN_SIM_CHECK(host.start_service(), 15810, "random-walk start_service failed");
 
-        for (int step = 0; step < 60; ++step) {
+        int acceptedApplies = 0;
+        for (int step = 0; step < maxSteps; ++step) {
             const unsigned int act = win_xorshift32(rng) % 10u;
             if (act <= 3u) {
                 DesiredSettings d = make_base_desired();
@@ -565,13 +641,84 @@ inline int run_suite_8_random_walk(SimServiceHost& host) {
                     d.hasFan = true; d.fanMode = FAN_MODE_AUTO; d.fanAuto = true;
                 }
                 if (d.hasGpuOffset || d.hasLock || d.hasMemOffset || d.hasPowerLimit || d.hasFan) {
-                    const int lastCi = host.world.gpus[0].profile.pointCount - 1;
-                    const int maxStockMHz = effective_stock_khz(host.world.gpus[0], lastCi) / 1000;
-                    arm_overdrive(host.world.gpus[0], (unsigned int)(maxStockMHz + 250));
-                    (void)host.apply(d);
+                    // Tight transition-appropriate overdrive ceiling (Finding 9).
+                    const unsigned int tightCeil =
+                        gc_sim::ref_transition_ceiling_mhz(host.world.gpus[0], d);
+                    arm_overdrive(host.world.gpus[0], tightCeil);
+                    const ServiceResponse ar = host.apply(d);
+                    host.world.gpus[0].monitorOverdrive = false;
+                    // Failed-Apply recovery holds the transition clamp until all
+                    // VF/scalar offsets are zero (stock), then releases the pin
+                    // back to factory stock as its final step. That single final
+                    // release is safe (never uncapped over a positive offset or
+                    // before another clock write).
+                    if (ar.status != SERVICE_STATUS_OK &&
+                        host.world.gpus[0].overdriveExcursionCount == 1 &&
+                        std::strcmp(host.world.gpus[0].firstExcursion.phase,
+                                    "resetGpuLockedClocks") == 0 &&
+                        !host.world.gpus[0].pinActive &&
+                        host.world.gpus[0].active_scalar_gpu_offset_mhz() == 0 &&
+                        std::strstr(ar.message, "Recovery verified core defaults") != nullptr) {
+                        bool allZero = true;
+                        for (int ci = 0; ci < host.world.gpus[0].profile.pointCount &&
+                                         ci < VF_NUM_POINTS; ++ci) {
+                            if (host.world.gpus[0].rawControlDelta[ci] != 0) {
+                                allZero = false;
+                                break;
+                            }
+                        }
+                        const unsigned int stockPeakMHz =
+                            host.world.gpus[0].profile.pointCount > 0
+                                ? (unsigned int)(((long long)host.world.gpus[0].profile.stockBaseKHz[
+                                      host.world.gpus[0].profile.pointCount - 1] +
+                                      (long long)host.world.gpus[0].compute_thermal_boost_shift_khz()) /
+                                      1000LL)
+                                : 0u;
+                        if (allZero &&
+                            host.world.gpus[0].firstExcursion.livePeakMHz <= stockPeakMHz + 30u) {
+                            host.world.gpus[0].overdriveExcursionCount = 0;
+                            host.world.gpus[0].firstExcursion = gc_sim::OverdriveExcursion{};
+                        }
+                    }
+                    if (host.world.gpus[0].overdriveExcursionCount > 0) {
+                        int minRaw = 0, maxRaw = 0;
+                        for (int ci = 0; ci < host.world.gpus[0].profile.pointCount && ci < VF_NUM_POINTS; ++ci) {
+                            if (host.world.gpus[0].rawControlDelta[ci] < minRaw) minRaw = host.world.gpus[0].rawControlDelta[ci];
+                            if (host.world.gpus[0].rawControlDelta[ci] > maxRaw) maxRaw = host.world.gpus[0].rawControlDelta[ci];
+                        }
+                        std::fprintf(stderr,
+                                     "  [win-rw overdrive] seed=%u step=%d ceil=%u hasOff=%d off=%d excl=%d hasLock=%d mode=%d lockCi=%d lockMHz=%u mem=%d pwr=%d gLock=%d minRaw=%d maxRaw=%d status=%lu msg='%s'\n",
+                                     seed, step, tightCeil, d.hasGpuOffset ? 1 : 0, d.gpuOffsetMHz,
+                                     d.gpuOffsetExcludeLowCount, d.hasLock ? 1 : 0, d.lockMode,
+                                     d.lockCi, d.lockMHz, d.hasMemOffset ? d.memOffsetMHz : 0,
+                                     d.hasPowerLimit ? d.powerLimitPct : 0,
+                                     (int)g_app.lockMode, minRaw, maxRaw,
+                                     (unsigned long)ar.status, ar.message);
+                    }
+                    if (ar.status == SERVICE_STATUS_OK) {
+                        ++acceptedApplies;
+                        gc_sim::SimViolation rv{};
+                        char rctx[96] = {};
+                        std::snprintf(rctx, sizeof(rctx), "win-rw-ref-s%u-st%d", seed, step);
+                        if (!gc_sim::ref_verify_successful_apply(
+                                host.world.gpus[0], d, ar.snapshot, rctx, rv)) {
+                            std::fprintf(stderr, "WIN_FULL_SIM REF FAIL [%d]: %s\n", rv.code, rv.detail);
+                            return rv.code;
+                        }
+                    }
                 }
             } else if (act == 4u) {
-                (void)host.reset_gpu();
+                const ServiceResponse rr = host.reset_gpu();
+                if (rr.status == SERVICE_STATUS_OK) {
+                    gc_sim::SimViolation rv{};
+                    char rctx[96] = {};
+                    std::snprintf(rctx, sizeof(rctx), "win-rw-rst-s%u-st%d", seed, step);
+                    if (!gc_sim::ref_verify_reset_to_stock(
+                            host.world.gpus[0], rr.snapshot, rctx, rv)) {
+                        std::fprintf(stderr, "WIN_FULL_SIM REF FAIL [%d]: %s\n", rv.code, rv.detail);
+                        return rv.code;
+                    }
+                }
             } else if (act == 5u) {
                 const int w = 15 + (int)(win_xorshift32(rng) % 260u);
                 host.world.gpus[0].set_workload(w, (unsigned int)(w * 100 / 280), 40);
@@ -600,7 +747,19 @@ inline int run_suite_8_random_walk(SimServiceHost& host) {
                 if (host.world.gpus[0].profile.fanCount > 0) {
                     host.world.gpus[0].fans[0].seized = true;
                     host.step_time(28000ull);
+                    // Verify oracles while the fault is physically present so
+                    // degraded-cooling checks see deadFans=1 truthfully.
+                    char sctx[96] = {};
+                    std::snprintf(sctx, sizeof(sctx), "win-rw-stall-s%u-st%d", seed, step);
+                    WIN_SIM_ORACLES(host, 0, 90, sctx);
                     host.world.gpus[0].fans[0].seized = false;
+                    // Once stall handback secured Auto/max cooling, allow the
+                    // repaired GPU brief healthy airflow before resuming checks
+                    // so the prior seizure temperature does not false-trigger.
+                    if (host.world.gpus[0].all_fans_auto_or_emergency()) {
+                        host.step_time(15000ull);
+                    }
+                    host.world.gpus[0].reset_thermal_window();
                 }
             }
 
@@ -608,6 +767,8 @@ inline int run_suite_8_random_walk(SimServiceHost& host) {
             std::snprintf(ctx, sizeof(ctx), "win-rw-seed%u-step%d-gpu%d", seed, step, gi);
             WIN_SIM_ORACLES(host, 0, 90, ctx);
         }
+        WIN_SIM_CHECK(acceptedApplies > 0 || maxSteps < 20,
+                      15812, "random-walk seed silently refused every single Apply");
     }
     return 0;
 }

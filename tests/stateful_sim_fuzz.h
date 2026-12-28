@@ -23,6 +23,7 @@
 #include "vf_tail_floor_policy.h"
 #include "apply_clock_ceiling_policy.h"
 #include "fan_runtime_policy.h"
+#include "fan_emergency_handback_policy.h"
 #include "fan_stall_policy.h"
 #include "gpu_intent_owner_policy.h"
 #include "linux_gpu_selection.h"
@@ -63,18 +64,38 @@ static GpuAdapterInfo make_adapter(const gc_sim::SimGpuProfile& p) {
     return a;
 }
 
-static void release_fans_to_auto_or_emergency(
+static FanEmergencyHandbackReport release_fans_to_auto_or_emergency(
     NvmlApi& api, nvmlDevice_t dev, gc_sim::VirtualGpuDevice& gpu) {
-    if (gpu.profile.fanCount == 0 || gpu.profile.fanCountRefused) return;
-    for (unsigned int f = 0; f < gpu.profile.fanCount && f < MAX_GPU_FANS; ++f) {
-        if (api.setDefaultFanSpeed(dev, f) != NVML_SUCCESS) {
-            // Driver refused Auto: escalate to emergency 100% (or hardware max).
-            const int emg = fan_manual_effective_percent(
-                FAN_RUNTIME_EMERGENCY_PERCENT, (int)gpu.profile.fanMinPct,
-                (int)gpu.profile.fanMaxPct, true);
-            (void)api.setFanSpeed(dev, f, (unsigned int)emg);
-        }
-    }
+    return fan_emergency_handback_execute(
+        gpu.profile.fanCountRefused ? 0u : gpu.profile.fanCount,
+        (int)gpu.profile.fanMinPct, (int)gpu.profile.fanMaxPct, true,
+        [&](unsigned int f) {
+            return api.setDefaultFanSpeed(dev, f) == NVML_SUCCESS;
+        },
+        [&](unsigned int f, int pct) {
+            return api.setFanSpeed(dev, f, (unsigned int)pct) == NVML_SUCCESS;
+        },
+        [&](unsigned int f) {
+            FanHandbackReadResult r{};
+            unsigned int pol = 0, tgt = 0, meas = 0;
+            const nvmlReturn_t pr = api.getFanControlPolicy(dev, f, &pol);
+            if (pr == NVML_SUCCESS) {
+                r.readOk = true;
+                r.policyKnown = true;
+                r.isAuto = (pol == NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW);
+                r.isManual = (pol == NVML_FAN_POLICY_MANUAL);
+            } else if (pr == NVML_ERROR_NOT_SUPPORTED) {
+                r.readOk = true;
+                r.policyUnsupported = true;
+            }
+            if (api.getTargetFanSpeed(dev, f, &tgt) == NVML_SUCCESS) {
+                r.readOk = true; r.targetKnown = true; r.targetPct = (int)tgt;
+            }
+            if (api.getFanSpeed(dev, f, &meas) == NVML_SUCCESS) {
+                r.readOk = true; r.measuredKnown = true; r.measuredPct = (int)meas;
+            }
+            return r;
+        });
 }
 
 }  // namespace gc_stateful_fuzz
@@ -123,6 +144,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     bool hasActiveIntent = false;
     DesiredSettings activeIntent{};
     bool fanRuntimeActive = false;
+    bool fanOwned = false;
+    bool fanFaultPublished = false;
     FanRuntimeState fanRuntime{};
     FanStallTracker stallTracker{};
     unsigned int fanFailures = 0;
@@ -189,6 +212,41 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
             const int activeFloorKHz = vf_tail_floor_matches(
                 tailFloor, topoKey, s_world.driverVersionMs, s_world.driverVersionLs)
                 ? tailFloor.effectiveMinKHz : 0;
+            // Exercise real tail-floor learning when flatten saturates (Finding 5).
+            if (gpu0.profile.driverFlattenTailCapKHz < 0 &&
+                floor.graphicsEnd > 50 &&
+                !vf_tail_floor_matches(tailFloor, topoKey,
+                                       s_world.driverVersionMs, s_world.driverVersionLs)) {
+                int stockKHz[VF_NUM_POINTS]{};
+                int simOff[VF_NUM_POINTS]{};
+                unsigned int liveKHz[VF_NUM_POINTS]{};
+                bool tailMask[VF_NUM_POINTS]{};
+                const int flatCi = floor.floorEnd + 8;
+                const int scale = (int)gpu0.profile.backend->graphicsFrequencyScale;
+                for (int ci = 0; ci < floor.graphicsEnd; ++ci) {
+                    stockKHz[ci] = (int)live[ci].freq_kHz;
+                    simOff[ci] = ci > flatCi ? -2500000 : 0;
+                    tailMask[ci] = (ci >= flatCi);
+                    const int eff = ci > flatCi ? gpu0.profile.driverFlattenTailCapKHz : 0;
+                    const long long lf = (long long)stockKHz[ci] + eff;
+                    liveKHz[ci] = (unsigned int)(lf > 135000LL ? lf : 135000LL);
+                    (void)scale;
+                }
+                const VfTailFloorMeasurement meas = vf_tail_floor_measure(
+                    stockKHz, liveKHz, simOff, tailMask, floor.graphicsEnd,
+                    flatCi, (long long)stockKHz[flatCi], -2500000LL);
+                if (meas.measured && meas.driverLimited) {
+                    (void)vf_tail_floor_update(
+                        &tailFloor, meas, topoKey,
+                        s_world.driverVersionMs, s_world.driverVersionLs);
+                    char enc[128]{};
+                    VfTailFloor dec{};
+                    GC_FUZZ_CHECK(vf_tail_floor_format(tailFloor, enc, sizeof(enc)) &&
+                                  vf_tail_floor_parse(enc, &dec) &&
+                                  dec.effectiveMinKHz == tailFloor.effectiveMinKHz,
+                                  "learned tail floor failed persistence round-trip");
+                }
+            }
 
             CurvePlanInput planIn{};
             planIn.curve = live;
@@ -265,17 +323,21 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
             ++fanCmdKey;
             fanFailures = 0;
             if (fMode == 0u || gpu0.profile.fanCount == 0 || gpu0.profile.fanCountRefused) {
-                gc_stateful_fuzz::release_fans_to_auto_or_emergency(api, dev0, gpu0);
+                const FanEmergencyHandbackReport hb =
+                    gc_stateful_fuzz::release_fans_to_auto_or_emergency(api, dev0, gpu0);
                 fanRuntimeActive = false;
+                fanOwned = fan_emergency_handback_keeps_ownership(hb.outcome);
+                fanFaultPublished = fanOwned;
                 activeIntent.hasFan = 1;
-                activeIntent.fanAuto = 1;
-                activeIntent.fanMode = FAN_MODE_AUTO;
+                activeIntent.fanAuto = fan_emergency_handback_is_fully_auto(hb.outcome) ? 1 : 0;
+                activeIntent.fanMode = fan_emergency_handback_is_fully_auto(hb.outcome)
+                    ? FAN_MODE_AUTO : FAN_MODE_FIXED;
                 gc_sim::SimViolation v{};
-                if (!gpu0.fans[0].writeRefused) {
-                    GC_FUZZ_CHECK(gc_sim::oracle_check_no_orphaned_manual_fan(
-                                      gpu0, false, "fuzz-auto", v),
-                                  "manual fan remained orphaned after switching to AUTO");
-                }
+                GC_FUZZ_CHECK(gc_sim::oracle_check_handback_truthfulness(
+                                  gpu0, hb.outcome == FAN_HANDBACK_OUTCOME_VERIFIED_AUTO,
+                                  fanFaultPublished,
+                                  "fuzz-auto", v),
+                              "dishonest fan handback after fuzz AUTO switch");
             } else {
                 hasActiveIntent = true;
                 activeIntent.hasFan = 1;
@@ -289,6 +351,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
                 fan_curve_normalize(&activeIntent.fanCurve);
                 fanRuntime = FanRuntimeState{};
                 fanRuntimeActive = true;
+                fanOwned = true;
+                fanFaultPublished = false;
                 const int effPct = fan_manual_effective_percent(
                     fixedPct, (int)gpu0.profile.fanMinPct,
                     (int)gpu0.profile.fanMaxPct, true);
@@ -381,16 +445,20 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
                     }
                 }
                 if (triggerHandback) {
-                    gc_stateful_fuzz::release_fans_to_auto_or_emergency(api, dev0, gpu0);
+                    const FanEmergencyHandbackReport hb =
+                        gc_stateful_fuzz::release_fans_to_auto_or_emergency(api, dev0, gpu0);
                     fanRuntimeActive = false;
-                    activeIntent.fanAuto = 1;
-                    activeIntent.fanMode = FAN_MODE_AUTO;
+                    fanOwned = fan_emergency_handback_keeps_ownership(hb.outcome);
+                    fanFaultPublished = fanOwned;
+                    activeIntent.fanAuto = fan_emergency_handback_is_fully_auto(hb.outcome) ? 1 : 0;
+                    activeIntent.fanMode = fan_emergency_handback_is_fully_auto(hb.outcome)
+                        ? FAN_MODE_AUTO : FAN_MODE_FIXED;
                     gc_sim::SimViolation v{};
-                    if (!gpu0.fans[0].writeRefused) {
-                        GC_FUZZ_CHECK(gc_sim::oracle_check_no_orphaned_manual_fan(
-                                          gpu0, false, "fuzz-handback", v),
-                                      "fan remained stranded after runtime handback");
-                    }
+                    GC_FUZZ_CHECK(gc_sim::oracle_check_handback_truthfulness(
+                                      gpu0, hb.outcome == FAN_HANDBACK_OUTCOME_VERIFIED_AUTO,
+                                      fanFaultPublished,
+                                      "fuzz-handback", v),
+                                  "dishonest fan handback after runtime escalation");
                 }
             }
         } else if (op == 3u) {
@@ -400,8 +468,10 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
             gpu0.set_workload(watts, util, 50u);
             const uint8_t faultBits = in.byte();
             if (gpu0.profile.fanCount > 0) {
-                gpu0.fans[0].seized = (faultBits & 0x01u) != 0;
-                gpu0.fans[0].autoRefused = (faultBits & 0x02u) != 0;
+                const unsigned int fi = (unsigned int)(in.byte() % gpu0.profile.fanCount);
+                gpu0.fans[fi].seized = (faultBits & 0x01u) != 0;
+                gpu0.fans[fi].autoRefused = (faultBits & 0x02u) != 0;
+                gpu0.fans[fi].writeRefused = (faultBits & 0x08u) != 0;
                 gpu0.tempReadFails = (faultBits & 0x04u) != 0;
             }
         } else if (op == 4u) {
@@ -452,12 +522,16 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
             }
             // Hardware reset to stock on sleep means manual fans are now Auto.
             fanRuntimeActive = false;
+            fanOwned = false;
+            fanFaultPublished = false;
         } else if (op == 5u) {
             // Driver upgrade invalidates previous learned tail floor.
             const unsigned int oldLs = s_world.driverVersionLs;
             const unsigned int newLs = oldLs + 100u + (unsigned int)(in.byte() % 50u);
             s_world.upgrade_driver(newLs, "580.10", 0, true);
             fanRuntimeActive = false;
+            fanOwned = false;
+            fanFaultPublished = false;
             if (tailFloor.valid && tailFloor.driverVersionLs == oldLs) {
                 GC_FUZZ_CHECK(!vf_tail_floor_matches(
                                   tailFloor, tailFloor.topologyKey,
@@ -478,6 +552,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
             }
             s_world.reboot(nextBootTemp, ambientC);
             fanRuntimeActive = false;
+            fanOwned = false;
+            fanFaultPublished = false;
             if (bootEndDiskPresent) {
                 const LinuxBootEndStartPlan lPlan = linux_boot_end_start_plan(
                     LINUX_BOOT_END_LOAD_VALID, &bootEndDisk, s_world.bootId, nullptr);
@@ -532,6 +608,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
             hasActiveIntent = false;
             activeIntent = DesiredSettings{};
             fanRuntimeActive = false;
+            fanOwned = false;
+            fanFaultPublished = false;
             if (linux_boot_end_plan_release(&bootEnd, &bootEndDisk)) {
                 linux_boot_end_note_stored(&bootEnd, &bootEndDisk);
                 bootEndDiskPresent = true;
@@ -541,19 +619,23 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
                               gpu0, false, "fuzz-reset", v),
                           "manual fan survived Reset");
         } else if (op == 10u) {
-            // Simulated failed Apply with writeAttempted == true:
-            // Must release owned manual fan BEFORE retiring active intent!
-            if (fanRuntimeActive) {
-                gc_stateful_fuzz::release_fans_to_auto_or_emergency(api, dev0, gpu0);
+            // Exercise the shared non-transactional emergency handback policy
+            // across arbitrary per-fan Auto/manual refusal combinations!
+            FanEmergencyHandbackReport hb{};
+            hb.outcome = FAN_HANDBACK_OUTCOME_ABSENT;
+            if (fanRuntimeActive || fanOwned) {
+                hb = gc_stateful_fuzz::release_fans_to_auto_or_emergency(api, dev0, gpu0);
+                fanOwned = fan_emergency_handback_keeps_ownership(hb.outcome);
+                fanFaultPublished = fanOwned;
             }
             fanRuntimeActive = false;
-            hasActiveIntent = false;
+            hasActiveIntent = fanOwned;
             gc_sim::SimViolation v{};
-            if (!gpu0.fans[0].writeRefused) {
-                GC_FUZZ_CHECK(gc_sim::oracle_check_no_orphaned_manual_fan(
-                                  gpu0, false, "fuzz-failed-apply", v),
-                              "failed Apply left manual fan orphaned");
-            }
+            GC_FUZZ_CHECK(gc_sim::oracle_check_handback_truthfulness(
+                              gpu0, hb.outcome == FAN_HANDBACK_OUTCOME_VERIFIED_AUTO,
+                              fanFaultPublished,
+                              "fuzz-failed-apply", v),
+                          "failed Apply left fan state dishonest or unreported");
         }
     }
 

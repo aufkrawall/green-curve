@@ -15,8 +15,10 @@
 #include "linux_full_sim_harness.h"
 #include "desired_active_intent_match.h"
 #include "intent_readback_status.h"
+#include "sim_reference_model.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
 
 namespace linux_sim {
@@ -515,8 +517,8 @@ inline int run_suite_boot_standby_and_recovery(SimDaemonHost& host) {
         !host.world.gpus[0].all_fans_auto())
         return 15661;
 
-    // 3E. Failed ACTIVE persistence + failed hardware rollback -> never publishes ACTIVE,
-    // hands fan back to driver AUTO, latches stateUncertain!
+    // 3E. Failed ACTIVE persistence + REAL failed hardware rollback -> never publishes
+    //     ACTIVE, records UNCERTAIN, hands fan back to driver AUTO, latches stateUncertain!
     host.stop_daemon(true);
     host.reset_all();
     host.world.add_gpu(gc_sim::make_blackwell_gb205_profile(1), 55, 25);
@@ -524,18 +526,22 @@ inline int run_suite_boot_standby_and_recovery(SimDaemonHost& host) {
     DesiredSettings persistTest = make_base_desired();
     persistTest.hasGpuOffset = 1;
     persistTest.gpuOffsetMHz = 75;
+    persistTest.hasMemOffset = 1;
+    persistTest.memOffsetMHz = 300;
     persistTest.hasFan = 1;
     persistTest.fanMode = FAN_MODE_FIXED;
     persistTest.fanPercent = 60;
     linux_sim_rt::disk().failActiveStore = true;
-    // Make rollback fail too so we hit the exact failed-rollback path.
-    host.world.gpus[0].clockOffsetWriteFails = false;
-    host.world.gpus[0].vfSetFails = false;
+    // Fail the 2nd mem-offset write (which is rollback!) while letting the 1st write succeed!
+    const int rbRule = host.world.faultScheduler.add_api_fault(
+        "nvmlDeviceSetClockOffsets(MEM)", gc_sim::SIM_FAULT_FAIL_BEFORE_MUTATION, 2, 2, 0);
     ServiceResponse failResp = host.apply(persistTest);
     linux_sim_rt::disk().failActiveStore = false;
     if (failResp.status == SERVICE_STATUS_OK) return 15663;
-    if (linux_sim_rt::disk().hasState &&
-        linux_sim_rt::disk().state.state == LINUX_DAEMON_RECORD_ACTIVE)
+    if (!host.world.faultScheduler.rule_triggered(rbRule)) return 15664;
+    if (!host.ctl.stateUncertain ||
+        !linux_sim_rt::disk().hasState ||
+        linux_sim_rt::disk().state.state != LINUX_DAEMON_RECORD_UNCERTAIN)
         return 15664;
     if (!host.world.gpus[0].all_fans_auto()) return 15665;
     host.stop_daemon(true);
@@ -678,7 +684,17 @@ inline int run_suite_stateful_random_walk(SimDaemonHost& host) {
         gc_sim::make_unsupported_future_profile(5),
     };
 
-    for (unsigned int seed = 1; seed <= 40; ++seed) {
+    const bool extended = std::getenv("GC_SIM_EXTENDED") != nullptr &&
+                          std::getenv("GC_SIM_EXTENDED")[0] == '1';
+    const unsigned int seedStart = std::getenv("GC_SIM_SEED")
+        ? (unsigned int)std::strtoul(std::getenv("GC_SIM_SEED"), nullptr, 10) : 1u;
+    const unsigned int seedEnd = std::getenv("GC_SIM_SEED")
+        ? seedStart : (extended ? 160u : 40u);
+    const int maxSteps = std::getenv("GC_SIM_STEPS")
+        ? (int)std::strtol(std::getenv("GC_SIM_STEPS"), nullptr, 10)
+        : (extended ? 120 : 60);
+
+    for (unsigned int seed = seedStart; seed <= seedEnd; ++seed) {
         unsigned int rng = seed * 2654435761u + 17u;
         const gc_sim::SimGpuProfile& prof = pool[seed % (sizeof(pool) / sizeof(pool[0]))];
         const int startTemp = 20 + (int)(next_u32(rng) % 60); // 20C..79C
@@ -686,10 +702,11 @@ inline int run_suite_stateful_random_walk(SimDaemonHost& host) {
         host.world.add_gpu(prof, startTemp, 24);
         if (!host.start_daemon()) return 15690;
 
-        for (int step = 0; step < 60; ++step) {
+        int acceptedApplies = 0;
+        for (int step = 0; step < maxSteps; ++step) {
             const unsigned int op = next_u32(rng) % 12;
             if (op <= 2) {
-                // Apply a valid combination of OC / curve / fan.
+                // Apply a valid combination of OC / curve / fan with overdrive monitor armed.
                 ServiceResponse cur = host.get_snapshot();
                 DesiredSettings d = make_base_desired();
                 const unsigned int shape = next_u32(rng) % 4;
@@ -718,9 +735,38 @@ inline int run_suite_stateful_random_walk(SimDaemonHost& host) {
                     d.fanMode = FAN_MODE_CURVE;
                     d.fanCurve = make_safe_fan_curve((next_u32(rng) & 1u) != 0, 3, 6);
                 }
-                (void)host.apply(d, nullptr, SERVICE_APPLY_ORIGIN_GUI, (next_u32(rng) & 1u) != 0);
+                host.world.gpus[0].overdriveExcursionCount = 0;
+                host.world.gpus[0].firstExcursion = gc_sim::OverdriveExcursion{};
+                host.world.gpus[0].monitorOverdrive = true;
+                host.world.gpus[0].safeTransitionCeilingMHz =
+                    gc_sim::ref_transition_ceiling_mhz(host.world.gpus[0], d);
+                const bool resetOc = (d.hasGpuOffset || d.hasLock) ? true : ((next_u32(rng) & 1u) != 0);
+                const ServiceResponse ar = host.apply(
+                    d, nullptr, SERVICE_APPLY_ORIGIN_GUI, resetOc);
+                host.world.gpus[0].monitorOverdrive = false;
+                if (ar.status == SERVICE_STATUS_OK) {
+                    ++acceptedApplies;
+                    gc_sim::SimViolation rv{};
+                    char rctx[96] = {};
+                    std::snprintf(rctx, sizeof(rctx), "lnx-rw-ref-s%u-st%d", seed, step);
+                    if (!gc_sim::ref_verify_successful_apply(
+                            host.world.gpus[0], d, ar.snapshot, rctx, rv)) {
+                        std::fprintf(stderr, "linux random-walk ref fail: %s\n", rv.detail);
+                        return rv.code;
+                    }
+                }
             } else if (op == 3) {
-                (void)host.reset_gpu();
+                const ServiceResponse rr = host.reset_gpu();
+                if (rr.status == SERVICE_STATUS_OK) {
+                    gc_sim::SimViolation rv{};
+                    char rctx[96] = {};
+                    std::snprintf(rctx, sizeof(rctx), "lnx-rw-rst-s%u-st%d", seed, step);
+                    if (!gc_sim::ref_verify_reset_to_stock(
+                            host.world.gpus[0], rr.snapshot, rctx, rv)) {
+                        std::fprintf(stderr, "linux random-walk reset ref fail: %s\n", rv.detail);
+                        return rv.code;
+                    }
+                }
             } else if (op == 4) {
                 // Workload change (idle <-> heavy gaming) + thermal time step.
                 const bool heavy = (next_u32(rng) & 1u) != 0;
@@ -759,7 +805,13 @@ inline int run_suite_stateful_random_walk(SimDaemonHost& host) {
                 DesiredSettings d = make_base_desired();
                 d.hasGpuOffset = 1;
                 d.gpuOffsetMHz = 40;
-                (void)host.apply(d);
+                host.world.gpus[0].overdriveExcursionCount = 0;
+                host.world.gpus[0].firstExcursion = gc_sim::OverdriveExcursion{};
+                host.world.gpus[0].monitorOverdrive = true;
+                host.world.gpus[0].safeTransitionCeilingMHz =
+                    gc_sim::ref_transition_ceiling_mhz(host.world.gpus[0], d);
+                (void)host.apply(d, nullptr, SERVICE_APPLY_ORIGIN_GUI, true);
+                host.world.gpus[0].monitorOverdrive = false;
                 linux_sim_rt::disk().failActiveStore = false;
             } else {
                 host.step_time(3000);
@@ -769,10 +821,17 @@ inline int run_suite_stateful_random_walk(SimDaemonHost& host) {
             char ctx[96] = {};
             std::snprintf(ctx, sizeof(ctx), "rand-seed=%u-step=%d-op=%u", seed, step, op);
             if (!host.verify_oracles(0, 90, ctx, v)) {
-                std::fprintf(stderr, "linux random-walk violation: %s\n", v.detail);
+                const auto& g = host.world.gpus[0];
+                const int last = g.profile.pointCount > 0 ? g.profile.pointCount - 1 : 0;
+                std::fprintf(stderr, "linux random-walk violation: %s (temp=%dC boostKHz=%d scalar=%d rawLast=%d pin=%d/%u)\n",
+                             v.detail, g.effective_temp_c(), g.compute_thermal_boost_shift_khz(),
+                             g.active_scalar_gpu_offset_mhz(), g.rawControlDelta[last],
+                             g.pinActive ? 1 : 0, g.pinMaxMHz);
+                host.world.faultScheduler.dump_trace(stderr, 12);
                 return v.code;
             }
         }
+        if (acceptedApplies == 0 && maxSteps >= 20) return 15693;
         host.stop_daemon(true);
     }
     return 0;

@@ -1,36 +1,60 @@
 # Fan Control
 
-## Windows failed-Apply owned-fan handback (2026-12-28)
+## Shared non-transactional emergency fan handback (2026-12-28)
 
-Source anchors: `source/main_service_lifecycle_apply.cpp`
-(`service_release_owned_fan_on_write_failure()`,
-`service_lifecycle_latch_write_failure()`),
+Source anchors: `source/fan_emergency_handback_policy.h`,
+`source/main_runtime_nvml_fans.cpp` (`nvml_emergency_fan_handback()`),
+`source/main_service_lifecycle_apply.cpp` (`service_release_owned_fan_on_write_failure()`),
+`source/main_service_recovery.cpp` (`service_disable_automatic_restore()`),
 `source/main_service_pipe_switch.cpp`,
-`tests/windows_full_sim_scenarios_core.h` (Suite 2E and Suite 8),
+`source/main_service_reset_fan.h`,
+`source/main_service_ownership_handback.cpp`,
+`source/main_fan_runtime_failure.cpp`,
+`source/main_gpu_rollback.h`,
+`source/linux_backend_fan_control.h` (`linux_backend_emergency_fan_handback()`),
+`source/linux_fan_ownership.h`,
+`source/linux_fan_runtime.h`,
+`tests/windows_full_sim_scenarios_ext.h` (Suite 9A/9B, `15820-15831`),
+`tests/linux_full_sim_scenarios_ext.h` (`15905-15909`),
+`tests/sim_virtual_world_tests.cpp` (`15580-15583`),
 `tools/sim_gates.py`.
 
-- **Defect caught by simulation:** the Windows service 40-seed stateful random
-  walk surfaced a thermal-safety gap when an Apply (interactive pipe
-  `SERVICE_CMD_APPLY` or automatic lifecycle restore) failed with
-  `writeAttempted == true` while Green Curve already owned a running manual fan
-  curve or fixed duty. Calling `service_disable_automatic_restore(...,
-  keepRunningFan=false)` retired `g_serviceHasActiveDesired` and stopped the
-  fan worker without returning the hardware fan to driver Auto, stranding the
-  GPU in manual mode at its last duty while the service snapshot reported Auto
-  (Linux already handed back via `daemon_fan_ownership_release_for_uncertain()`).
-- **Invariant:** before `service_disable_automatic_restore()` retires ownership
-  and stops the fan worker after a failed write, both Windows sites invoke
-  `service_release_owned_fan_on_write_failure()` under the runtime lock. When
-  a manual fan runtime or owned non-Auto fan intent exists, it skips NVML only
-  if `g_app.deviceRemoved || nvml_crash_recovery_active()`; otherwise it hands
-  the fan back to driver Auto via `service_reset_fan_to_driver()`, falls back
-  to emergency `FAN_RUNTIME_EMERGENCY_PERCENT` (100%) and stops the fan runtime
-  if Auto is refused, refreshes `g_serviceControlState`, and logs diagnostics.
-- **Verification:** Suite 2E (dedicated regression test covering both Auto
-  handback and refused-Auto emergency 100%) and Suite 8 (40-seed random walk)
-  of `tests/windows_full_sim_fixture.cpp` under normal and ASan/UBSan builds,
-  plus source gate enforcement in `tools/sim_gates.py`. Software-simulated only;
-  no live physical-GPU failed-Apply injection was run.
+- **Why transactional fan writes failed emergency cooling:** ordinary manual
+  fan writes (`nvml_set_fan_manual()`) abort on the first failing fan and roll
+  back earlier fans. On a 3-fan GPU where one fan refuses manual writes and
+  another refuses driver Auto, calling transactional `nvml_set_fan_manual(100)`
+  aborted emergency cooling and left the Auto-refusing fan stranded at low
+  manual duty while clearing ownership and publishing no fault.
+- **Invariant:** every emergency handback path on both OSes (failed Apply,
+  runtime escalation/stall, ownership handback, shutdown, GPU rollback, and
+  Linux uncertain/lockout paths) executes `fan_emergency_handback_execute()`:
+  pass 1 tries driver Auto independently on every controllable fan and reads
+  back; pass 2 tries clamped emergency maximum (`FAN_RUNTIME_EMERGENCY_PERCENT`)
+  independently only on fans not verified Auto; it never aborts on one fan's
+  failure and never rolls back a fan that reached Auto or emergency cooling.
+  Outcomes distinguish `ABSENT`, `VERIFIED_AUTO`, `EMERGENCY_COOLING`,
+  `PARTIAL`, `FAILED`, and `UNKNOWN`; `PARTIAL`/`FAILED`/`UNKNOWN` map to
+  `SERVICE_FAN_HANDBACK_FAILED`, preserve active/marker ownership until verified
+  Auto or Reset, and put the compact per-fan summary (`auto=... emg=... fail=...
+  [f3:...]`) first in the 104-byte `ServiceFanFault::detail` buffer so per-fan
+  fault tags are not truncated.
+- **Watchdog coverage:** `service_release_owned_fan_on_write_failure()`,
+  `service_shutdown_owned_fan()`, `escalate_fan_runtime_handback()`, and the
+  post-lock bodies of `SERVICE_CMD_APPLY` and `SERVICE_CMD_RESET` execute under
+  `ServiceHardwareWorkScope` so hung recovery or preparation driver calls remain
+  visible to the hardware wedge watchdog even when no fan worker runs.
+- **Windows failed-Apply handback history:** the original gap where
+  `service_disable_automatic_restore()` retired ownership without releasing an
+  owned manual fan was caught by Suite 8 random-walk exploration and fixed via
+  `service_release_owned_fan_on_write_failure()`. Ordinary Reset continues to
+  use `service_reset_fan_to_driver()`.
+- **Verification:** Suite 9A/9B (`15820-15831`, including standalone
+  no-worker watchdog check), Linux Suite 6 (`15905-15909`), virtual-world
+  policy permutations (`15580-15583`), `stateful_sim` libFuzzer (20,000 runs),
+  mutation checks (`M1`-`M4`, `M8` all killed), and source gates in
+  `tools/sim_gates.py`, `tools/fan_gates.py`, and `tools/apply_ceiling_gates.py`.
+  Software-simulated only; physical multi-fan partial-refusal hardware remains
+  unverified.
 
 ## Windows fan hysteresis re-verify and Linux fan-ownership hardening (2026-12-26)
 

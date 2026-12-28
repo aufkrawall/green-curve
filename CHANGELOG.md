@@ -43,7 +43,9 @@ Safer automatic restore after Windows or Linux stops unexpectedly, and clearer W
 - **Driver hang recovery:** the service could stop with automatic restore switched off, instead of restarting itself, when a stuck driver call returned during its recovery.
 - **Restart detection:** the background service could treat a new Windows boot as the previous one; recovery and crash-handback records now expire with every restart.
 - **Windows fan curve hysteresis:** periodic 15-second fan checks no longer override hysteresis and drop fan speed before temperature passes the threshold.
-- **Windows fan handback after a failed Apply:** if an Apply fails while a custom fan curve or fixed fan speed is active, the background service now returns fan control to driver Auto (or 100% emergency cooling if Auto is refused) instead of stopping fan management with fans stuck in manual mode.
+- **Windows fan handback after a failed Apply:** if an Apply fails while a custom fan curve or fixed fan speed is active, each fan is now handed back to driver Auto (or 100% emergency cooling if Auto is refused) independently, preserving cooling on healthy fans and reporting any unresolved fan fault instead of silently stopping fan management.
+- **Cold-boot profile refusal on Windows:** an unachievable saved profile on a cold stock GPU is now refused before touching clock locks or resetting, matching Linux.
+- **Switching GPU clock offset modes on Windows:** switching between a selective curve offset and a uniform GPU offset on Pascal–Lovelace no longer briefly stacks both offsets or leaves an old uniform offset active after releasing a hard clock pin.
 - **Auxiliary clock display:** SYS and VIDEO clock offsets now sync into the Windows app and appear in the Auxiliary Clocks dialog alongside XBAR.
 - **Windows driver recovery:** an Apply or Reset during a recovery restart no longer stops the service or switches automatic restore off.
 - **Windows profile saves:** large profiles and configs without a final line break are preserved.

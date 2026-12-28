@@ -7,13 +7,59 @@
   overdrive watchdog across every VF, scalar-offset, and lock-reset write while
   under simulated 3D load (`oracle_check_no_overdrive()`, `15507`).
 - Both integrated OS simulators (`tests/linux_full_sim_fixture.cpp`,
-  `tests/windows_full_sim_fixture.cpp`), cross-platform differential tests
-  (`tests/sim_differential_tests.cpp`, `15875-15882`), and the 10th libFuzzer
-  target (`stateful_sim`, `tests/stateful_sim_fuzz.h`) exercise
-  `F-APPLY-CEILING` plans, Pascal absent-clamp rules, Ampere
-  `memoryMayDropFlatten` guards, and failed-rollback cap retention across
-  Pascal..Blackwell and Unsupported/Future profiles. Physical under-load
-  hardware replay remains tracked separately.
+  `tests/windows_full_sim_fixture.cpp`) enable tight transition-appropriate
+  ceilings via `ref_transition_ceiling_mhz()` (`tests/sim_reference_model.h`,
+  using `stockPeak` for unlocked incoming requests so releasing a pin over a
+  raised curve stays caught) and verify functional register outcomes with
+  `ref_verify_successful_apply()` / `ref_verify_reset_to_stock()`. On Windows
+  failed-Apply recovery, the guard remains armed through the full stock reset
+  and releases only once all VF/scalar offsets are zero.
+- **Windows unshaped-stock pre-write provenance fix (2026-12-28):**
+  `source/gpu_backend_apply_lock_pretail.h` previously hardcoded
+  `baseIsPostReset = false` even when `route.evidence ==
+  CURVE_PLAN_EVIDENCE_UNSHAPED_LIVE`, causing an infeasible cold-boot logon
+  profile to arm a transition clamp, sleep through reset-to-stock, and latch a
+  write-failure lockout before refusing at the post-reset backstop. It now
+  checks `g_app.readback.gpuOffset && g_app.gpuClockOffsetkHz == 0` and uses
+  `LIVE_BASE` on proven unshaped stock (keeping `AGREEMENT` for shaped curves),
+  matching `source/linux_graphics_offset_control.h`. Covered by Suite 3B
+  (`15747`), mutation `M9_drop_unshaped_stock_live_base`, and
+  `tools/apply_ceiling_gates.py`.
+- **Windows non-resetting split-backend scalar stacking & masking fixes (2026-12-28):**
+  the 160-seed × 120-step extended Windows walk (`GC_SIM_EXTENDED=1`) caught
+  two additional real split-backend (`Pascal..Lovelace`) defects:
+  1. `seed=27 step=102` (Turing): when switching from a positive selective VF
+     curve (`+82 MHz`) to a positive dedicated NVML scalar (`+66 MHz`) with
+     `resetOcBeforeApply=false`, `curve_point_plan_gpu_offset_routing()` sets
+     both `shouldApplyGpuOffset` and `gpuPolicyViaCurveBatch`, and
+     `gpu_backend_apply.cpp` wrote the scalar first — spiking uncapped to
+     `2175 MHz` before clearing the old VF delta.
+     `apply_clear_positive_vf_before_scalar()`
+     (`source/gpu_backend_apply_scalar_shift_runtime.h`) now clears
+     positive-only VF offsets and resets retained selective tracking first
+     (leaving negative offsets / active `FLATTEN` untouched). Covered by
+     Suite 9D-2 (`15844-15845`).
+  2. `seed=37 steps 85->87->88` (Ampere): `current_applied_gpu_offset_mhz()`
+     and `current_applied_gpu_offset_excludes_low_points()`
+     (`source/main_gpu_state.cpp`) allowed stale selective VF state
+     (`-7 MHz, excl=10`) to mask a live non-zero NVML scalar (`+89 MHz`),
+     causing the next selective Apply (`-8 MHz, excl=10`, unlocked) to skip
+     `zeroPriorScalarBeforeCurveBatch`, release the hard pin over live
+     `+89 MHz` (`2235 MHz`), and report `"-8 MHz selective offset verified."`.
+     A live non-zero NVML scalar on split backends is now authoritative.
+     Covered by Suite 9D-3 (`15846-15847`).
+- **Known direct-IPC design limit (Linux):** a raw legacy direct-IPC request
+  sending `hasGpuOffset=1` with `resetOcBeforeApply=false` over an uncleared
+  unlocked VF curve bypasses `linux_tui_prepare_apply_request()` (which sets
+  `resetOcBeforeApply=true`), so `linux_backend_mutation.cpp` can stack the
+  scalar offset onto the existing `rawControlDelta` curve. Normal TUI/CLI
+  clients always pass `resetOcBeforeApply=true`.
+- Cross-platform differential tests (`tests/sim_differential_tests.cpp`,
+  `15850-15882`), canonical end-to-end `DIFF_SUMMARY` comparisons across the
+  real Windows and Linux simulators, and the `stateful_sim` libFuzzer target
+  (`tests/stateful_sim_fuzz.h`) cover `F-APPLY-CEILING`, Pascal absent-clamp
+  rules, Ampere `memoryMayDropFlatten` guards, and failed-rollback cap
+  retention. Physical under-load hardware replay remains tracked separately.
 
 ## Linux per-transaction ceiling state (2026-11-25)
 

@@ -36,6 +36,7 @@ namespace win_sim {
     if (!(host).verify_oracles((gpuIdx), (maxTemp), (ctx), _v)) {             \
         std::fprintf(stderr, "WIN_FULL_SIM ORACLE FAIL [%d]: %s\n",           \
                      _v.code, _v.detail);                                     \
+        (host).world.faultScheduler.dump_trace(stderr, 24);                   \
         return _v.code;                                                       \
     }                                                                         \
 } while (0)
@@ -575,9 +576,42 @@ inline int run_suite_3_hot_cold_boot(SimServiceHost& host) {
         hreq.applyOrigin = SERVICE_APPLY_ORIGIN_LOGON;
         WIN_SIM_CHECK(host.exec_request(hreq, caller).status == SERVICE_STATUS_OK, 15746,
                       "cold-boot overflow handoff failed");
+        const int vfWritesBefore = host.world.gpus[0].vfWriteCount;
+        const int scalarWritesBefore = host.world.gpus[0].scalarGpuWriteCount;
+        const int lockWritesBefore = host.world.gpus[0].lockWriteCount;
+        const int memWritesBefore = host.world.gpus[0].scalarMemWriteCount;
+        host.world.faultScheduler.traceCount = 0;
+        host.world.faultScheduler.traceHead = 0;
         host.drain_lifecycle();
-        WIN_SIM_CHECK(host.world.gpus[0].fans[0].policy == NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW,
-                      15747, "cold-boot overflow refusal left manual fan orphaned");
+        DWORD coldLockout = SERVICE_AUTO_RESTORE_LOCKOUT_NONE;
+        const bool lockedOut = service_auto_restore_is_locked_out(&coldLockout);
+        WIN_SIM_CHECK(host.world.gpus[0].all_fans_auto(),
+                      15747, "cold-boot overflow refusal left a manual fan orphaned");
+        if (host.world.gpus[0].vfWriteCount != vfWritesBefore ||
+            host.world.gpus[0].scalarGpuWriteCount != scalarWritesBefore ||
+            host.world.gpus[0].lockWriteCount != lockWritesBefore ||
+            host.world.gpus[0].scalarMemWriteCount != memWritesBefore) {
+            std::fprintf(stderr,
+                         "  [15747 detail] dVf=%d dScalar=%d dLock=%d dMem=%d lockedOut=%d fail='%s'\n",
+                         host.world.gpus[0].vfWriteCount - vfWritesBefore,
+                         host.world.gpus[0].scalarGpuWriteCount - scalarWritesBefore,
+                         host.world.gpus[0].lockWriteCount - lockWritesBefore,
+                         host.world.gpus[0].scalarMemWriteCount - memWritesBefore,
+                         lockedOut ? 1 : 0, g_serviceAutoApplyFailure.detail);
+        }
+        WIN_SIM_CHECK(host.world.gpus[0].vfWriteCount == vfWritesBefore &&
+                      host.world.gpus[0].scalarGpuWriteCount == scalarWritesBefore &&
+                      host.world.gpus[0].lockWriteCount == lockWritesBefore &&
+                      host.world.gpus[0].scalarMemWriteCount == memWritesBefore,
+                      15747, "cold-boot overflow refusal mutated GPU clocks before refusing");
+        WIN_SIM_CHECK(host.world.gpus[0].scalarGpuOffsetP0MHz == 0 &&
+                      host.world.gpus[0].scalarMemOffsetP0EffMHz == 0 &&
+                      !host.world.gpus[0].pinActive &&
+                      !g_serviceHasActiveDesired &&
+                      !lockedOut,
+                      15747, "cold-boot overflow pre-write refusal must keep stock, no ownership, and no write-failure lockout");
+        WIN_SIM_CHECK(g_serviceLastLifecycleResult == SERVICE_LIFECYCLE_RESULT_TRANSIENT_NOT_READY,
+                      15747, "cold-boot overflow pre-write refusal did not record SERVICE_LIFECYCLE_RESULT_TRANSIENT_NOT_READY");
         WIN_SIM_ORACLES(host, 0, 85, "win-cold-boot-overflow");
 
         // Feasible cold-boot profile with headroom (warmStock60 + 160) -> applies cleanly!
