@@ -136,6 +136,7 @@ LINUX_FIXTURES = (
     ("linux_crash_report_regression", "crash report"),
     ("linux_gpu_selection_store_regression", "GPU selection store"),
     ("linux_daemon_state_regression", "daemon recovery state"),
+    ("linux_full_sim_fixture", "integrated Linux headless simulation"),
 )
 LINUX_FIXTURE_EXTRA_SOURCES = {
     "linux_transport_regression": ("fan_curve.cpp", "config_text_utils.cpp"),
@@ -147,6 +148,9 @@ LINUX_FIXTURE_EXTRA_SOURCES = {
         "linux_gpu_target_config.cpp", "linux_port.cpp",
         "linux_port_profiles.cpp", "linux_profile_output.cpp", "linux_startup_sync.cpp",
         "config_text_utils.cpp", "fan_curve.cpp"),
+    "linux_full_sim_fixture": (
+        "fan_curve.cpp", "config_text_utils.cpp", "app_shared.cpp",
+        "vf_backends.cpp", "platform_posix.cpp"),
 }
 
 # Translation units every Win32 fuzz target links.  Hoisted out of the command
@@ -353,6 +357,7 @@ def run_linux_fixtures(ctx, tmp_dir, extra_flags, test_env):
             "-o", fixture_exe,
             fixture_source,
             *extra_sources,
+            "-lpthread", "-ldl",
         ])
         if native and extra_flags:
             cmd.extend(extra_flags)
