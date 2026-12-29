@@ -179,9 +179,10 @@ static inline const LinuxGpuUuid* linux_backend_selected_uuid(const LinuxGpuStat
         ? &g->adapterUuids[g->selectedAdapterIndex] : nullptr;
 }
 static inline bool linux_backend_recovery_binding_matches(const LinuxGpuState* before, const LinuxGpuState* after) {
-    const auto* oldUuid = linux_backend_selected_uuid(before);
-    const auto* newUuid = linux_backend_selected_uuid(after);
-    if (linux_gpu_uuid_valid(oldUuid) && linux_gpu_uuid_valid(newUuid))
+    if (!before || !after) return false;
+    const LinuxGpuUuid* const oldUuid = linux_backend_selected_uuid(before);
+    const LinuxGpuUuid* const newUuid = linux_backend_selected_uuid(after);
+    if (oldUuid && newUuid && linux_gpu_uuid_valid(oldUuid) && linux_gpu_uuid_valid(newUuid))
         return strcmp(oldUuid->text, newUuid->text) == 0;
     return linux_gpu_identity_matches(&before->selectedGpu, &after->selectedGpu);
 }
