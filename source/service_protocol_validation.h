@@ -118,6 +118,8 @@ static inline const char* service_request_reject_reason(
     if ((r->flags & SERVICE_REQUEST_FLAG_FAN_RECOVERY) != 0 &&
         (r->command != SERVICE_CMD_APPLY || !r->desired.hasFan))
         return "fan recovery mark without a fan setting to apply";
+    if (r->expectedFanFaultSerial && (r->flags & SERVICE_REQUEST_FLAG_FAN_RECOVERY) == 0)
+        return "fan failure named without a fan recovery mark";
     if (r->expectedControlRevision && r->command != SERVICE_CMD_APPLY)
         return "control revision on another command";
     // Explicit state reads may retry backend discovery. No other read-only
@@ -360,7 +362,7 @@ static inline void validate_service_snapshot_for_ipc(ServiceSnapshot* s) {
     if (s->lastLifecycleTrigger > SERVICE_LIFECYCLE_TRIGGER_DRIVER_RECOVERY) {
         s->lastLifecycleTrigger = SERVICE_LIFECYCLE_TRIGGER_NONE;
     }
-    if (s->lastLifecycleResult > SERVICE_LIFECYCLE_RESULT_FAILED) {
+    if (s->lastLifecycleResult > SERVICE_LIFECYCLE_RESULT_NOT_POSSIBLE) {
         s->lastLifecycleResult = SERVICE_LIFECYCLE_RESULT_NONE;
     }
     if (s->autoRestoreLockoutReason > SERVICE_AUTO_RESTORE_LOCKOUT_MAX) {
@@ -416,7 +418,7 @@ static inline bool validate_service_state_envelope_for_ipc(
         snapshot->activeProfileSlot > 255u ||
         snapshot->lastLifecycleTrigger >
             SERVICE_LIFECYCLE_TRIGGER_DRIVER_RECOVERY ||
-        snapshot->lastLifecycleResult > SERVICE_LIFECYCLE_RESULT_FAILED ||
+        snapshot->lastLifecycleResult > SERVICE_LIFECYCLE_RESULT_NOT_POSSIBLE ||
         snapshot->autoRestoreLockoutReason >
             SERVICE_AUTO_RESTORE_LOCKOUT_MAX ||
         snapshot->health.reason > SERVICE_GPU_HEALTH_STATE_UNCERTAIN ||

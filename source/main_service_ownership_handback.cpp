@@ -401,9 +401,9 @@ static bool service_ownership_handback_run_locked(const char* origin,
     // strands other controllable fans or rolls back verified protection.
     bool fanOk = true;
     char fanDetail[192] = {};
+    FanEmergencyHandbackReport fanReport = {};
     if (g_app.fanSupported) {
         set_last_apply_phase("ownership handback: fan to driver auto");
-        FanEmergencyHandbackReport fanReport = {};
         fanOk = nvml_emergency_fan_handback(&fanReport, fanDetail, sizeof(fanDetail));
         if (fanOk) {
             g_app.fanIsAuto = true;
@@ -443,6 +443,17 @@ static bool service_ownership_handback_run_locked(const char* origin,
             g_serviceOwnershipGraphicsSurfaces = inFlight.graphicsControlSurfaces;
             InterlockedExchange(&g_serviceOwnershipMarkerCommitted, 1);
         }
+    }
+    if (!fanOk) {
+        // The emergency duty is this process's now: every client sees the
+        // failure, and a fan setting chosen before the restart cannot answer it.
+        ServiceFanFault fault = {};
+        fault.kind = SERVICE_FAN_FAULT_REPEATED_FAILURES;
+        fault.handback = fan_emergency_handback_to_wire(fanReport.outcome);
+        fault.serial = 1;
+        set_message(fault.detail, sizeof(fault.detail), "%s; %s handback",
+            fanReport.summary[0] ? fanReport.summary : "emergency handback incomplete", origin);
+        service_fan_runtime_handback_publish(&fault, scope == OWNERSHIP_HANDBACK_SCOPE_FULL);
     }
     if (!success) {
         set_message(detail, detailSize, "%s%s%s",

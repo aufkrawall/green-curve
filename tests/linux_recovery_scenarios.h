@@ -399,6 +399,109 @@ inline int stale_editor_is_refused(SimDaemonHost& h) {
     return 0;
 }
 
+// The driver takes the fan back without being asked by us: every fan is Auto
+// after a suspend or a reset.  Hold, marker, fault, unconfirmed settings and
+// published state must agree on that at once -- and must not when it is not so.
+inline int driver_took_the_fan_back(SimDaemonHost& h) {
+    enum Case { SUSPEND_THEN_APPLY, SUSPEND_THEN_RESUME, SUSPEND_THEN_FAILED_APPLY, HANDBACK_REFUSED,
+                NO_POLICY_GETTER, ONE_FAN_ONLY, DAEMON_RESTART, FRESH_CHOICE, CASES };
+    for (int curve = 0; curve < 2; ++curve)
+    for (int c = 0; c < CASES; ++c) {
+        if (int rc = enter_fan_hold(h, curve != 0, 16440)) return rc;
+        gc_sim::VirtualGpuDevice& g = h.world.gpus[0];
+        const gc_u32 oldSerial = h.ctl.fanFault.serial;
+        // An unrelated Apply first: the fan itself is what stays unconfirmed.
+        if (h.apply(single_edit(h, S_MEM)).status != SERVICE_STATUS_OK || !hold_intact(h) ||
+            !(h.get_snapshot().state.unverifiedDomains & SERVICE_MUTATION_DOMAIN_FAN)) return 16441;
+        const bool stillHeld = c == HANDBACK_REFUSED || c == ONE_FAN_ONLY || c == NO_POLICY_GETTER;
+        if (c == ONE_FAN_ONLY) g.fans[0].policy = NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW;
+        else if (c != HANDBACK_REFUSED) h.world.suspend_for(30000ull, 44, true);
+        nvmlReturn_t (*getter)(nvmlDevice_t, unsigned int, unsigned int*) = h.ctl.gpu.nvml.getFanControlPolicy;
+        if (c == NO_POLICY_GETTER) h.ctl.gpu.nvml.getFanControlPolicy = nullptr;
+        const unsigned int duty = g.fans[1].targetDutyPct;
+        ServiceResponse r = {};
+        if (c == SUSPEND_THEN_RESUME) {
+            (void)h.resume_restore();
+            r = h.get_snapshot();
+        } else if (c == DAEMON_RESTART) {
+            h.stop_daemon(false);
+            if (!h.start_daemon()) return 16442;
+            h.step_time(6000);
+            r = h.get_snapshot();
+        } else if (c == SUSPEND_THEN_FAILED_APPLY) {
+            fail_writes(h, S_POWER, true);
+            r = h.apply(single_edit(h, S_POWER));
+            fail_writes(h, S_POWER, false);
+            if (r.status == SERVICE_STATUS_OK) return 16443;
+        } else if (c == FRESH_CHOICE) {
+            DesiredSettings manual = flatten_lock(h);
+            manual.hasPowerLimit = true; manual.powerLimitPct = 95;
+            manual.hasMemOffset = true; manual.memOffsetMHz = 125;
+            manual.hasFan = true; manual.fanMode = FAN_MODE_FIXED; manual.fanPercent = 45;
+            // Nothing is held any more, so a manual fan needs no answer to it.
+            r = h.apply(manual);
+            if (r.status != SERVICE_STATUS_OK || !fan_is_manual_at(h, 1u, 45) || h.ctl.stateUncertain ||
+                !h.ctl.fanOwnershipMarkerCommitted || fan_recovery_hold_published(r.snapshot.fanFault)) return 16444;
+            h.stop_daemon(true);
+            continue;
+        } else {
+            r = h.apply(single_edit(h, S_POWER));
+            if (r.status != SERVICE_STATUS_OK) return 16445;
+        }
+        h.ctl.gpu.nvml.getFanControlPolicy = getter;
+        if (stillHeld) {
+            if (!linux_daemon_fan_in_emergency_hold(h.ctl) || !h.ctl.fanOwnershipMarkerCommitted ||
+                !fan_recovery_hold_published(r.snapshot.fanFault) || r.snapshot.fanFault.serial != oldSerial ||
+                !(r.state.unverifiedDomains & SERVICE_MUTATION_DOMAIN_FAN) ||
+                g.fans[1].targetDutyPct != duty) return 16446;
+        } else {
+            if (!gpu(h).all_fans_auto() || linux_daemon_fan_in_emergency_hold(h.ctl) ||
+                h.ctl.fanOwnershipMarkerCommitted || linux_sim_rt::disk().hasFanMarker ||
+                fan_recovery_hold_published(r.snapshot.fanFault) ||
+                r.snapshot.activeFanMode != FAN_MODE_AUTO) return 16447;
+            if (c != DAEMON_RESTART && (r.state.unverifiedDomains & SERVICE_MUTATION_DOMAIN_FAN)) return 16448;
+            // The manual fan that stopped with the failure stays stopped.
+            h.step_time(12000);
+            if (!gpu(h).all_fans_auto()) return 16449;
+        }
+        h.stop_daemon(true);
+    }
+    return 0;
+}
+
+// A choice answers the failure it was made for, not a later one.
+inline int answers_belong_to_one_failure(SimDaemonHost& h) {
+    for (int curve = 0; curve < 2; ++curve) {
+        if (int rc = enter_fan_hold(h, curve != 0, 16450)) return rc;
+        DesiredSettings manual = make_base_desired();
+        manual.hasMemOffset = true; manual.memOffsetMHz = 125;
+        manual.hasFan = true;
+        manual.fanMode = curve ? FAN_MODE_CURVE : FAN_MODE_FIXED;
+        manual.fanPercent = curve ? 0 : 39;
+        if (curve) manual.fanCurve = make_safe_fan_curve(false, 3, 6);
+        const gc_u32 first = h.ctl.fanFault.serial;
+        h.world.gpus[0].fans[1].autoRefused = true;
+        fail_writes(h, S_MEM, true);
+        (void)h.apply(single_edit(h, S_MEM));
+        fail_writes(h, S_MEM, false);
+        const gc_u32 second = h.ctl.fanFault.serial;
+        if (second == first || !hold_intact(h)) return 16451;
+        h.applyFlags = SERVICE_REQUEST_FLAG_FAN_RECOVERY;
+        h.answeredFanFault = first;
+        const int writes = gpu(h).totalHardwareWrites;
+        for (int again = 0; again < 2; ++again)
+            if (h.apply(manual).status == SERVICE_STATUS_OK || gpu(h).totalHardwareWrites != writes ||
+                h.ctl.fanFault.serial != second || !hold_intact(h)) return 16452;
+        h.answeredFanFault = second;
+        const bool ok = h.apply(manual).status == SERVICE_STATUS_OK;
+        h.applyFlags = 0;
+        h.world.gpus[0].fans[1].autoRefused = false;
+        if (!ok || linux_daemon_fan_in_emergency_hold(h.ctl)) return 16453;
+        h.stop_daemon(true);
+    }
+    return 0;
+}
+
 }  // namespace recovery
 
 inline int run_suite_failure_recovery(SimDaemonHost& host) {
@@ -406,6 +509,8 @@ inline int run_suite_failure_recovery(SimDaemonHost& host) {
     if (int rc = recovery::deliberate_choices_end_hold(host)) return rc;
     if (int rc = recovery::unverified_settings_matrix(host)) return rc;
     if (int rc = recovery::lost_settings_after_failed_resume(host)) return rc;
+    if (int rc = recovery::driver_took_the_fan_back(host)) return rc;
+    if (int rc = recovery::answers_belong_to_one_failure(host)) return rc;
     return recovery::stale_editor_is_refused(host);
 }
 

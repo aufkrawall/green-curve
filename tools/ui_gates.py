@@ -833,15 +833,21 @@ def check_applied_profile_projection_order(ctx, require_text, forbid_text):
         "g_app.serviceActiveDesiredValid = activeDesiredValid && activeDesired;",
         "sync_applied_profile_from_service_metadata();",
         "the intent is projected before the applied-profile sync judges it")
-    for path in (sync_cpp, gui_state):
-        require_text(path, "response->state.activeDesiredValid, &response->desired",
-                     "envelope adoption hands the snapshot projection its own intent")
+    # Its own intent, without what the service says is not in force.
+    for path, valid, own in ((sync_cpp, "response->state.activeDesiredValid, inForce.get()", "intent_in_force(response->desired, response->state.unverifiedDomains)"),
+                             (gui_state, "response->state.activeDesiredValid, &inForce", "intent_in_force(response->desired, response->state.unverifiedDomains)")):
+        require_text(path, valid, "envelope adoption hands the snapshot projection its own intent")
+        require_text(path, own, "envelope adoption leaves out settings that are not in force")
+        forbid_text(path, "response->state.activeDesiredValid, &response->desired",
+                    "a lost setting is not projected as applied")
         forbid_text(path, "g_app.serviceActiveDesiredValid = response->state.activeDesiredValid;",
                     "no caller projects the intent after the identity was synced")
         forbid_text(path, "g_app.serviceActiveDesired = response->desired;",
                     "no caller projects the intent after the identity was synced")
-    require_text(gpu_state, "stateResponse.state.activeDesiredValid, &stateResponse.desired);",
+    require_text(gpu_state, "stateResponse.state.activeDesiredValid, inForce.get());",
                  "the CLI snapshot refresh hands the projection its own intent")
+    require_text(gpu_state, "intent_in_force(stateResponse.desired, stateResponse.state.unverifiedDomains)",
+                 "the CLI snapshot refresh leaves out settings that are not in force")
     forbid_text(gpu_state, "g_app.serviceActiveDesiredValid = true;",
                 "the CLI snapshot refresh does not project the intent afterwards")
 

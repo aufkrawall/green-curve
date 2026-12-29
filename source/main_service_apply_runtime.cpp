@@ -32,7 +32,7 @@ static bool service_apply_desired_settings(const DesiredSettings* desired, bool 
     bool replaceActiveIntent,
     const DesiredSettings* replacementIntent,
     gc_u32* outcomeSeverityOut,
-    bool standbyStashReplay) {
+    bool standbyStashReplay, bool fanHoldCarried) {
     if (writeAttemptedOut) *writeAttemptedOut = false;
     // Same rule as the backend: every early return here is a refusal.
     if (outcomeSeverityOut)
@@ -47,6 +47,8 @@ static bool service_apply_desired_settings(const DesiredSettings* desired, bool 
             "No Green Curve-owned settings were requested");
         return false;
     }
+    g_app.lastApplyRefusedAsImpossible = false;
+    const gc_u32 unverifiedBefore = service_unverified_domains_locked();
     char detail[256] = {};
     // Watched by the service wedge watchdog (service_wedge_watchdog_policy.h).
     ServiceHardwareWorkScope hardwareWork("apply");
@@ -109,7 +111,7 @@ static bool service_apply_desired_settings(const DesiredSettings* desired, bool 
     // Without a reset the apply only writes an offset that differs from the
     // current one, so "current" has to be what the GPU has now. After a suspend,
     // a driver restart or another program the last reading is not that.
-    if (desired->hasGpuOffset && !desired->resetOcBeforeApply) {
+    if ((desired->hasGpuOffset && !desired->resetOcBeforeApply) || unverifiedBefore) {
         const int lastReadingKHz = g_app.gpuClockOffsetkHz;
         char readDetail[128] = {};
         nvml_read_clock_offsets(readDetail, sizeof(readDetail));
@@ -134,7 +136,10 @@ static bool service_apply_desired_settings(const DesiredSettings* desired, bool 
             g_app.curve, g_app.freqOffsets, VF_NUM_POINTS, 0);
         if (!service_build_scoped_apply_plan(g_serviceHasActiveDesired ? &g_serviceActiveDesired : nullptr,
                 *desired, g_app.curve, g_app.vfFloorBinding.floor,
-                vf_curve_global_gpu_offset_supported(), &scopedPlan, result, resultSize)) return false;
+                vf_curve_global_gpu_offset_supported(), &scopedPlan, result, resultSize)) {
+            g_app.lastApplyRefusedAsImpossible = true;
+            return false;
+        }
         if (scopedPlan.hardware.memOffsetPrecise) {
             nvml_read_clock_offsets(result, resultSize);
             if (!g_app.readback.memOffset || !service_bind_scoped_memory_surface(
@@ -287,6 +292,7 @@ static bool service_apply_desired_settings(const DesiredSettings* desired, bool 
             if (outcomeSeverityOut) *outcomeSeverityOut = SERVICE_OUTCOME_SEVERITY_ERROR;
             return false;
         }
+        service_settle_unverified_after_apply(unverifiedBefore, *desired, result, resultSize);
         InterlockedExchange(&g_serviceReapplyInProgress, 0);
         service_clear_restart_reapply_snapshot();
         // The runtime must now drive exactly what the published intent owns
@@ -308,7 +314,7 @@ static bool service_apply_desired_settings(const DesiredSettings* desired, bool 
         // A successful Apply that wrote the fan re-established it on purpose:
         // a previous runtime handback is history unless post-Apply invariant
         // repair failed (main_service_fan_fault.cpp).
-        if (g_serviceFanHoldCarried) {
+        if (fanHoldCarried) {
             debug_log("fan fault: hold kept; this Apply did not choose a fan setting\n");
         } else if (fan_fault_should_clear_after_apply(desired && desired->hasFan,
                 fanInvariant == SERVICE_FAN_INTENT_REPAIR_FAILED)) {

@@ -362,6 +362,7 @@ static void handle_request(LinuxGpuController& ctl, const ServiceRequest* wireRe
                     break;
                 }
             }
+            daemon_fan_reconcile_driver_auto(ctl, "before an explicit Apply");
             bool hadPrevious = ctl.hasActiveDesired;
             const bool wasUncertain = ctl.stateUncertain;
             const gc_u32 unverifiedBefore = linux_daemon_unverified_domains(ctl);
@@ -379,7 +380,7 @@ static void handle_request(LinuxGpuController& ctl, const ServiceRequest* wireRe
                 break;
             }
             LinuxHardwareSnapshot before = {};
-            if (!daemon_fan_request_allowed(ctl, hardware, req->flags, unverifiedBefore, fanHoldBefore,
+            if (!daemon_fan_request_allowed(ctl, hardware, req, unverifiedBefore, fanHoldBefore,
                                             resp->message, sizeof(resp->message))) {
                 resp->status = SERVICE_STATUS_ERROR;
                 break;

@@ -32,6 +32,7 @@
 #include "service_auto_apply_failure.h"
 #include "service_fan_fault.h"
 #include "service_operation_tracker.h"
+#include "unverified_domains_policy.h"
 
 struct LinuxGpuController {
     // The bound backend; gpuReady once an init succeeded.
@@ -180,28 +181,13 @@ static inline gc_u32 linux_daemon_unverified_domains(const LinuxGpuController& c
     return ctl.uncertainDomains | ctl.lifecycleLostDomains;
 }
 
-// Every domain a request writes: with a GPU offset that rides on the curve, and
-// the graphics settings a baseline reset clears (never memory).
 static inline gc_u32 linux_daemon_request_domains(const DesiredSettings& d) {
-    gc_u32 domains = service_desired_mutation_domains(&d) &
-        ~(gc_u32)SERVICE_MUTATION_DOMAIN_RESET_BASELINE;
-    if (d.hasGpuOffset) domains |= SERVICE_MUTATION_DOMAIN_GPU_OFFSET;
-    if (d.resetOcBeforeApply)
-        domains |= SERVICE_MUTATION_DOMAIN_GPU_OFFSET | SERVICE_MUTATION_DOMAIN_VF_CURVE |
-                   SERVICE_MUTATION_DOMAIN_LOCK;
-    return domains;
+    return unverified_request_domains(d);
 }
 
-// What stays unverified once `d`, the request as written to the hardware, has
-// succeeded.  A sparse point update rewrites the points it owns, which settles a curve a
-// suspend cleared but not one a failed write may have left at any value.
 static inline gc_u32 linux_daemon_remaining_unverified_after_apply(gc_u32 unverified,
     gc_u32 uncertain, const DesiredSettings& d, bool fanHoldBefore) {
-    gc_u32 written = linux_daemon_request_domains(d);
-    if (!d.resetOcBeforeApply && (uncertain & SERVICE_MUTATION_DOMAIN_VF_CURVE) != 0 &&
-             d.applicationScope == DESIRED_SCOPE_UPDATE_INCLUDED)
-        written &= ~(gc_u32)SERVICE_MUTATION_DOMAIN_VF_CURVE;
-    gc_u32 rem = unverified & ~written;
+    gc_u32 rem = unverified_after_apply(unverified, uncertain, d);
     if (fanHoldBefore && !d.hasFan) rem |= (gc_u32)SERVICE_MUTATION_DOMAIN_FAN;
     return rem;
 }

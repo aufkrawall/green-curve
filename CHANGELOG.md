@@ -29,50 +29,46 @@
 
 ## Unreleased
 
-Safer automatic restore after Windows or Linux stops unexpectedly, and clearer Windows service logs when the GPU driver stalls.
+Safer recovery after a failed Apply, sleep or an unexpected shutdown, and no more settings that change back behind your back.
 
 ### Improved
 
-- **Service log when a read waits:** a state read that has to fall back to cached values now names what held the service up and for how long, instead of always blaming a recovery.
-- **Config file:** the background service no longer writes its own records into your `config.ini`; it keeps them in its own data folder.
-- **Service restart diagnostics:** when the service restarts itself after a driver hang, its last log lines are kept in its crash notes instead of being lost.
-- **Linux restore status:** `--status` no longer says an automatic write failed when automatic restore was paused for another safety reason.
+- **Several windows or users:** a draft follows settings changed elsewhere; an outdated one is not written but shown again for review.
+- **Settings lost in sleep:** what could not be restored is named and no longer shown as running.
+- **Service logs:** they name what a slow read waited for and survive a restart after a driver hang.
+- **Config file:** the Windows service no longer writes its own records into your `config.ini`.
+- **Auxiliary clocks:** SYS and VIDEO offsets now appear in the Windows dialog.
 
 ### Fixed
 
-- **Driver hang recovery:** the service could stop with automatic restore switched off, instead of restarting itself, when a stuck driver call returned during its recovery.
-- **Restart detection:** the background service could treat a new Windows boot as the previous one; recovery and crash-handback records now expire with every restart.
-- **Windows fan curve hysteresis:** periodic 15-second fan checks no longer override hysteresis and drop fan speed before temperature passes the threshold.
-- **Fan after a failed Apply:** a fan that has to stay at 100% keeps that speed until you choose a fan setting, select Auto or reset; changing another setting no longer brings the old fan setting back.
-- **Windows failed-Apply fan handback:** fans return to Auto one by one with retries, and undone clock or power settings no longer come back.
-- **Windows resume from sleep:** saved power limits and uniform GPU offsets are put back instead of only being shown.
-- **Windows locks and GPU offset:** applying a lock keeps the GPU offset that is still shown, and releasing one keeps the points you set below it.
-- **Windows memory offset after a failed lock:** GTX 10 cards no longer refuse memory changes until Reset.
-- **Windows profiles:** Save after Load stores what the window shows, loaded profiles no longer pick up points from the running settings, and slots with a fixed fan always load again.
+- **Fan after a failed Apply:** it stays at 100% until you choose a fan setting for that failure, select Auto or reset, and "held" ends once the driver has the fan again.
+- **Windows fan control:** periodic checks respect hysteresis, 1-2% changes apply, and a failed Apply returns fans one by one.
+- **Windows resume from sleep:** power limits and uniform GPU offsets are really put back.
+- **GPU offset and locks:** switching between uniform, selective and locked settings no longer stacks, loses or leaves offsets behind.
+- **GTX 10 memory offset:** a failed lock no longer blocks it until Reset.
+- **Windows profiles:** Save after Load stores what the window shows, fixed-fan slots always load, and large files are preserved.
 - **Edits during an Apply:** changes made while Windows is still applying are kept.
-- **Small fan changes on Windows:** a new fixed speed only 1-2% away is applied.
-- **Windows service answers:** an occasional false "not responding" is gone, and a request that never arrived is reported as unchanged.
-- **Linux after a failed write:** only settings that were written again count as confirmed; everything else stays marked until you apply or reset it.
-- **Linux shutdown fan handback:** shutdown leaves Auto fans alone and retries emergency cooling that did not take effect.
-- **Cold-boot profile refusal on Windows:** an unreachable saved profile is refused before anything is changed.
-- **Switching GPU offset modes:** uniform, selective and locked settings no longer stack or leave old offsets behind.
-- **Auxiliary clock display:** SYS and VIDEO clock offsets now sync into the Windows app and appear in the Auxiliary Clocks dialog alongside XBAR.
-- **Windows driver recovery:** an Apply or Reset during a recovery restart no longer stops the service or switches automatic restore off.
-- **Windows profile saves:** large profiles and configs without a final line break are preserved.
-- **Linux Apply and Reset:** a failure that could not be rolled back no longer reapplies settings at the next start.
-- **Linux setup:** install and uninstall no longer overlap, and uninstall removes all three systemd units. Needs `flock`.
-- **Linux TUI:** an open draft follows outside changes without losing your edits, broken mouse or escape input can no longer block the keyboard or trigger Apply, a closed terminal exits cleanly, and invalid fan-curve edits are refused.
+- **Unreachable profiles:** they are refused before anything changes.
+- **Windows driver recovery:** a stuck driver call, an Apply or a Reset during it no longer stops the service or automatic restore.
+- **Windows restart detection:** a new boot is no longer taken for the previous one.
+- **Windows service answers:** an occasional false "not responding" is gone.
+- **Linux after a failed write:** unconfirmed settings stay marked and are not reapplied at the next start.
+- **Linux shutdown:** Auto fans are left alone and emergency cooling is retried.
+- **Linux setup:** install and uninstall no longer overlap, and uninstall removes all systemd units.
+- **Linux TUI:** broken input cannot trigger Apply, and a closed terminal exits cleanly.
 
 ### Changed
 
-- **Automatic restore after an unexpected shutdown:** if Windows crashed, lost power or was reset while your settings were applied, they are no longer applied again at the next logon until you press Apply.
-- **Linux automatic restore after an unexpected shutdown:** if the machine crashed, hung or lost power while your settings were applied (also after stopping the daemon by hand), the daemon no longer re-applies them at the next boot until you Apply or Reset; normal reboots are unaffected.
-- **Matching versions:** the app and its background service or daemon must be updated together; an older one is refused.
+- **Automatic restore after an unexpected shutdown:** settings that were applied when the PC crashed or lost power wait for your next Apply.
+- **Matching versions:** update the app and its service or daemon together; an older one is refused.
 
 ### Security
 
-- **Background service:** hardened the service's internal synchronization objects and the permissions of its connection to the app.
-- **Windows service and installer:** pipe startup rejects squatted names, failed impersonation revert exits immediately, installer temp folders inherit admin-only ACLs, and post-update relaunch drops elevated tokens.
+- **Windows service and installer:** hardened the app connection, internal locks, temporary folders and the relaunch after an update.
+
+### Compatibility notes
+
+- **Linux setup:** needs `flock`.
 
 ## 0.34.0
 

@@ -54,7 +54,7 @@ int fan_after_a_failure() {
     // A fan setting that was already in the draft is not a choice.
     FanRecoveryChoice choice{};
     fan_recovery_choice_make(&choice);
-    fan_recovery_choice_observe(&choice, fault);
+    fan_recovery_choice_observe(&choice, fault, 1);
     if (choice.chosen) return 17303;
     DesiredSettings d = with_fan(FAN_MODE_FIXED, 40);
     d.hasMemOffset = true;
@@ -63,22 +63,43 @@ int fan_after_a_failure() {
     // One made while the hold is shown is, and seeing the same hold again
     // does not take it back.  A new failure does.
     fan_recovery_choice_make(&choice);
-    fan_recovery_choice_observe(&choice, fault);
+    fan_recovery_choice_observe(&choice, fault, 1);
     d = with_fan(FAN_MODE_FIXED, 40);
     if (!choice.chosen || fan_recovery_prepare_request(choice, fault, &d) || !d.hasFan) return 17305;
-    if (fan_recovery_request_flag(true, d) != SERVICE_REQUEST_FLAG_FAN_RECOVERY ||
-        fan_recovery_request_flag(false, d) || fan_recovery_request_flag(true, with_fan(FAN_MODE_AUTO, 0))) return 17306;
+    std::unique_ptr<ServiceRequest> r(new ServiceRequest{});
+    r->desired = with_fan(FAN_MODE_AUTO, 0);
+    fan_recovery_mark_request(r.get(), true, 7);
+    if (r->flags || r->expectedFanFaultSerial) return 17306;
+    r->desired = d;
+    fan_recovery_mark_request(r.get(), false, 7);
+    if (r->flags || r->expectedFanFaultSerial) return 17306;
+    fan_recovery_mark_request(r.get(), true, 7);
+    if (r->flags != SERVICE_REQUEST_FLAG_FAN_RECOVERY || r->expectedFanFaultSerial != 7) return 17306;
+    fan_recovery_unmark_request(r.get());
+    if (r->flags || r->expectedFanFaultSerial) return 17306;
     fault.serial = 8;
-    fan_recovery_choice_observe(&choice, fault);
+    fan_recovery_choice_observe(&choice, fault, 1);
+    if (choice.chosen) return 17307;
+    // The same serial from another service or GPU is another failure.
+    fan_recovery_choice_make(&choice);
+    fan_recovery_choice_observe(&choice, fault, 2);
     if (choice.chosen) return 17307;
 
     // The service itself refuses an unmarked manual fan, never Auto or an
     // Apply without a fan.
-    if (!fan_recovery_request_refused(true, d, 0) ||
-        fan_recovery_request_refused(true, d, SERVICE_REQUEST_FLAG_FAN_RECOVERY) ||
-        fan_recovery_request_refused(false, d, 0) ||
-        fan_recovery_request_refused(true, with_fan(FAN_MODE_AUTO, 0), 0) ||
-        fan_recovery_request_refused(true, blank(), 0)) return 17308;
+    const gc_u32 marked = SERVICE_REQUEST_FLAG_FAN_RECOVERY;
+    if (fan_recovery_request_verdict(true, 8, d, 0, 0) != FAN_RECOVERY_NOT_CHOSEN ||
+        fan_recovery_request_verdict(true, 8, d, 0, 8) != FAN_RECOVERY_NOT_CHOSEN ||
+        fan_recovery_request_verdict(true, 8, d, marked, 7) != FAN_RECOVERY_OUTDATED ||
+        fan_recovery_request_verdict(true, 8, d, marked, 9) != FAN_RECOVERY_OUTDATED ||
+        fan_recovery_request_verdict(true, 8, d, marked, 0) != FAN_RECOVERY_OUTDATED ||
+        fan_recovery_request_verdict(true, 8, d, marked, 8) != FAN_RECOVERY_ALLOWED ||
+        fan_recovery_request_verdict(false, 0, d, 0, 0) != FAN_RECOVERY_ALLOWED ||
+        fan_recovery_request_verdict(true, 8, with_fan(FAN_MODE_AUTO, 0), 0, 0) != FAN_RECOVERY_ALLOWED ||
+        fan_recovery_request_verdict(true, 8, blank(), 0, 0) != FAN_RECOVERY_ALLOWED) return 17308;
+    if (!std::strstr(fan_recovery_left_out_note(fault), "emergency")) return 17308;
+    fault.handback = SERVICE_FAN_HANDBACK_DRIVER_AUTO;
+    if (std::strstr(fan_recovery_left_out_note(fault), "emergency")) return 17308;
 
     // During an Apply the running fixed duty counts, not the outgoing intent.
     if (service_fixed_fan_target(true, 61, 40, 38) != 61 || service_fixed_fan_target(false, 61, 40, 38) != 40 ||
@@ -105,6 +126,12 @@ int recovery_marks_on_the_wire() {
         std::fprintf(stderr, "a marked fan choice was rejected: %s\n", why);
         return 17310;
     }
+    r->flags = 0;
+    r->expectedFanFaultSerial = 4;  // an answer without the mark
+    why = service_request_reject_reason(r.get());
+    if (!why || !std::strstr(why, "fan recovery")) return 17313;
+    r->flags = SERVICE_REQUEST_FLAG_FAN_RECOVERY;
+    r->expectedFanFaultSerial = 0;
     r->desired = blank();
     r->desired.hasMemOffset = true;
     why = service_request_reject_reason(r.get());

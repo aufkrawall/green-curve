@@ -173,6 +173,7 @@ static void service_handle_snapshot_request(const ServiceRequest* request,
                 detail[0] ? ": " : "", detail[0] ? detail : "");
         }
         if (authoritativeRefresh) {
+            service_fan_hold_reconcile_locked("snapshot", false);
             populate_control_state(&g_serviceControlState);
             g_serviceControlStateValid = true;
         } else {

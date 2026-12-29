@@ -231,7 +231,8 @@ static bool service_client_build_apply_request(const DesiredSettings* desired,
         const bool fanChosen = origin == SERVICE_APPLY_ORIGIN_GUI
             ? g_app.guiFanChoice.chosen && g_app.guiFanChoice.holdSerial != 0
             : service_apply_origin_is_explicit(origin);
-        request->flags |= fan_recovery_request_flag(fanChosen, *desired);
+        fan_recovery_mark_request(request, fanChosen, origin == SERVICE_APPLY_ORIGIN_GUI
+            ? g_app.guiFanChoice.holdSerial : fan_recovery_shown_serial(g_app.serviceFanFault));
     }
     request->targetGpu = g_app.selectedGpu;
     StringCchCopyA(request->source, ARRAY_COUNT(request->source),

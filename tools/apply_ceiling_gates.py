@@ -289,7 +289,7 @@ def check_all(ctx, require_text, forbid_text, require_order_in_operation):
     require_order_in_operation(
         apply_cpp,
         "static bool apply_desired_settings_service(const DesiredSettings* desired",
-        "if (!apply_curve_plan_anchor_is_writable(desired, result, resultSize)) return false;",
+        "if (!apply_curve_plan_anchor_is_writable(desired, result, resultSize)) return apply_refused_as_impossible();",
         "ApplyClockCeilingGuard clockCeiling(desired, releasesCurveCeiling,",
         "the writable-anchor refusal precedes the transition clamp")
     # The Linux daemon refuses a proven curve-plan failure before its

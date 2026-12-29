@@ -174,6 +174,8 @@ struct SimServiceHost {
     bool locksInitialized = false;
     bool serviceStarted = false;
     gc_u64 nextOpId = 1000;
+    gc_u64 expectedControlRevision = 0;  // 0: not an editor
+    gc_u32 answeredFanFault = 0;         // 0: the current one, as a client that just read it
     unsigned long long nextFanPulseDueMs = 0;
 
     // Session slot indices registered by default.
@@ -287,6 +289,7 @@ struct SimServiceHost {
         g_serviceOperationTrackerLoaded = false;
         g_serviceFanFault = ServiceFanFault{};
         g_serviceFanFaultSerial = 0;
+        g_serviceUnverifiedDomains = 0;
         g_sharedBankContentTrusted = 1;
         s_vfTailFloorLoadedFrom[0] = 0;
         gc_pipe_dispatch::service_admission_table().reset(world.monotonicMs);
@@ -523,6 +526,9 @@ struct SimServiceHost {
         req.expectedServiceInstanceId = snap.state.serviceInstanceId;
         req.expectedGpuGeneration = snap.state.gpuGeneration;
         req.expectedTopologySignature = snap.state.topologySignature;
+        req.expectedControlRevision = expectedControlRevision;
+        if (extraFlags & SERVICE_REQUEST_FLAG_FAN_RECOVERY)
+            req.expectedFanFaultSerial = answeredFanFault ? answeredFanFault : fan_recovery_shown_serial(snap.snapshot.fanFault);
         ServiceResponse resp = exec_request(req, caller);
         if (resp.status == SERVICE_STATUS_OK) nextFanPulseDueMs = world.monotonicMs;
         return resp;

@@ -113,7 +113,7 @@ void apply_to_gpu(TuiState* state) {
     bool ok = linux_daemon_apply_checked(
         state->targetGpu.valid ? &state->targetGpu : nullptr,
         &normalized, true, &state->service.state, &response,
-        result, sizeof(result), 0, state->fanChoice.chosen);
+        result, sizeof(result), 0, state->fanChoice.chosen, state->fanChoice.holdSerial);
     if (!ok) {
         // An unrecovered operation is NOT a failed one.  The write may have
         // committed; reporting it as "Apply failed" with the draft still dirty
@@ -131,7 +131,7 @@ void apply_to_gpu(TuiState* state) {
         return;
     }
     state->service = response;
-    fan_recovery_choice_observe(&state->fanChoice, response.snapshot.fanFault);
+    fan_recovery_choice_observe(&state->fanChoice, response.snapshot.fanFault, fan_recovery_authority(response.state));
     fan_recovery_choice_clear(&state->fanChoice);
     state->serviceOnline = true;
     desired_from_live_response(response, &state->desired);
@@ -140,9 +140,9 @@ void apply_to_gpu(TuiState* state) {
     state->dirty = false;
     state->loadedProfile = false;
     tui_slot_record_forget(&state->slotRecord);
-    snprintf(state->status, sizeof(state->status), "%s%s",
-             result[0] ? result : "Applied staged settings",
-             fanHeld ? " • fan stays at its emergency speed until you choose a fan setting" : "");
+    snprintf(state->status, sizeof(state->status), "%s%s%s",
+             result[0] ? result : "Applied staged settings", fanHeld ? " • " : "",
+             fanHeld ? fan_recovery_left_out_note(response.snapshot.fanFault) : "");
 }
 
 void reset_gpu(TuiState* state) {
@@ -195,7 +195,7 @@ void reset_gpu(TuiState* state) {
         return;
     }
     state->service = response;
-    fan_recovery_choice_observe(&state->fanChoice, response.snapshot.fanFault);
+    fan_recovery_choice_observe(&state->fanChoice, response.snapshot.fanFault, fan_recovery_authority(response.state));
     fan_recovery_choice_clear(&state->fanChoice);
     desired_from_live_response(response, &state->desired);
     state->acceptedDesired = state->desired;

@@ -676,6 +676,9 @@ static bool gui_mutation_queue_apply(const DesiredSettings* desired,
     if (!service_client_build_apply_request(desired, source, interactive,
             origin, profileSource, profileSlot, &work.request, status, statusSize)) return false;
     work.fanHoldSerial = g_app.guiFanChoice.holdSerial; work.draftRevision = g_app.guiDraftRevision;
+    work.baseRevision = g_app.serviceControlRevision;
+    // The editor's values are based on this exact state; a tray or rule pick is a whole profile.
+    if (context == GUI_MUTATION_CONTEXT_MANUAL_APPLY) work.request.expectedControlRevision = work.baseRevision;
     work.request.expectedControlFingerprint = reviewedControls;
     work.request.expectedControlDomains = reviewedControls ? 511u : 0u;
     if (!gui_mutation_stamp_request(&work.request, status, statusSize))
@@ -687,7 +690,7 @@ static bool gui_mutation_queue_reset(char* status, size_t statusSize) {
     GuiMutationWork work = {};
     work.kind = GUI_MUTATION_RESET;
     work.context = GUI_MUTATION_CONTEXT_MANUAL_RESET;
-    work.draftRevision = g_app.guiDraftRevision;
+    work.draftRevision = g_app.guiDraftRevision; work.baseRevision = g_app.serviceControlRevision;
     work.origin = SERVICE_APPLY_ORIGIN_GUI;
     work.gpuEpoch = gui_mutation_gpu_epoch();
     work.presentationEpoch = gui_service_presentation_epoch();
@@ -701,7 +704,9 @@ static bool gui_mutation_queue_reset(char* status, size_t statusSize) {
     return gui_mutation_enqueue(&work, status, statusSize);
 }
 
-static void gui_mutation_acknowledge_and_dispatch_next() {
+// `resultRevision`: the state the finished operation left, 0 when it failed.
+static void gui_mutation_acknowledge_and_dispatch_next(gc_u64 resultRevision) {
+    const gc_u64 previousBase = g_guiMutationActiveWork.baseRevision;
     bool idle = true;
     EnterCriticalSection(&g_guiMutationLock);
     g_guiMutationActive = false;
@@ -713,7 +718,12 @@ static void gui_mutation_acknowledge_and_dispatch_next() {
         idle = false;
         // Queued before the user could see that failure: no choice about its fan.
         if (g_guiMutationActiveWork.fanHoldSerial != g_app.guiFanChoice.holdSerial)
-            g_guiMutationActiveWork.request.flags &= ~SERVICE_REQUEST_FLAG_FAN_RECOVERY;
+            fan_recovery_unmark_request(&g_guiMutationActiveWork.request);
+        // Built on the same state as its predecessor, whose own change is known.
+        // Any other change since then still refuses it.
+        if (resultRevision && g_guiMutationActiveWork.request.expectedControlRevision &&
+            g_guiMutationActiveWork.baseRevision == previousBase)
+            g_guiMutationActiveWork.request.expectedControlRevision = resultRevision;
     }
     // A mutation result is followed by one full snapshot even when the result
     // itself was an error; this reconciles service-owned recovery/profile state.
@@ -728,42 +738,7 @@ static void gui_mutation_acknowledge_and_dispatch_next() {
     }
 }
 
-// Free completion blocks still sitting in the thread queue at shutdown
-// (F-06-002).
-//
-// The worker hands a heap block to the window thread via PostMessageW and the
-// handler owns it from there. A post that FAILS is already handled -- the call
-// site frees the block. The gap is a post that SUCCEEDS and is then never
-// dispatched because the message loop has already exited: those blocks are
-// still queued and nobody owns them any more.
-//
-// Scope, stated honestly: this catches completions queued while the loop was
-// winding down and the window was still alive. It cannot catch a completion
-// posted to a window that has since been destroyed, because Windows purges
-// those from the queue itself -- that one remains an at-exit leak the OS
-// reclaims. Neither is growth during a session; draining what is drainable
-// keeps the ownership rule ("whoever ends up holding the block frees it")
-// without a gap we could have closed.
-//
-// Runs AFTER the worker has been joined, so nothing can post while it drains.
-static void gui_mutation_drain_undelivered_completions() {
-    MSG message = {};
-    unsigned int drained = 0;
-    while (PeekMessageW(&message, nullptr, APP_WM_MUTATION_COMPLETE,
-                        APP_WM_SERVICE_IO_COMPLETE, PM_REMOVE)) {
-        if (message.lParam) {
-            HeapFree(GetProcessHeap(), 0, (LPVOID)message.lParam);
-            ++drained;
-        }
-    }
-    while (PeekMessageW(&message, nullptr, APP_WM_PROFILE_TRANSFER_COMPLETE, APP_WM_PROFILE_TRANSFER_COMPLETE, PM_REMOVE)) {
-        ++drained;
-    }
-    if (drained) {
-        debug_log("GUI service I/O: drained %u completion notification(s) that were posted but "
-                  "never dispatched before the window was destroyed\n", drained);
-    }
-}
+#include "gui_mutation_drain.h"
 
 static bool gui_mutation_shutdown() {
     if (!g_guiMutationLockReady) return true;

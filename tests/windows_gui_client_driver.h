@@ -340,7 +340,8 @@ public:
     bool recovery_needs_all_settings() const { return true; }
     // The Windows service answers a refused write with verified defaults.
     bool refused_write_resets() const { return true; }
-    unsigned unverified() const { return 0; }
+    // What the service last said is wanted but not on the GPU.
+    unsigned unverified() const { bench.settle(); return service_unverified_domains_locked(); }
     const DesiredSettings& last_request() const { return link->lastMutation.desired; }
     const ServiceRequest& last_mutation() const { return link->lastMutation; }
 

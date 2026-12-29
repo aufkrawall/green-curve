@@ -375,7 +375,7 @@ static bool tui_refresh_from_daemon(TuiState* state, bool userRequested,
     }
     state->service = next;
     state->serviceOnline = true;
-    fan_recovery_choice_observe(&state->fanChoice, next.snapshot.fanFault);
+    fan_recovery_choice_observe(&state->fanChoice, next.snapshot.fanFault, fan_recovery_authority(next.state));
     state->lastRebase = TuiDraftRebase{};
     const GpuAdapterInfo* active = selected_adapter(next);
     if (active) state->targetGpu = *active;
@@ -466,6 +466,14 @@ static bool tui_refresh_from_daemon(TuiState* state, bool userRequested,
                !nextReadback.unavailableDomains) {
         snprintf(state->status, sizeof(state->status),
             "Hardware readback now matches configured intent");
+    }
+    // Replaces the older line that still says the fan is held.
+    if (wasOnline && fan_recovery_hold_published(previous.snapshot.fanFault) &&
+        !fan_recovery_hold_published(next.snapshot.fanFault)) {
+        snprintf(state->status, sizeof(state->status), "Fan recovered: %s",
+                 fan_recovery_left_out_note(next.snapshot.fanFault));
+        linux_debug_logf("tui: fan hold ended outside this editor (serial=%u)",
+                         (unsigned)previous.snapshot.fanFault.serial);
     }
     if (state->lastRebase.moved || state->lastRebase.conflicts) {
         char moved[96] = {}, conflicts[96] = {};

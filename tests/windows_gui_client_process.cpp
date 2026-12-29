@@ -370,9 +370,25 @@ static bool window_idle() {
 }
 
 static HWND control(int id) { return GetDlgItem(g_app.hMainWnd, id); }
-static bool usable(HWND h) { return h && IsWindowEnabled(h) && IsWindowEnabled(g_app.hMainWnd); }
-static LRESULT command(HWND parent, int id, int code, HWND child) {
-    return SendMessageA(parent, WM_COMMAND, MAKEWPARAM(id, code), (LPARAM)child);
+
+// A user can reach it: shown, enabled and inside the window that holds it.
+static bool usable(HWND h) {
+    if (!h || !IsWindowEnabled(h) || !(GetWindowLongPtrA(h, GWL_STYLE) & WS_VISIBLE)) return false;
+    const HWND parent = GetParent(h);
+    RECT own = {}, area = {}, common = {};
+    if (!parent || !IsWindowEnabled(parent) || !GetWindowRect(h, &own) || !GetClientRect(parent, &area)) return false;
+    MapWindowPoints(parent, nullptr, reinterpret_cast<POINT*>(&area), 2);
+    return IntersectRect(&common, &own, &area) != 0;
+}
+// What the control itself sends when it is used, with its own number.
+static bool notify(HWND child, int code) {
+    if (!usable(child)) return false;
+    SendMessageA(GetParent(child), WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(child), code), (LPARAM)child);
+    return true;
+}
+static bool click(HWND button) { return notify(button, BN_CLICKED); }
+static bool choose(HWND combo, int index) {
+    return usable(combo) && SendMessageA(combo, CB_SETCURSEL, (WPARAM)index, 0) == index && notify(combo, CBN_SELCHANGE);
 }
 static bool type_text(HWND edit, const char* text) { return usable(edit) && SetWindowTextA(edit, text); }
 
@@ -381,55 +397,50 @@ static int visible_index(int ci) {
     return -1;
 }
 
-static bool pick_combo_value(HWND combo, int id, int wanted, const int* field) {
+static bool pick_combo_value(HWND combo, int wanted, const int* field) {
     const int count = (int)SendMessageA(combo, CB_GETCOUNT, 0, 0);
-    for (int i = 0; i < count && *field != wanted; ++i) {
-        SendMessageA(combo, CB_SETCURSEL, (WPARAM)i, 0);
-        command(g_fanCurveDialog.hwnd, id, CBN_SELCHANGE, combo);
-    }
+    for (int i = 0; i < count && *field != wanted; ++i) if (!choose(combo, i)) return false;
     return *field == wanted;
 }
 
 static bool edit_fan_curve(const FanCurveConfig& want) {
-    if (!usable(g_app.hFanCurveBtn)) return false;
-    command(g_app.hMainWnd, FAN_CURVE_BTN_ID, BN_CLICKED, g_app.hFanCurveBtn);
+    if (!click(g_app.hFanCurveBtn)) return false;
     const HWND dialog = g_fanCurveDialog.hwnd;
     if (!dialog) return false;
     FanCurveConfig& now = g_fanCurveDialog.working;
+    bool ok = true;
     for (int i = 0; i < FAN_CURVE_MAX_POINTS; ++i)
         if ((now.points[i].enabled != 0) != (want.points[i].enabled != 0))
-            command(dialog, FAN_DIALOG_ENABLE_BASE + i, BN_CLICKED, g_fanCurveDialog.enableChecks[i]);
+            ok = click(g_fanCurveDialog.enableChecks[i]) && ok;
     // A point may not cross its neighbours, so some need a second try.
     for (int pass = 0; pass < FAN_CURVE_MAX_POINTS; ++pass) {
         for (int i = 0; i < FAN_CURVE_MAX_POINTS; ++i) {
             if (!want.points[i].enabled) continue;
             char text[16];
             StringCchPrintfA(text, ARRAYSIZE(text), "%d", want.points[i].temperatureC);
-            SetWindowTextA(g_fanCurveDialog.tempEdits[i], text);
+            ok = type_text(g_fanCurveDialog.tempEdits[i], text) && ok;
             StringCchPrintfA(text, ARRAYSIZE(text), "%d", want.points[i].fanPercent);
-            SetWindowTextA(g_fanCurveDialog.percentEdits[i], text);
+            ok = type_text(g_fanCurveDialog.percentEdits[i], text) && ok;
         }
     }
-    bool ok = pick_combo_value(g_fanCurveDialog.intervalCombo, FAN_DIALOG_INTERVAL_ID, want.pollIntervalMs, &now.pollIntervalMs) &&
-              pick_combo_value(g_fanCurveDialog.hysteresisCombo, FAN_DIALOG_HYSTERESIS_ID, want.hysteresisC, &now.hysteresisC);
-    if ((now.zeroRpmEnabled != 0) != (want.zeroRpmEnabled != 0))
-        command(dialog, FAN_DIALOG_ZERO_RPM_ID, BN_CLICKED, g_fanCurveDialog.zeroRpmCheck);
-    command(dialog, FAN_DIALOG_OK_ID, BN_CLICKED, GetDlgItem(dialog, FAN_DIALOG_OK_ID));
+    ok = pick_combo_value(g_fanCurveDialog.intervalCombo, want.pollIntervalMs, &now.pollIntervalMs) &&
+         pick_combo_value(g_fanCurveDialog.hysteresisCombo, want.hysteresisC, &now.hysteresisC) && ok;
+    if ((now.zeroRpmEnabled != 0) != (want.zeroRpmEnabled != 0)) ok = click(g_fanCurveDialog.zeroRpmCheck) && ok;
+    ok = click(GetDlgItem(dialog, FAN_DIALOG_OK_ID)) && ok;
     if (IsWindow(dialog)) {
-        command(dialog, FAN_DIALOG_CANCEL_ID, BN_CLICKED, GetDlgItem(dialog, FAN_DIALOG_CANCEL_ID));
+        click(GetDlgItem(dialog, FAN_DIALOG_CANCEL_ID));
         ok = false;
     }
     return ok;
 }
 
 static bool edit_advanced(int which, const char* text) {
-    if (!usable(g_app.hXbarAdvancedBtn)) return false;
-    command(g_app.hMainWnd, XBAR_ADVANCED_BTN_ID, BN_CLICKED, g_app.hXbarAdvancedBtn);
+    if (!click(g_app.hXbarAdvancedBtn)) return false;
     const HWND dialog = g_xbarDialog.hwnd;
     if (!dialog) return false;
     HWND edit = which == ADVANCED_XBAR ? g_xbarDialog.hOffsetEdit : which == ADVANCED_SYS ? g_xbarDialog.hSysEdit : g_xbarDialog.hVideoEdit;
-    const bool ok = edit && IsWindowEnabled(edit) && SetWindowTextA(edit, text);
-    command(dialog, ok ? XBAR_OK_BTN_ID : XBAR_CANCEL_BTN_ID, BN_CLICKED, nullptr);
+    const bool ok = type_text(edit, text);
+    if (!click(GetDlgItem(dialog, ok ? XBAR_OK_BTN_ID : XBAR_CANCEL_BTN_ID))) return false;
     return ok && !IsWindow(dialog);
 }
 
@@ -439,16 +450,14 @@ static bool edit_lock(int ci, int mode) {
     // Another anchor is reached by releasing the one that is set.
     for (int guard = 0; guard < 4 && g_app.lockedCi >= 0 && g_app.lockedCi != ci; ++guard) {
         const int held = visible_index(g_app.lockedCi);
-        if (held < 0) return false;
-        command(g_app.hMainWnd, LOCK_BASE_ID + held, BN_CLICKED, g_app.hLocks[held]);
+        if (held < 0 || !click(g_app.hLocks[held])) return false;
     }
     const int vi = visible_index(ci);
     if (vi < 0) return false;
     for (int guard = 0; guard < 4; ++guard) {
         const int now = g_app.lockedCi == ci ? (int)g_app.lockMode : (int)LOCK_MODE_NONE;
         if (now == mode) return true;
-        if (!usable(g_app.hLocks[vi])) return false;
-        command(g_app.hMainWnd, LOCK_BASE_ID + vi, BN_CLICKED, g_app.hLocks[vi]);
+        if (!click(g_app.hLocks[vi])) return false;
     }
     return false;
 }
@@ -481,26 +490,12 @@ static bool perform() {
             return vi >= 0 && type_text(g_app.hEditsMhz[vi], k.text);
         }
         case CMD_LOCK: return edit_lock(k.a, k.b);
-        case CMD_FAN_MODE:
-            if (!usable(g_app.hFanModeCombo)) return false;
-            SendMessageA(g_app.hFanModeCombo, CB_SETCURSEL, (WPARAM)k.a, 0);
-            command(g_app.hMainWnd, FAN_MODE_COMBO_ID, CBN_SELCHANGE, g_app.hFanModeCombo);
-            return true;
+        case CMD_FAN_MODE: return choose(g_app.hFanModeCombo, k.a);
         case CMD_FAN_CURVE: return edit_fan_curve(k.curve);
         case CMD_ADVANCED: return edit_advanced(k.a, k.text);
-        case CMD_CLICK:
-            if (!usable(control(k.a))) return false;
-            command(g_app.hMainWnd, k.a, BN_CLICKED, control(k.a));
-            return true;
-        case CMD_SLOT:
-            SendMessageA(g_app.hProfileCombo, CB_SETCURSEL, (WPARAM)(k.a - 1), 0);
-            command(g_app.hMainWnd, PROFILE_COMBO_ID, CBN_SELCHANGE, g_app.hProfileCombo);
-            return true;
-        case CMD_GPU:
-            if (!usable(g_app.hGpuSelectCombo)) return false;
-            SendMessageA(g_app.hGpuSelectCombo, CB_SETCURSEL, (WPARAM)k.a, 0);
-            command(g_app.hMainWnd, GPU_SELECT_COMBO_ID, CBN_SELCHANGE, g_app.hGpuSelectCombo);
-            return true;
+        case CMD_CLICK: return click(control(k.a));
+        case CMD_SLOT: return choose(g_app.hProfileCombo, k.a - 1);
+        case CMD_GPU: return choose(g_app.hGpuSelectCombo, k.a);
         case CMD_TIMER: SendMessageA(g_app.hMainWnd, WM_TIMER, (WPARAM)k.a, 0); return true;
         case CMD_FORMATS: return profile_formats_survive(k.note, sizeof(k.note));
         case CMD_QUIT: DestroyWindow(g_app.hMainWnd); return true;

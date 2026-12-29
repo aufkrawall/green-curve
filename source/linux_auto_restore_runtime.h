@@ -641,6 +641,7 @@ static void daemon_handle_resume_restore(LinuxGpuController& ctl, ServiceRespons
          outcome.success ? 1 : 0, outcome.attempted ? 1 : 0, replay ? 1 : 0,
          ctl.stateUncertain ? 1 : 0, outcome.message);
     if (!outcome.success) daemon_note_settings_lost(ctl, "resume restore did not commit");
+    daemon_fan_reconcile_driver_auto(ctl, "after the resume");
     resp->status = outcome.success ? SERVICE_STATUS_OK : SERVICE_STATUS_ERROR;
     gc_strlcpy(resp->message, sizeof(resp->message),
                outcome.message[0] ? outcome.message : "resume restore failed");

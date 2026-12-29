@@ -167,6 +167,37 @@ static void daemon_fan_ownership_release_for_uncertain(LinuxGpuController& ctl, 
     }
 }
 
+// A hold ends when the driver has the fan back, whoever gave it back: a suspend
+// or a driver reset does that without any request of ours.  Only a policy
+// getter that reports Auto on every fan counts, so a driver without one keeps
+// the hold until something chooses a fan setting.
+static bool daemon_fan_reconcile_driver_auto(LinuxGpuController& ctl, const char* why) {
+    const gc_u32 fanBit = SERVICE_MUTATION_DOMAIN_FAN;
+    if (!linux_daemon_fan_in_emergency_hold(ctl) || !ctl.gpuReady ||
+        !linux_backend_fans_are_auto(&ctl.gpu)) return false;
+    if (ctl.fanOwnershipMarkerCommitted) {
+        daemon_fan_ownership_retire(ctl, why);
+        if (ctl.fanOwnershipMarkerCommitted) return false;  // another GPU's fan, or not removable
+    }
+    ctl.fanRecoveryHold = false;
+    linux_daemon_clear_stale_handback_fault(ctl);
+    // A stall stays reported, but no longer as a fan nobody took back.
+    if (fan_recovery_hold_published(ctl.fanFault))
+        ctl.fanFault.handback = SERVICE_FAN_HANDBACK_DRIVER_AUTO;
+    const gc_u32 before = linux_daemon_unverified_domains(ctl);
+    ctl.uncertainDomains &= ~fanBit;
+    ctl.lifecycleLostDomains &= ~fanBit;
+    if (!ctl.uncertainDomains) ctl.stateUncertain = false;
+    // The setting that stopped with the failure must not start again by itself.
+    const bool stripped = ctl.hasActiveDesired &&
+        daemon_desired_takes_manual_fan(&ctl.activeDesired);
+    if (stripped) fan_intent_strip(&ctl.activeDesired);
+    dlog("daemon fan ownership: the driver controls the fan again (%s); unverified 0x%x -> 0x%x"
+         " uncertain=%d intentStripped=%d\n", why, (unsigned)before,
+         (unsigned)linux_daemon_unverified_domains(ctl), ctl.stateUncertain ? 1 : 0, stripped ? 1 : 0);
+    return true;
+}
+
 // Every transition into uncertainty after a hardware write goes through here.
 static void daemon_enter_uncertain_state(LinuxGpuController& ctl, const char* reason,
                                          gc_u32 domains = 0) {

@@ -34,11 +34,14 @@ static DesiredSettings linux_daemon_apply_basis(const LinuxGpuController& ctl, b
 
 // Checked before any write.
 static bool daemon_fan_request_allowed(const LinuxGpuController& ctl, const DesiredSettings& hardware,
-    gc_u32 requestFlags, gc_u32 unverifiedBefore, bool fanHold, char* why, size_t whySize) {
-    if (fan_recovery_request_refused(fanHold, hardware, requestFlags)) {
-        gc_snprintf(why, whySize, "Apply refused: %s", fan_recovery_refusal_text());
-        dlog("daemon apply: manual fan refused during the emergency hold (mode=%d percent=%d flags=0x%x)\n",
-             (int)hardware.fanMode, hardware.fanPercent, (unsigned)requestFlags);
+    const ServiceRequest* req, gc_u32 unverifiedBefore, bool fanHold, char* why, size_t whySize) {
+    const FanRecoveryVerdict verdict = fan_recovery_request_verdict(fanHold, fan_recovery_shown_serial(ctl.fanFault),
+        hardware, req->flags, req->expectedFanFaultSerial);
+    if (verdict != FAN_RECOVERY_ALLOWED) {
+        gc_snprintf(why, whySize, "Apply refused: %s", fan_recovery_refusal_text(verdict));
+        dlog("daemon apply: manual fan refused during the emergency hold (mode=%d percent=%d flags=0x%x"
+             " answers=%u current=%u)\n", (int)hardware.fanMode, hardware.fanPercent,
+             (unsigned)req->flags, (unsigned)req->expectedFanFaultSerial, (unsigned)ctl.fanFault.serial);
         return false;
     }
     if (!fan_request_is_manual(hardware)) return true;

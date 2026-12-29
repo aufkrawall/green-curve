@@ -465,8 +465,10 @@ static bool refresh_service_snapshot_and_active_desired(char* err, size_t errSiz
     // The atomic envelope's desired payload is retained for profile comparisons
     // (and synced with its identity) without projecting it over live snapshot
     // lock detection here.
+    const auto inForce = std::make_unique<DesiredSettings>(
+        intent_in_force(stateResponse.desired, stateResponse.state.unverifiedDomains));
     apply_service_snapshot_to_app(&stateResponse.snapshot,
-        stateResponse.state.activeDesiredValid, &stateResponse.desired);
+        stateResponse.state.activeDesiredValid, inForce.get());
     if ((stateResponse.state.validSections &
             SERVICE_STATE_SECTION_APPLIED_CONTROLS) != 0)
         apply_control_state_to_gui(&stateResponse.controlState);

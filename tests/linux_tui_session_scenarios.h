@@ -454,19 +454,6 @@ inline int suspend_with_open_editor(Bench& b) {
     TUI_CHECK(linux_daemon_resume_restore(result, sizeof(result)), result);
     e.refresh_tick();
     TUI_CHECK(s.settled(1), "after a restored resume");
-    // The next resume cannot reach the GPU; the editor learns what is missing.
-    b.host.world.suspend_for(30000ull, 44, true);
-    b.gpu().gpuLost = true;
-    TUI_CHECK(!linux_daemon_resume_restore(result, sizeof(result)), "a resume without a GPU reported success");
-    b.gpu().gpuLost = false;
-    e.refresh_tick();
-    TUI_CHECK(e.unverified() != 0, "lost settings are not reported");
-    // One Apply of everything the editor shows puts it all back.
-    TUI_CHECK(e.set_memory(150), "edit");
-    const Outcome o = e.apply();
-    if (!o.applied) TUI_CHECK(e.reset().applied, "neither Apply nor Reset recovers");
-    e.refresh_tick();
-    TUI_CHECK(!e.unverified(), "settings are still unconfirmed");
     return 0;
 }
 
@@ -483,6 +470,11 @@ inline int profile_formats_survive(Bench&) {
     if (rc) std::fprintf(stderr, "profile formats: %s\n", why);
     return rc;
 }
+
+}  // namespace linux_tui_sim
+#include "linux_tui_recovery_scenarios.h"
+#include "client_recovery_scenarios.h"
+namespace linux_tui_sim {
 
 #undef TUI_CHECK
 
@@ -507,6 +499,29 @@ inline int run_all(int only = -1) {
         }
         return client_sessions::campaign_covered(stats) ? 0 : __LINE__;
     };
+    auto second = std::make_unique<Editor>(bench, "t");
+    const auto failed_drafts = [&] {
+        return client_recovery::failed_draft_stays_visible(*editor, *second, profiles[3], open, [&](bool off) {
+            linux_sim_net::net().faultSparesReads = false;
+            linux_sim_net::net().fault = off ? linux_sim_net::FAULT_REFUSE_CONNECT : linux_sim_net::FAULT_NONE;
+            linux_sim_net::net().faultExchanges = off ? 1000 : 0;
+        });
+    };
+    const auto recovery_sequences = [&] {
+        client_recovery::Machine m;
+        m.suspend = [&](int wake) {
+            DaemonServer::settle();
+            bench.host.world.suspend_for(30000ull, wake, true);
+            (void)bench.host.resume_restore();
+        };
+        m.refuseFanHandback = [&](bool on) { bench.gpu().fans[last_fan(bench)].autoRefused = on; };
+        m.held = [&] { return linux_daemon_fan_in_emergency_hold(bench.host.ctl); };
+        m.failure = [&] { return fan_recovery_shown_serial(bench.host.ctl.fanFault); };
+        client_recovery::RecoveryStats stats;
+        for (uint32_t seed : {1u, 0x7ACEB00Cu})
+            if (int rc = client_recovery::run_recovery_sequences(*editor, *second, profiles + 1, 4, seed, 40, 24, open, m, &stats)) return rc;
+        return client_recovery::recovery_covered(stats) ? 0 : __LINE__;
+    };
     struct Part { const char* name; std::function<int()> run; };
     const Part parts[] = {
         {"setting chains", [&] { return client_sessions::run_chains(*editor, profiles, 5, open); }},
@@ -526,7 +541,14 @@ inline int run_all(int only = -1) {
         {"socket robustness", [&] { return socket_robustness(bench); }},
         {"suspend with an open editor", [&] { return suspend_with_open_editor(bench); }},
         {"profile formats", [&] { return profile_formats_survive(bench); }},
+        {"controls on the screen", [&] { return controls_on_screen(bench); }},
+        {"driver takes the fan back", [&] { return driver_auto_ends_the_hold(bench); }},
+        {"fan choice for an earlier failure", [&] { return fan_choice_for_an_earlier_failure(bench); }},
+        {"retry after a failed resume", [&] { return retry_after_a_failed_resume(bench); }},
+        {"failed draft", failed_drafts},
+        {"recovery sequences", recovery_sequences},
     };
+    if (only >= (int)(sizeof(parts) / sizeof(parts[0]))) return __LINE__;  // a part that does not exist has not passed
     int index = 0;
     for (const Part& part : parts) {
         if (only >= 0 && only != index++) continue;

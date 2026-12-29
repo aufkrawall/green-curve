@@ -36,7 +36,7 @@ bool linux_daemon_apply(const GpuAdapterInfo* target, const DesiredSettings* des
                        SERVICE_APPLY_ORIGIN_CLI, &current.state,
                        nullptr, result, resultSize, 0,
                        // The command names a profile to run: its fan is a choice.
-                       fan_recovery_request_flag(true, *desired));
+                       true, fan_recovery_shown_serial(current.snapshot.fanFault));
 }
 bool linux_daemon_reset(const GpuAdapterInfo* target, char* result, size_t resultSize) {
     ServiceResponse current = {};
@@ -75,7 +75,7 @@ bool linux_daemon_apply_checked(const GpuAdapterInfo* target,
                                 const ServiceStateEnvelope* expected,
                                 ServiceResponse* response,
                                 char* result, size_t resultSize, gc_u64 reviewedControls,
-                                bool fanChosen) {
+                                bool fanChosen, gc_u32 shownFanFault) {
     gc_u32 domains = service_desired_mutation_domains(desired);
     if (!target || !target->valid || !desired || !expected ||
         !expected->serviceInstanceId || !expected->gpuGeneration ||
@@ -88,7 +88,7 @@ bool linux_daemon_apply_checked(const GpuAdapterInfo* target,
     return send_simple(SERVICE_CMD_APPLY, desired, target, interactive,
                        SERVICE_APPLY_ORIGIN_GUI,
                        expected, response, result, resultSize, reviewedControls,
-                       fan_recovery_request_flag(fanChosen, *desired),
+                       fanChosen, shownFanFault,
                        // The editor's values are based on this exact state.
                        expected->controlRevision);
 }

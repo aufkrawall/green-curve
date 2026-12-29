@@ -595,6 +595,7 @@ struct SimDaemonHost {
     // revision an editor would send.
     gc_u32 applyFlags = 0;
     gc_u64 expectedControlRevision = 0;
+    gc_u32 answeredFanFault = 0;  // 0: the current one, as a client that just read it
     bool daemonLockInitialized = false;
     gc_u64 nextOpId = 100;
 
@@ -767,6 +768,9 @@ struct SimDaemonHost {
         req.command = SERVICE_CMD_APPLY;
         req.flags = service_request_flags_for_command(SERVICE_CMD_APPLY, true) | applyFlags;
         req.expectedControlRevision = expectedControlRevision;
+        if (applyFlags & SERVICE_REQUEST_FLAG_FAN_RECOVERY)
+            req.expectedFanFaultSerial = answeredFanFault ? answeredFanFault
+                : fan_recovery_shown_serial(ctl.fanFault);
         req.callerPid = 1234;
         req.applyOrigin = origin;
         req.operationId = ++nextOpId;

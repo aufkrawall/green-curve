@@ -196,52 +196,90 @@ public:
     void special(TuiInputType type) { TuiInputEvent e = {}; e.type = type; event(e); }
     void type(const char* text) { while (*text) key(*text++); }
 
-    // Clicks what the renderer drew.  Returns false when it is not on screen.
-    bool click(ActionType action, int index, int value, bool anyValue = false) {
-        for (const ClickAction& a : state->layout.actions) {
-            if (a.type != action || a.index != index || (!anyValue && a.value != value)) continue;
-            TuiInputEvent e = {};
-            e.type = TUI_INPUT_MOUSE;
-            e.mousePress = true;
-            e.mouseX = a.x1;
-            e.mouseY = a.y1;
-            event(e);
-            return true;
-        }
+    // Everything below goes through what the renderer drew: a control that is
+    // not on the screen cannot be used, and the test fails there.  What an
+    // action does without a screen is the semantics test's business (controls_on_screen).
+    bool click(ActionType action, int index, int value) {
+        const ClickAction* a = drawn(action, index, value);
+        if (!a) return false;
+        TuiInputEvent e = {};
+        e.type = TUI_INPUT_MOUSE;
+        e.mousePress = true;
+        e.mouseX = a->x1;
+        e.mouseY = a->y1;
+        event(e);
+        return true;
+    }
+    bool press(ActionType action, int index, int value, const char* what) {
+        if (click(action, index, value)) return true;
+        std::fprintf(stderr, "TUI driver: '%s' is not on the screen (tab %d, action %d/%d/%d, %zu controls drawn)\n", what,
+                     (int)state->tab, (int)action, index, value, state->layout.actions.size());
         return false;
     }
-    void action(ActionType type, int index, int value) {
-        ClickAction a = {};
-        a.type = type; a.index = index; a.value = value;
-        tui_apply_action(state.get(), a);
-        settle();
-        tui_render(state.get());
+    const ClickAction* drawn(ActionType type, int index, int value) const {
+        for (const ClickAction& a : state->layout.actions)
+            if (a.type == type && a.index == index && a.value == value) return &a;
+        return nullptr;
     }
-    void tab(TuiTab t) { if (state->tab != t) action(ACTION_TAB_SET, 0, t); }
+    // The characters inside a drawn control.
+    std::string text_of(const ClickAction& a) const {
+        std::string text;
+        for (int y = a.y1; y <= a.y2; ++y)
+            for (int x = a.x1; x <= a.x2; ++x)
+                text += state->layout.cells[(size_t)(y - 1) * state->layout.width + (x - 1)].glyph;
+        return text;
+    }
+    void wheel(bool down) {
+        TuiInputEvent e = {};
+        e.type = TUI_INPUT_MOUSE;
+        e.mousePress = true;
+        e.mouseButton = down ? 65 : 64;
+        e.mouseX = e.mouseY = 1;
+        event(e);
+    }
+    // Turns the wheel until the row is drawn, as a user would.
+    bool scroll_to(ActionType type, int index, int value) {
+        for (int way = 0; way < 2; ++way)
+            for (int turn = 0; turn < VF_NUM_POINTS; ++turn) {
+                if (drawn(type, index, value)) return true;
+                const int vf = state->vfScroll, fan = state->fanScroll;
+                wheel(way != 0);
+                if (vf == state->vfScroll && fan == state->fanScroll) break;
+            }
+        return drawn(type, index, value) != nullptr;
+    }
+    bool tab(TuiTab t) {
+        return state->tab == t || (press(ACTION_TAB_SET, 0, t, "tab") && state->tab == t);
+    }
 
     bool field(TuiField f, int index, int value) {
-        if (f == TUI_FIELD_VF_TARGET) {
-            tab(TUI_TAB_VF);
-            // Scroll until the row is drawn, as a user would.
-            for (int guard = 0; guard < VF_NUM_POINTS && !drawn(ACTION_FIELD_EDIT, f, index); ++guard)
-                action(ACTION_VF_SCROLL, 0, index > state->vfScroll ? 1 : -1);
-        } else if (f >= TUI_FIELD_FAN_FIXED && f <= TUI_FIELD_FAN_PERCENT) {
-            tab(TUI_TAB_FAN);
-        } else if (f >= TUI_FIELD_XBAR_OFFSET) {
-            tab(TUI_TAB_ADVANCED);
+        const TuiTab where = f >= TUI_FIELD_FAN_FIXED && f <= TUI_FIELD_FAN_PERCENT ? TUI_TAB_FAN
+            : f >= TUI_FIELD_XBAR_OFFSET ? TUI_TAB_ADVANCED : TUI_TAB_VF;
+        if (!tab(where)) return false;
+        if (f == TUI_FIELD_VF_TARGET || f == TUI_FIELD_FAN_TEMPERATURE || f == TUI_FIELD_FAN_PERCENT)
+            (void)scroll_to(ACTION_FIELD_EDIT, f, index);
+        if (!enter(f, index, value)) return false;
+        const ClickAction* shown = drawn(ACTION_FIELD_EDIT, f, index);
+        const std::string now = shown ? text_of(*shown) : std::string("not drawn");
+        const size_t digits = now.find_first_of("+-0123456789");
+        if (digits == std::string::npos || std::atoi(now.c_str() + digits) != value) {
+            std::fprintf(stderr, "TUI driver: field %d/%d shows \"%s\" after typing %d\n", (int)f, index, now.c_str(), value);
+            return false;
         }
-        if (!click(ACTION_FIELD_EDIT, f, index)) action(ACTION_FIELD_EDIT, f, index);
-        if (!state->edit.active) return false;
+        return true;
+    }
+    // Opens a drawn field, types and confirms.
+    bool enter(TuiField f, int index, int value) {
+        if (!press(ACTION_FIELD_EDIT, f, index, "field")) return false;
+        if (!state->edit.active || state->edit.field != f || state->edit.index != index) {
+            std::fprintf(stderr, "TUI driver: the click did not open field %d/%d\n", (int)f, index);
+            return false;
+        }
         char text[16];
         std::snprintf(text, sizeof(text), "%d", value);
         type(text);
         special(TUI_INPUT_ENTER);
         return !state->edit.active;
-    }
-    bool drawn(ActionType type, int index, int value) const {
-        for (const ClickAction& a : state->layout.actions)
-            if (a.type == type && a.index == index && a.value == value) return true;
-        return false;
     }
 
     // The settings a user changes; the names match the GUI session driver.
@@ -250,37 +288,46 @@ public:
     bool set_memory(int mhz) { return field(TUI_FIELD_MEMORY_OFFSET, 0, mhz); }
     bool set_power(int pct) { return field(TUI_FIELD_POWER_LIMIT, 0, pct); }
     bool set_point(int ci, unsigned int mhz) { return field(TUI_FIELD_VF_TARGET, ci, (int)mhz); }
+    // Marks the point in the list, then uses the buttons above it.
+    bool lock_button(int ci, int mode) {
+        return tab(TUI_TAB_VF) && scroll_to(ACTION_VF_SELECT, ci, 0) && press(ACTION_VF_SELECT, ci, 0, "VF point") &&
+            press(ACTION_LOCK_CYCLE, ci, mode, "lock mode") && (state->desired.hasLock ? (int)state->desired.lockMode : 0) == mode;
+    }
     bool set_lock(int mode, int ci, unsigned int mhz) {
-        tab(TUI_TAB_VF);
-        if (mode == LOCK_MODE_NONE) { action(ACTION_LOCK_CYCLE, state->desired.lockCi, LOCK_MODE_NONE); return true; }
-        if (state->desired.hasLock && state->desired.lockCi != ci) action(ACTION_LOCK_CYCLE, state->desired.lockCi, LOCK_MODE_NONE);
-        action(ACTION_LOCK_CYCLE, ci, mode);
-        return set_point(ci, mhz);
+        if (state->desired.hasLock && (mode == LOCK_MODE_NONE || state->desired.lockCi != ci) &&
+            !lock_button(state->desired.lockCi, LOCK_MODE_NONE)) return false;
+        return mode == LOCK_MODE_NONE || (lock_button(ci, mode) && set_point(ci, mhz));
     }
     bool set_fan_mode(int mode) {
-        tab(TUI_TAB_FAN);
-        if (!click(ACTION_FAN_MODE_SET, 0, mode)) action(ACTION_FAN_MODE_SET, 0, mode);
-        return state->desired.fanMode == mode;
+        return tab(TUI_TAB_FAN) && press(ACTION_FAN_MODE_SET, 0, mode, "fan mode") && state->desired.fanMode == mode;
     }
     bool set_fan_auto() { return set_fan_mode(FAN_MODE_AUTO); }
     bool set_fan_fixed(int pct) { return set_fan_mode(FAN_MODE_FIXED) && field(TUI_FIELD_FAN_FIXED, 0, pct); }
+    // The editor may hold a value back at a neighbour; the next pass goes on.
+    bool fan_value(TuiField f, int i, int value) {
+        return tab(TUI_TAB_FAN) && scroll_to(ACTION_FIELD_EDIT, f, i) && enter(f, i, value);
+    }
+    bool toggle_fan_point(int i) {
+        return scroll_to(ACTION_FAN_POINT_ENABLE, i, 0) && press(ACTION_FAN_POINT_ENABLE, i, 0, "fan point");
+    }
     bool set_fan_curve(const FanCurveConfig& c) {
         if (!set_fan_mode(FAN_MODE_CURVE)) return false;
         // Widen first: a point may not cross its enabled neighbours.
         for (int i = FAN_CURVE_MAX_POINTS - 1; i >= 0; --i)
-            if (!c.points[i].enabled && state->desired.fanCurve.points[i].enabled) action(ACTION_FAN_POINT_ENABLE, i, 0);
+            if (!c.points[i].enabled && state->desired.fanCurve.points[i].enabled && !toggle_fan_point(i)) return false;
         for (int pass = 0; pass < FAN_CURVE_MAX_POINTS; ++pass) {
             bool done = true;
             for (int i = 0; i < FAN_CURVE_MAX_POINTS; ++i) {
                 if (!c.points[i].enabled) continue;
                 const FanCurvePoint& p = state->desired.fanCurve.points[i];
-                if (p.temperatureC != c.points[i].temperatureC) { done = false; field(TUI_FIELD_FAN_TEMPERATURE, i, c.points[i].temperatureC); }
-                if (p.fanPercent != c.points[i].fanPercent) { done = false; field(TUI_FIELD_FAN_PERCENT, i, c.points[i].fanPercent); }
+                if (p.temperatureC != c.points[i].temperatureC) { done = false; if (!fan_value(TUI_FIELD_FAN_TEMPERATURE, i, c.points[i].temperatureC)) return false; }
+                if (p.fanPercent != c.points[i].fanPercent) { done = false; if (!fan_value(TUI_FIELD_FAN_PERCENT, i, c.points[i].fanPercent)) return false; }
             }
             if (done) break;
         }
         if (!field(TUI_FIELD_FAN_POLL, 0, c.pollIntervalMs) || !field(TUI_FIELD_FAN_HYSTERESIS, 0, c.hysteresisC)) return false;
-        if ((state->desired.fanCurve.zeroRpmEnabled != 0) != (c.zeroRpmEnabled != 0)) action(ACTION_FAN_ZERO_RPM_TOGGLE, 0, 0);
+        if ((state->desired.fanCurve.zeroRpmEnabled != 0) != (c.zeroRpmEnabled != 0) &&
+            !press(ACTION_FAN_ZERO_RPM_TOGGLE, 0, 0, "zero RPM")) return false;
         if (c.zeroRpmEnabled && !field(TUI_FIELD_FAN_ZERO_RPM_HYSTERESIS, 0, c.zeroRpmHysteresisC)) return false;
         return client_model::same_fan_curve(state->desired.fanCurve, c);
     }
@@ -289,9 +336,9 @@ public:
     bool set_video(int mhz) { return field(TUI_FIELD_VIDEO_CLK_OFFSET, 0, mhz); }
 
     Outcome apply() { return mutate([&] { key('g'); }); }
-    Outcome reset() { return mutate([&] { action(ACTION_APPLY_RESET, 0, 0); }); }
+    Outcome reset() { return mutate([&] { (void)press(ACTION_APPLY_RESET, 0, 0, "RESET GPU"); }); }
     void refresh() { key('r'); }
-    void discard() { action(ACTION_RESET_DRAFT, 0, 0); }
+    void discard() { (void)(tab(TUI_TAB_PROFILES) && press(ACTION_RESET_DRAFT, 0, 0, "RESET DRAFT")); }
     bool save(int slot) {
         key((char)('0' + slot));
         key('s');

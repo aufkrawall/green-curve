@@ -741,6 +741,9 @@ struct AppData {
     bool fanMutationAttempted;
     bool lastRollbackFanHandbackAutoVerified;
     bool lastRollbackFanHandbackIncomplete;
+    // The last service Apply was refused because its settings cannot work on
+    // this GPU as it is now: nothing was written and a retry changes nothing.
+    bool lastApplyRefusedAsImpossible;
     gc_u8 lastRollbackFanHandbackOutcome;
     char lastRollbackFanHandbackSummary[128];
     // Curve intent may temporarily hand the hardware to driver automatic mode
@@ -833,6 +836,10 @@ struct AppData {
     // Counts user edits. A write remembers the count it was started with, so its
     // result does not discard what the user changed in the meantime.
     gc_u32 guiDraftRevision;
+    // Of the last adopted service state: its controlRevision, and which wanted
+    // settings are not in force on the GPU (unverified_domains_policy.h).
+    gc_u64 serviceControlRevision;
+    gc_u32 serviceUnverifiedDomains;
     bool backgroundServiceToggleInFlight;
     bool backgroundServiceToggleTargetEnabled;
     bool backgroundServicePendingRelaunch;

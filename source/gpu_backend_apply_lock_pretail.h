@@ -19,6 +19,12 @@
 #include "apply_lock_pretail_policy.h"
 #include "curve_feasibility_message.h"
 
+// A refusal that depends on the settings and this GPU, not on its readiness.
+static bool apply_refused_as_impossible() {
+    g_app.lastApplyRefusedAsImpossible = true;
+    return false;
+}
+
 static void apply_curve_plan_log_line(const char* line) {
     debug_log("%s", line ? line : "");
 }

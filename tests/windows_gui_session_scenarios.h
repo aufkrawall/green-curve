@@ -333,40 +333,6 @@ inline int broken_connections(Bench& b) {
     return 0;
 }
 
-// Two windows on one service.
-inline int concurrent_windows(Bench& b) {
-    if (!b.power_on(gc_sim::make_lovelace_ad102_profile(1), 48)) return __LINE__;
-    Editor e(b, "a"), other(b, "b");
-    if (!e.open()) return __LINE__;
-    e.hold_temperature(48);
-    client_sessions::Session<Editor> s(e, "window A");
-    GUI_CHECK(s.power(1, 94) && s.memory(1, 100) && s.fan_fixed(1, 40) && s.apply(1), "setup");
-    GUI_CHECK(other.open() && e.set_offset(30), "draft A");
-    GUI_CHECK(other.set_power(92) && other.set_fan_fixed(55) && other.apply().applied, "window B");
-    // Never a silent mixture: A's click is refused for review, or it carries
-    // exactly what A showed when it was clicked.
-    const int writes = b.gpu().totalHardwareWrites;
-    const Outcome o = e.apply();
-    if (!o.applied) {
-        GUI_CHECK(b.gpu().totalHardwareWrites == writes && power_is(b, 92), "a refused draft was written");
-        e.refresh();
-        GUI_CHECK(e.shown().gpuOffsetMHz == 30, "the draft was lost");
-        GUI_CHECK(e.apply().applied, "Apply after the review");
-    }
-    GUI_CHECK(b.gpu().active_scalar_gpu_offset_mhz() == 30 && b.gpu().scalarMemOffsetP0EffMHz == 200, "a setting was lost");
-    GUI_CHECK(power_is(b, (unsigned)e.shown().powerLimitPct) && (int)b.gpu().fans[0].targetDutyPct == e.shown().fanPercent,
-              "the window shows other settings than the GPU runs");
-    other.refresh();
-    GUI_CHECK(other.shown().gpuOffsetMHz == 30 && other.shown().powerLimitPct == e.shown().powerLimitPct, "window B follows");
-    // The other window resets everything while a draft is open.
-    GUI_CHECK(e.set_memory(300) && other.reset().applied, "reset by B");
-    e.refresh();
-    if (!e.apply().applied) { e.refresh(); GUI_CHECK(e.apply().applied, "draft after a foreign Reset"); }
-    GUI_CHECK(b.gpu().scalarMemOffsetP0EffMHz == 600, "the edit after a foreign Reset");
-    GUI_CHECK(e.accepted().gpuOffsetMHz == b.gpu().active_scalar_gpu_offset_mhz(), "the window and the GPU differ after a foreign Reset");
-    return 0;
-}
-
 // Who may write.  A user without rights sees the state and changes nothing.
 inline int users_and_sessions(Bench& b) {
     const int users[] = {win_sim::SimServiceHost::kSlotStdB, win_sim::SimServiceHost::kSlotStdC};
@@ -534,11 +500,17 @@ inline int profile_formats(Bench& b) {
     return 0;
 }
 
+}  // namespace win_gui_sim
+#include "windows_gui_recovery_scenarios.h"
+#include "client_recovery_scenarios.h"
+namespace win_gui_sim {
+
 #undef GUI_CHECK
 
-inline constexpr int kPartCount = 19;
+inline constexpr int kPartCount = 23;
 
 inline int run_all(int only = -1, uint32_t seed = 0) {
+    if (only >= kPartCount) return __LINE__;  // a part that does not exist has not passed
     Bench bench;
     Editor editor(bench, "s");
     const auto open = [&](const gc_sim::SimGpuProfile& profile, int temperature) {
@@ -552,6 +524,23 @@ inline int run_all(int only = -1, uint32_t seed = 0) {
         client_sessions::CampaignStats stats;
         if (int rc = client_sessions::run_random_sessions(editor, profiles, 5, seed ? seed : 1u, 14, 30, open, &stats)) return rc;
         return client_sessions::campaign_covered(stats) ? 0 : __LINE__;
+    };
+    Editor second(bench, "t");
+    const auto failed_drafts = [&] {
+        return client_recovery::failed_draft_stays_visible(editor, second, profiles[3], open, [&](bool off) {
+            editor.link->faultExchanges = off ? 1000 : 0;
+            editor.link->fault = off ? FAULT_REFUSE_CONNECT : FAULT_NONE;
+        });
+    };
+    const auto recovery_sequences = [&] {
+        client_recovery::Machine m;
+        m.suspend = [&](int wake) { bench.settle(); bench.host.suspend_and_resume(30000ull, wake); };
+        m.refuseFanHandback = [&](bool on) { bench.gpu().fans[last_fan(bench)].autoRefused = on; };
+        m.held = [&] { bench.settle(); return fan_recovery_hold_published(g_serviceFanFault); };
+        m.failure = [&] { bench.settle(); return fan_recovery_shown_serial(g_serviceFanFault); };
+        client_recovery::RecoveryStats stats;
+        if (int rc = client_recovery::run_recovery_sequences(editor, second, profiles + 1, 4, seed ? seed : 1u, 24, 24, open, m, &stats)) return rc;
+        return client_recovery::recovery_covered(stats) ? 0 : __LINE__;
     };
     struct Part { const char* name; std::function<int()> run; };
     const Part parts[kPartCount] = {
@@ -574,6 +563,10 @@ inline int run_all(int only = -1, uint32_t seed = 0) {
         {"profile formats", [&] { return profile_formats(bench); }},
         {"two GPUs", [&] { return two_gpus(bench); }},
         {"driver recovery", [&] { return driver_recovery(bench); }},
+        {"fan choice for an earlier failure", [&] { return fan_choice_for_an_earlier_failure(bench); }},
+        {"failed restore after a suspend", [&] { return failed_restore(bench); }},
+        {"failed draft", failed_drafts},
+        {"recovery sequences", recovery_sequences},
     };
     int index = 0;
     for (const Part& part : parts) {

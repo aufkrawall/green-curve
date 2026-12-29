@@ -139,9 +139,6 @@ static int run_integrated_input(const uint8_t* data, size_t size,
     RetiredNonFanGuard retiredGuard{};
     fuzz_model::Unverified unverified{};
     fuzz_model::ExactScalars exact{};
-#if defined(_WIN32)
-    bool restoreFailed = false;  // published by the service, until the next Apply
-#endif
 #if !defined(_WIN32)
     bool linuxFanEmergencyHoldExpected = false;
     int linuxHoldDutyBaseline = 0;
@@ -176,10 +173,7 @@ static int run_integrated_input(const uint8_t* data, size_t size,
         const int dw = host.world.gpus[0].totalHardwareWrites - writesBefore;
         host.world.gpus[0].monitorOverdrive = false;
         if (r.status == SERVICE_STATUS_OK) {
-            unverified.settled(exact.as_understood(d, rst, prevModel, kLegacyGpuReplacesLock, fanDormant), rst || d.applicationScope == DESIRED_SCOPE_REPLACE_PROFILE, prevModel, fanDormant);
-#if defined(_WIN32)
-            restoreFailed = false;
-#endif
+            unverified.settled(exact.as_understood(d, rst, prevModel, kLegacyGpuReplacesLock, fanDormant), rst, prevModel, fanDormant);
         } else if (dw != 0) {
             unverified.disturbed();
         }
@@ -491,7 +485,6 @@ static int run_integrated_input(const uint8_t* data, size_t size,
             };
             host.suspend_and_resume(30000ull, 30, true);
             unverified.disturbed();
-            restoreFailed = g_serviceHasActiveDesired && g_serviceLastLifecycleResult != SERVICE_LIFECYCLE_RESULT_APPLIED;
             host.world.faultScheduler.onBoundary = nullptr;
             host.world.faultScheduler.onBoundaryCtx = nullptr;
             std::snprintf(line, sizeof(line),
@@ -577,9 +570,6 @@ static int run_integrated_input(const uint8_t* data, size_t size,
             append_trace_line(traceBuf, printTrace, line);
             if (rr.status == SERVICE_STATUS_OK) {
                 retiredGuard.clear();
-#if defined(_WIN32)
-                restoreFailed = false;
-#endif
 #if !defined(_WIN32)
                 linuxFanEmergencyHoldExpected = false;
 #endif
@@ -736,7 +726,7 @@ static int run_integrated_input(const uint8_t* data, size_t size,
 #endif
         }
 #if defined(_WIN32)
-        const fuzz_model::Reported reported = fuzz_model::reported_by_windows(restoreFailed);
+        const fuzz_model::Reported reported = fuzz_model::reported_by_windows(host);
 #else
         const fuzz_model::Reported reported = fuzz_model::reported_by_linux(host);
 #endif
@@ -1047,6 +1037,11 @@ int main(int argc, char** argv) {
     // owned offset, so a later selective Apply owns the excluded prefix too.
     static const uint8_t kSeedR6Turing29[] = {0,11,2,1,0,13,1,7,0,1,0,30,1,24,0,1,26,0};
 
+    // Seventh-review regressions: an offset and a lock whose restore after a
+    // cold wake is impossible, then a fan-only Apply.
+    static const uint8_t kSeedR7AmpereHard[] = {1,43,3,0,106,1,34,1,17,0,0,7,1,1,4,3};
+    static const uint8_t kSeedR7AmpereSelective[] = {1,43,3,0,106,1,34,0,0,0,7,1,1,4,3};
+
     struct SeedEntry { const char* name; const uint8_t* ptr; size_t len; };
     const SeedEntry seeds[] = {
         {"reviewer_sel_pos_to_uni_neg",   kSeedReviewer,       sizeof(kSeedReviewer)},
@@ -1069,6 +1064,8 @@ int main(int argc, char** argv) {
         {"r5_f5_blackwell_sel_uni_sel",   kSeedR5F5Blackwell,  sizeof(kSeedR5F5Blackwell)},
         {"r5_f5_pascal_sel_uni_sel",      kSeedR5F5Pascal,     sizeof(kSeedR5F5Pascal)},
         {"r6_turing_lock_keeps_offset",   kSeedR6Turing29,     sizeof(kSeedR6Turing29)},
+        {"r7_ampere_cold_hard_lock",      kSeedR7AmpereHard,   sizeof(kSeedR7AmpereHard)},
+        {"r7_ampere_cold_selective",      kSeedR7AmpereSelective, sizeof(kSeedR7AmpereSelective)},
     };
     FuzzCampaignStats stats{};
     int failures = 0;

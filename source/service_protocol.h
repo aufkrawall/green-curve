@@ -255,7 +255,7 @@ enum ServiceLifecycleResult {
     SERVICE_LIFECYCLE_RESULT_TRANSIENT_NOT_READY = 5,
     SERVICE_LIFECYCLE_RESULT_SUPERSEDED = 6,
     SERVICE_LIFECYCLE_RESULT_CANCELLED_LOGOFF = 7,
-    SERVICE_LIFECYCLE_RESULT_FAILED = 8,
+    SERVICE_LIFECYCLE_RESULT_FAILED = 8, SERVICE_LIFECYCLE_RESULT_NOT_POSSIBLE = 9, // 9: refused before any write; retained
 };
 
 enum ServiceAutoRestoreLockoutReason {
@@ -681,7 +681,7 @@ struct ServiceRequest {
     char path[GC_REQUEST_PATH_MAX];
     gc_u32 captureDomains; // Getter-only command; zero for every other verb.
     gc_u64 expectedControlFingerprint; // Opaque service capture.revision, not the portable physical fingerprint.
-    gc_u32 expectedControlDomains;
+    gc_u32 expectedControlDomains, expectedFanFaultSerial; // latter: the failure a FAN_RECOVERY choice answers
     // controlRevision the edit was based on; nonzero: refused once that changed.
     gc_u64 expectedControlRevision;
 };
@@ -740,7 +740,7 @@ struct ServiceStateEnvelope {
     gc_u32 startupPolicySlot;
     gc_bool8 activeDesiredValid;
     gc_bool8 reservedBool[7];
-    gc_u64 controlRevision;  // of the owned intent and its recovery state; 0 = unchecked (Windows)
+    gc_u64 controlRevision;  // of the owned intent and its recovery state; 0 = none published
     // SERVICE_MUTATION_DOMAIN_* of `desired` nobody confirmed on the GPU.
     gc_u32 unverifiedDomains, reservedEnvelope;
 };

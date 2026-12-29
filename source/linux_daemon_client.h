@@ -41,7 +41,7 @@ static bool send_simple(unsigned int command, const DesiredSettings* desired,
                          const ServiceStateEnvelope* expected,
                          ServiceResponse* response,
                          char* result, size_t resultSize, gc_u64 reviewedControls = 0,
-                         gc_u32 applyFlags = 0, gc_u64 expectedControlRevision = 0) {
+                         bool fanChosen = false, gc_u32 shownFanFault = 0, gc_u64 expectedControlRevision = 0) {
     ServiceRequest req;
     memset(&req, 0, sizeof(req));
     req.magic = SERVICE_PROTOCOL_MAGIC;
@@ -51,7 +51,6 @@ static bool send_simple(unsigned int command, const DesiredSettings* desired,
     req.callerPid = (gc_u32)getpid();
     if (command == SERVICE_CMD_APPLY) {
         req.applyOrigin = applyOrigin;
-        req.flags |= applyFlags;
         req.expectedControlRevision = expectedControlRevision;
     }
     if (command == SERVICE_CMD_APPLY || command == SERVICE_CMD_RESET) {
@@ -68,6 +67,7 @@ static bool send_simple(unsigned int command, const DesiredSettings* desired,
         }
     }
     if (desired) req.desired = *desired;
+    if (command == SERVICE_CMD_APPLY) fan_recovery_mark_request(&req, fanChosen, shownFanFault);
     if (target) req.targetGpu = *target;
     if (expected) {
         req.expectedServiceInstanceId = expected->serviceInstanceId;

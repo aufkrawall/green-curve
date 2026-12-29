@@ -27,19 +27,33 @@ struct Unverified {
 
     bool any() const { return gpu || mem || power || curve || fan || lock || advanced; }
     void disturbed() { gpu = mem = power = curve = fan = lock = true; }
+    // As the published bits; a service may not doubt more than this.
+    gc_u32 domains() const {
+        return (gpu ? (gc_u32)SERVICE_MUTATION_DOMAIN_GPU_OFFSET : 0u) | (mem ? (gc_u32)SERVICE_MUTATION_DOMAIN_MEM_OFFSET : 0u) |
+               (power ? (gc_u32)SERVICE_MUTATION_DOMAIN_POWER : 0u) | (curve ? (gc_u32)SERVICE_MUTATION_DOMAIN_VF_CURVE : 0u) |
+               (lock ? (gc_u32)SERVICE_MUTATION_DOMAIN_LOCK : 0u) | (fan ? (gc_u32)SERVICE_MUTATION_DOMAIN_FAN : 0u) |
+               (advanced ? (gc_u32)(SERVICE_MUTATION_DOMAIN_XBAR | SERVICE_MUTATION_DOMAIN_SYS_CLK | SERVICE_MUTATION_DOMAIN_VIDEO_CLK) : 0u);
+    }
     // The service's own memory of what it wrote is gone, too.
     void restarted() { disturbed(); advanced = true; }
     // A successful Apply confirms what it names and nothing else.
     // A whole profile also returns what was owned before to its default.
-    void settled(const DesiredSettings& d, bool everything, const gc_sim::RefDomainState& before,
+    void settled(const DesiredSettings& d, bool asksForReset, const gc_sim::RefDomainState& before,
                  bool fanDormant) {
         const bool replaces = d.applicationScope == DESIRED_SCOPE_REPLACE_PROFILE;
-        if (d.hasGpuOffset || everything) gpu = false;
+        // Understood as a whole profile, a reset releases what was owned only.
+        const bool reset = asksForReset && d.applicationScope == DESIRED_SCOPE_LEGACY;
+        if (d.hasGpuOffset || reset || (replaces && before.hasGpuOffset)) gpu = false;
         if (d.hasMemOffset || (replaces && before.hasMemOffset)) mem = false;
         if (d.hasPowerLimit || (replaces && before.hasPowerLimit)) power = false;
         // A sparse update rewrites its own points, not whatever a failed write left.
-        if (((d.hasLock || d.hasGpuOffset) && d.applicationScope != DESIRED_SCOPE_UPDATE_INCLUDED) || everything) curve = false;
-        if (d.hasLock || everything) lock = false;
+        // An offset without a reset is added on top of whatever that is, too.
+        // A whole profile without a reset releases the points and the lock it
+        // owned; ones nobody owned stay as they are.  A uniform offset is no point.
+        bool ownedCurve = before.hasLock || (before.hasGpuOffset && before.gpuOffsetExcludeLow > 0);
+        for (int ci = 0; ci < VF_NUM_POINTS; ++ci) ownedCurve = ownedCurve || before.hasCurvePoint[ci];
+        if (reset || (d.hasLock && d.applicationScope != DESIRED_SCOPE_UPDATE_INCLUDED) || (replaces && ownedCurve)) curve = false;
+        if (reset || d.hasLock || (replaces && before.hasLock)) lock = false;
         // Nor does it touch a fan that waits for the user's choice.
         if (d.hasFan || (replaces && before.hasFan && !fanDormant)) fan = false;
     }
@@ -82,14 +96,15 @@ struct ExactScalars {
 
 struct Reported {
     bool active = false;
-    bool uncertain = false;
+    gc_u32 notInForce = 0;  // settings the service itself says the GPU may not have
     DesiredSettings intent{};
 };
 
 #if defined(_WIN32)
-inline Reported reported_by_windows(bool restoreFailurePublished) {
+template <class Host>
+inline Reported reported_by_windows(Host& host) {
     Reported r;
-    r.uncertain = restoreFailurePublished;
+    r.notInForce = host.get_snapshot().state.unverifiedDomains;
     r.active = g_serviceHasActiveDesired;
     r.intent = g_serviceActiveDesired;
     return r;
@@ -99,28 +114,32 @@ template <class Host>
 inline Reported reported_by_linux(const Host& host) {
     Reported r;
     r.active = host.ctl.hasActiveDesired;
-    r.uncertain = host.ctl.stateUncertain || linux_daemon_unverified_domains(host.ctl) != 0;
+    r.notInForce = linux_daemon_unverified_domains(host.ctl);
     r.intent = host.ctl.activeDesired;
     return r;
 }
 #endif
 
-// After every operation, successful or not.
+// After every operation, successful or not, setting by setting: what the
+// service does not call missing is on the GPU, and what it calls missing is
+// something that was really disturbed since its last write.
 inline int check_reported_state(const gc_sim::VirtualGpuDevice& gpu, const gc_sim::RefDomainState& model,
                                 const Unverified& unverified, const Reported& reported, char* why, size_t size) {
-    if (reported.uncertain && !unverified.any()) {
-        std::snprintf(why, size, "the service calls its state uncertain, but nothing happened to it");
+    if (const gc_u32 doubted = reported.notInForce & ~unverified.domains()) {
+        std::snprintf(why, size, "the service doubts settings 0x%x, but nothing happened to 0x%x of them",
+                      (unsigned)reported.notInForce, (unsigned)doubted);
         return 15568;
     }
-    if (!reported.active || reported.uncertain || gpu.gpuLost) return 0;
+    if (!reported.active || gpu.gpuLost) return 0;
     const DesiredSettings& d = reported.intent;
+    const auto vouched = [&](gc_u32 domains) { return (reported.notInForce & domains) == 0; };
     // Vouched for means present on the GPU.
-    if (d.hasMemOffset && gpu.profile.modernClockOffsetsApi && gpu.scalarMemOffsetP0EffMHz != d.memOffsetMHz * 2) {
+    if (d.hasMemOffset && vouched(SERVICE_MUTATION_DOMAIN_MEM_OFFSET) && gpu.profile.modernClockOffsetsApi && gpu.scalarMemOffsetP0EffMHz != d.memOffsetMHz * 2) {
         std::snprintf(why, size, "memory offset %d MHz is reported, the GPU has %d effective", d.memOffsetMHz,
                       gpu.scalarMemOffsetP0EffMHz);
         return 15569;
     }
-    if (d.hasPowerLimit && gpu.profile.powerSupported) {
+    if (d.hasPowerLimit && vouched(SERVICE_MUTATION_DOMAIN_POWER) && gpu.profile.powerSupported) {
         long long want = (long long)gpu.profile.powerDefaultMw * d.powerLimitPct / 100;
         if (want < gpu.profile.powerMinMw) want = gpu.profile.powerMinMw;
         if (want > gpu.profile.powerMaxMw) want = gpu.profile.powerMaxMw;
@@ -130,9 +149,18 @@ inline int check_reported_state(const gc_sim::VirtualGpuDevice& gpu, const gc_si
             return 15569;
         }
     }
+    const bool hardLock = d.hasLock && d.lockMode == LOCK_MODE_HARD;
+    if (hardLock && vouched(SERVICE_MUTATION_DOMAIN_LOCK)) {
+        const int bin = (int)(gpu.profile.boostBinStepKHz / 1000u) + 3;
+        if (!gpu.pinActive || std::abs((int)gpu.pinMaxMHz - (int)d.lockMHz) > bin) {
+            std::snprintf(why, size, "a hard lock at %u MHz is reported, the GPU is %s at %u MHz", d.lockMHz,
+                          gpu.pinActive ? "pinned" : "not pinned", gpu.pinMaxMHz);
+            return 15569;
+        }
+    }
     bool explicitPoint = false;
     for (int ci = 0; ci < VF_NUM_POINTS; ++ci) explicitPoint = explicitPoint || d.hasCurvePoint[ci];
-    if (d.hasGpuOffset && !explicitPoint) {
+    if (d.hasGpuOffset && !explicitPoint && vouched(SERVICE_MUTATION_DOMAIN_GPU_OFFSET | SERVICE_MUTATION_DOMAIN_VF_CURVE)) {
         const int end = d.hasLock && d.lockMode != LOCK_MODE_NONE ? d.lockCi : gpu.profile.pointCount;
         const int bin = (int)(gpu.profile.boostBinStepKHz / 1000u) + 2;
         for (int ci = d.gpuOffsetExcludeLowCount; ci < end; ++ci) {

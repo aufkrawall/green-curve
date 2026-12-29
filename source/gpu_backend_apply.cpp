@@ -103,14 +103,14 @@ static bool apply_desired_settings_service(const DesiredSettings* desired,
     // lock the current GPU cannot express is not a failure of this request.
     // The writable set is topology, not live state, so it is as valid here as
     // it is after the reset (vf_writable_point_policy.h).
-    if (!apply_curve_plan_anchor_is_writable(desired, result, resultSize)) return false;
+    if (!apply_curve_plan_anchor_is_writable(desired, result, resultSize)) return apply_refused_as_impossible();
     // A curve request the planner can PROVE infeasible (a lock below a pre-tail
     // point, an anchor or tail beyond the offset range, a floor point) is
     // refused HERE, before the clamp or the reset-to-stock below write
     // anything (curve_feasibility_plan.h).
     if (!apply_curve_plan_precheck_before_writes(desired, result, resultSize)) {
         set_last_apply_phase("apply: refused (curve plan)");
-        return false;
+        return apply_refused_as_impossible();
     }
     (void)nvml_ensure_ready();
     AuthoringModeledPrecheckContext modeledCtx{};

@@ -691,6 +691,7 @@ static void service_lifecycle_attempt_standby_restore() {
         return;
     }
     service_build_full_restore_request(restoreIntent, &desired);
+    service_mark_settings_not_in_force("resume; restore not done yet");
     char detail[512] = {};
     bool ready = hardware_initialize(detail, sizeof(detail));
     if (ready && target.valid) {
@@ -712,6 +713,7 @@ static void service_lifecycle_attempt_standby_restore() {
     bool success = false;
     bool writeAuthorized = authorization.authorizeStandbyWrite != 0;
     bool writeAttempted = false;
+    bool notPossible = false;
     ServiceOcApplyProofStamp matureProof = {};
     ULONGLONG matureProofAgeMs = 0;
     bool preserveMatureProof = false;
@@ -730,6 +732,7 @@ static void service_lifecycle_attempt_standby_restore() {
             success = service_apply_desired_settings(&desired, false,
                 detail, sizeof(detail), &writeAttempted, true, nullptr,
                 &applySeverity, replayFanStash);
+            notPossible = !success && !writeAttempted && g_app.lastApplyRefusedAsImpossible;
         } else {
             StringCchCopyA(detail, ARRAY_COUNT(detail),
                 "Selected GPU changed/was removed immediately before standby restore");
@@ -775,13 +778,14 @@ static void service_lifecycle_attempt_standby_restore() {
         finish.type = SERVICE_LIFECYCLE_EVENT_STANDBY_WRITE_FINISHED;
         finish.success = success;
         finish.writeAttempted = writeAttempted;
+        finish.notPossible = notPossible;
         EnterCriticalSection(&g_appLock);
         ServiceLifecycleDecision decision = service_lifecycle_reduce_locked(&finish);
         service_lifecycle_set_result_locked(
             SERVICE_LIFECYCLE_TRIGGER_STANDBY_RESUME, decision.result);
         LeaveCriticalSection(&g_appLock);
-        debug_log("lifecycle standby: full-intent restore attempted=%d success=%d fanStashReplay=%d proof=%s priorAgeMs=%llu detail=%s\n",
-            writeAttempted ? 1 : 0, success ? 1 : 0, replayFanStash ? 1 : 0,
+        debug_log("lifecycle standby: full-intent restore attempted=%d success=%d notPossible=%d fanStashReplay=%d proof=%s priorAgeMs=%llu detail=%s\n",
+            writeAttempted ? 1 : 0, success ? 1 : 0, notPossible ? 1 : 0, replayFanStash ? 1 : 0,
             !success ? "not-committed" : !proofCommitOk
                 ? "commit-failed-lockout" : preserveMatureProof
                 ? "preserved-mature" : "restarted",

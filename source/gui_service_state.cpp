@@ -71,6 +71,8 @@ static void gui_draft_bind_current_ready_state() {
 }
 
 #include "gui_draft_projection.h"
+#include "gui_draft_rebase.h"
+#include "unverified_domains_policy.h"
 
 static void gui_draft_begin_user_edit() {
     if (gui_state_dirty()) return;
@@ -174,7 +176,20 @@ static void gui_draft_mark_clean() {
         sizeof(g_app.guiDraft.pendingDesired));
     if (gui_service_model_ready(&g_app.guiServiceModel))
         gui_draft_capture_clean_projection();
+    gui_editor_clean_image_update();
     gui_pending_changes_refresh();
+}
+
+// A failed restore must not look like the settings are running.
+static void gui_announce_settings_not_in_force(gc_u32 domains) {
+    if (domains == g_app.serviceUnverifiedDomains) return;
+    g_app.serviceUnverifiedDomains = domains;
+    char names[96] = {};
+    intent_readback_domain_list(domains, names, sizeof(names));
+    debug_log("GUI service state: settings not in force 0x%x [%s]\n", (unsigned int)domains, names);
+    if (domains)
+        set_profile_status_text("Not restored after sleep or a driver restart: %s."
+            " The editor shows what the GPU runs; apply your profile again or Reset.", names);
 }
 
 static void gui_draft_discard() {
@@ -462,12 +477,19 @@ static void gui_apply_ready_envelope(const ServiceResponse* response,
         // sparse overlay is reapplied after any topology rebuild below.
         set_gui_state_dirty(false);
     }
+    const bool settingsMoved = !rebaseUnkeyedDesired &&
+        g_app.serviceControlRevision != response->state.controlRevision;
+    const bool rebasing = gui_draft_rebase_begin(settingsMoved);
+    if (rebasing) wasDirty = false;
+    auto inForcePtr = std::make_unique<DesiredSettings>(
+        intent_in_force(response->desired, response->state.unverifiedDomains));
+    const DesiredSettings& inForce = *inForcePtr;
     char intentComparison[160] = {};
     bool activeDesiredChanged =
         g_app.serviceActiveDesiredValid != response->state.activeDesiredValid ||
         (response->state.activeDesiredValid &&
          !desired_settings_match_active_service_intent(
-             &g_app.serviceActiveDesired, &response->desired,
+             &g_app.serviceActiveDesired, &inForce,
              intentComparison, sizeof(intentComparison)));
     bool controlsMissing = g_app.numVisible > 0 && !g_app.hEditsMhz[0];
     bool suppressRedraw = gui_state_adoption_requires_redraw_suppression(
@@ -480,7 +502,7 @@ static void gui_apply_ready_envelope(const ServiceResponse* response,
             reason);
     }
     apply_service_snapshot_to_app(&response->snapshot,
-        response->state.activeDesiredValid, &response->desired,
+        response->state.activeDesiredValid, &inForce,
         kind == GUI_SERVICE_IO_FULL_SYNC);
     g_app.serviceSnapshotAuthoritative = true;
     if (!suppressRedraw && g_guiForceFullRefresh) {
@@ -497,7 +519,7 @@ static void gui_apply_ready_envelope(const ServiceResponse* response,
         // rewriting every edit HWND once per second.  Project active intent
         // only when it actually changed or this is a structural sync.
         if (activeDesiredChanged || kind != GUI_SERVICE_IO_TELEMETRY)
-            apply_service_desired_to_gui(&response->desired);
+            apply_service_desired_to_gui(&inForce);
     } else {
         applied_clear_curve_point_origins();
     }
@@ -521,6 +543,10 @@ static void gui_apply_ready_envelope(const ServiceResponse* response,
     bool sameGpu = gui_gpu_identity_equal(
         &g_app.guiDraft.gpu, &g_app.selectedGpu);
     bool sameTopology = g_app.guiDraft.topologySignature == newRenderTopology;
+    if (rebasing) {
+        sameGpu = gui_gpu_identity_equal(&g_guiDraftRebase.draft.draft.gpu, &g_app.selectedGpu);
+        sameTopology = g_guiDraftRebase.draft.draft.topologySignature == newRenderTopology;
+    }
     GuiDraftReconcileDecision draftDecision = gui_draft_reconcile_decide(
         wasDirty, sameGpu, sameTopology);
     if (draftDecision != GUI_DRAFT_REBASE_CLEAN) {
@@ -537,7 +563,7 @@ static void gui_apply_ready_envelope(const ServiceResponse* response,
 
     bool needsFullRender = gui_state_adoption_requires_full_render(
         kind == GUI_SERVICE_IO_FULL_SYNC, authorityOrTopologyChanged,
-        activeDesiredChanged, topologyChanged, rebaseUnkeyedDesired,
+        activeDesiredChanged, topologyChanged, rebaseUnkeyedDesired || rebasing || settingsMoved,
         g_guiForceFullRefresh, controlsMissing);
     if (needsFullRender) {
         g_guiForceFullRefresh = false;
@@ -568,6 +594,10 @@ static void gui_apply_ready_envelope(const ServiceResponse* response,
             populate_edits();
             if (!wasDirty) gui_draft_capture_clean_projection();
         }
+        if (rebasing) {
+            gui_draft_rebase_finish(sameGpu && sameTopology);
+            if (gui_state_dirty()) gui_project_attached_draft_to_controls();
+        }
         sync_applied_profile_from_service_metadata();
         update_background_service_controls();
         // After every projection branch above -- clean rebase, attached dirty
@@ -586,6 +616,8 @@ static void gui_apply_ready_envelope(const ServiceResponse* response,
         // must not re-enable/repaint the entire editor/control tree each tick.
         sync_fan_ui_from_cached_state(redrawControls);
     }
+    g_app.serviceControlRevision = response->state.controlRevision;
+    gui_editor_clean_image_update();
     gui_live_sensors_invalidate_if_changed();
     if (suppressRedraw) {
         UINT redrawFlags = RDW_INVALIDATE | RDW_ALLCHILDREN;
@@ -684,7 +716,8 @@ static bool gui_service_accept_response_on_main_thread(
         KillTimer(g_app.hMainWnd, SERVICE_RECONNECT_TIMER_ID);
     // Last, after every other status writer: a new lockout, then a fan fault.
     gui_announce_auto_restore_lockout();
-    gui_fan_choice_observe_service();
+    gui_fan_choice_observe_service(fan_recovery_authority(response->state));
+    gui_announce_settings_not_in_force(response->state.unverifiedDomains);
     gui_announce_fan_fault();
     return true;
 }

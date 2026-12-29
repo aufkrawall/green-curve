@@ -492,8 +492,8 @@ MUTATIONS = (
     {
         "id": "M38_lnx_fan_auto_clears_uncertain",
         "file": "source/linux_gpu_controller.h",
-        "old": "    gc_u32 rem = unverified & ~written;",
-        "new": "    gc_u32 rem = 0;",
+        "old": "    gc_u32 rem = unverified_after_apply(unverified, uncertain, d);",
+        "new": "    gc_u32 rem = 0; (void)unverified; (void)uncertain;",
         "suite": "linux_sim",
         "expect": ("16037", "16038", "16039"),
         "desc": "Fifth review F3: let fan-only Auto Apply clear uncertainty on untouched domains",

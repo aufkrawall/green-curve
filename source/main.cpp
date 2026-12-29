@@ -21,6 +21,7 @@
 #include "reconnect_state_forward.h"
 #include "gui_render_forward.h"
 #include "gui_tray_callback_policy.h"
+#include "unverified_domains_policy.h"
 #include <dbghelp.h>
 #include <bcrypt.h>
 #include <dxgi1_6.h>
@@ -326,7 +327,7 @@ static bool service_apply_desired_settings(const DesiredSettings* desired, bool 
     char* result, size_t resultSize, bool* writeAttemptedOut = nullptr,
     bool replaceActiveIntent = false,
     const DesiredSettings* replacementIntent = nullptr, gc_u32* outcomeSeverityOut = nullptr,
-    bool standbyStashReplay = false);
+    bool standbyStashReplay = false, bool fanHoldCarried = false);
 static bool service_reset_all(char* result, size_t resultSize, bool* hardwareWriteAttemptedOut = nullptr);
 static bool service_update_install_reserved();
 static void service_update_set_install_reserved(bool reserved);

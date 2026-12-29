@@ -175,6 +175,15 @@ switch (request->command) {
             unlock_service_runtime();
             break;
         }
+        if (!service_control_revision_matches_locked(request, result, sizeof(result))) {
+            response->status = SERVICE_STATUS_STALE_STATE;
+            StringCchCopyA(response->message, ARRAY_COUNT(response->message), result);
+            populate_service_snapshot(&response->snapshot);
+            service_copy_active_state_for_response(response);
+            unlock_service_runtime();
+            break;
+        }
+        service_fan_hold_reconcile_locked("before an Apply", true);
         if (!service_fan_hold_admit_apply_locked(request, result, sizeof(result))) {
             response->status = SERVICE_STATUS_ERROR;
             StringCchCopyA(response->message, ARRAY_COUNT(response->message), result);
@@ -183,7 +192,7 @@ switch (request->command) {
             unlock_service_runtime();
             break;
         }
-        const ServiceFanHoldCarryScope fanHoldCarry(request);
+        const bool fanHoldCarried = service_fan_hold_carry_locked(&request->desired);
         if (request->expectedControlFingerprint) {
             GpuAdapterInfo publishedTarget{};
             const bool bindingMatches = !enforcePublishedGpuBinding ||
@@ -322,7 +331,7 @@ switch (request->command) {
             result, sizeof(result), &writeAttempted,
             replaceActiveIntent,
             replaceActiveIntent ? &request->desired : nullptr,
-            &applySeverity);
+            &applySeverity, false, fanHoldCarried);
         if (!writeAttempted && hadPreviousIntent) {
             service_refresh_selected_gpu_notification_best_effort(
                 &previousRestoreTarget,
