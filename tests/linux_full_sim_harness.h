@@ -818,14 +818,29 @@ struct SimDaemonHost {
             ctl.activeDesired.fanAuto != 0);
         const bool curveActive = runtimeActive && ctl.activeDesired.fanMode == FAN_MODE_CURVE;
         const bool fixedActive = runtimeActive && ctl.activeDesired.fanMode == FAN_MODE_FIXED;
-        if (gpuIdx == ctl.gpu.selectedAdapterIndex) {
-            if (!gc_sim::oracle_check_no_orphaned_manual_fan(world.gpus[gpuIdx], runtimeActive, ctx, v))
+        const bool emergencyOwnershipValid =
+            ctl.hasActiveDesired && intentMatches &&
+            ctl.activeDesired.hasFan && ctl.activeDesired.fanMode == FAN_MODE_FIXED &&
+            snap.snapshot.fanFault.kind != SERVICE_FAN_FAULT_NONE &&
+            snap.snapshot.fanFault.handback != SERVICE_FAN_HANDBACK_DRIVER_AUTO;
+        const bool isSelectedPhysical = ctl.gpu.selectedGpu.valid
+            ? (world.gpus[gpuIdx].profile.pciBus == ctl.gpu.selectedGpu.pciBus &&
+               world.gpus[gpuIdx].profile.deviceId == ctl.gpu.selectedGpu.deviceId)
+            : (gpuIdx == ctl.gpu.selectedAdapterIndex);
+        if (isSelectedPhysical) {
+            if (!gc_sim::oracle_check_no_orphaned_manual_fan_ex(
+                    world.gpus[gpuIdx], runtimeActive, emergencyOwnershipValid,
+                    &snap.snapshot, ctx, v))
                 return false;
             if (!gc_sim::oracle_check_fan_truthfulness(
                     ctl.hasActiveDesired && intentMatches, ctl.activeDesired,
                     snap.snapshot, curveActive, fixedActive, ctl.stateUncertain, ctx, v))
                 return false;
             if (!gc_sim::oracle_check_unsupported_gpu_rw(snap.snapshot, ctx, v))
+                return false;
+        } else if (world.gpus[gpuIdx].present) {
+            if (!gc_sim::oracle_check_no_orphaned_manual_fan_ex(
+                    world.gpus[gpuIdx], false, false, &snap.snapshot, ctx, v))
                 return false;
         }
         return true;

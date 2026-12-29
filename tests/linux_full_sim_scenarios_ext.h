@@ -422,6 +422,162 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
         host.stop_daemon(true);
     }
 
+    // 8b (Third review B): SILENT_NOOP emergency speed write during orderly
+    // Linux shutdown after policy readback failure MUST trigger bounded Auto
+    // recovery rather than stranding fan 0 at manual 35%.
+    {
+        host.reset_all();
+        host.world.add_gpu(gc_sim::make_turing_tu102_profile(1), 48, 25);
+        if (!host.start_daemon()) return 15986;
+        DesiredSettings f35 = make_base_desired();
+        f35.hasFan = true; f35.fanMode = FAN_MODE_FIXED; f35.fanPercent = 35;
+        if (host.apply(f35).status != SERVICE_STATUS_OK) return 15986;
+        auto& fs = host.world.faultScheduler;
+        fs.clear_rules();
+        const int rPol = fs.add_api_fault("nvmlDeviceGetFanControlPolicy_v2",
+                                          gc_sim::SIM_FAULT_FAIL_BEFORE_MUTATION, 1, 1, 0, 0);
+        const int rNoop = fs.add_api_fault("nvmlDeviceSetFanSpeed_v2",
+                                           gc_sim::SIM_FAULT_SILENT_NOOP, 1, 1, 0, 0);
+        host.stop_daemon(true);
+        if (!fs.rule_triggered(rPol) || !fs.rule_triggered(rNoop) ||
+            host.world.gpus[0].fans[0].policy != NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW)
+            return 15986;
+    }
+
+    // 8c (Third review C): Transient nvmlDeviceGetNumFans failure during
+    // Linux orderly shutdown MUST use identity-verified lastKnownFanCount.
+    {
+        host.reset_all();
+        host.world.add_gpu(gc_sim::make_turing_tu102_profile(1), 48, 25);
+        if (!host.start_daemon()) return 15987;
+        DesiredSettings f35 = make_base_desired();
+        f35.hasFan = true; f35.fanMode = FAN_MODE_FIXED; f35.fanPercent = 35;
+        if (host.apply(f35).status != SERVICE_STATUS_OK) return 15987;
+        auto& fs = host.world.faultScheduler;
+        fs.clear_rules();
+        const int rCnt = fs.add_api_fault("nvmlDeviceGetNumFans",
+                                          gc_sim::SIM_FAULT_FAIL_BEFORE_MUTATION, 1, 1, 0);
+        host.stop_daemon(true);
+        if (!fs.rule_triggered(rCnt) || !host.world.gpus[0].all_fans_auto())
+            return 15987;
+    }
+
+    // 8d (Third review D): Complete 6-way selective->uniform sign matrix on
+    // Turing TU102 and Pascal GP102 (+90/+66, +90/0, +90/-30, -90/+66, -90/0, -90/-30).
+    {
+        const struct SignCase { int outOff; int inOff; int code; } cases[] = {
+            { 90,  66, 15988},
+            { 90,   0, 15989},
+            { 90, -30, 15990},
+            {-90,  66, 15991},
+            {-90,   0, 15992},
+            {-90, -30, 15993},
+        };
+        for (int gen = 0; gen < 2; ++gen) {
+            for (const auto& c : cases) {
+                host.reset_all();
+                host.world.add_gpu(gen == 0 ? gc_sim::make_turing_tu102_profile(1)
+                                            : gc_sim::make_pascal_gp102_profile(1), 50, 25);
+                host.world.gpus[0].set_workload(220, 95, 70);
+                if (!host.start_daemon()) return c.code;
+                DesiredSettings sel = make_base_desired();
+                sel.hasGpuOffset = true; sel.gpuOffsetMHz = c.outOff;
+                sel.gpuOffsetExcludeLowCount = 10;
+                if (host.apply(sel, nullptr, SERVICE_APPLY_ORIGIN_GUI, true).status != SERVICE_STATUS_OK)
+                    return c.code;
+                DesiredSettings uni = make_base_desired();
+                uni.hasGpuOffset = true; uni.gpuOffsetMHz = c.inOff;
+                const unsigned int ceilMHz = gc_sim::ref_transition_ceiling_mhz(host.world.gpus[0], uni);
+                host.world.gpus[0].overdriveExcursionCount = 0;
+                host.world.gpus[0].firstExcursion = gc_sim::OverdriveExcursion{};
+                host.world.gpus[0].monitorOverdrive = true;
+                host.world.gpus[0].safeTransitionCeilingMHz = ceilMHz;
+                const ServiceResponse ur = host.apply(uni, nullptr, SERVICE_APPLY_ORIGIN_GUI, false);
+                host.world.gpus[0].monitorOverdrive = false;
+                if (ur.status != SERVICE_STATUS_OK ||
+                    host.world.gpus[0].overdriveExcursionCount > 0 ||
+                    host.world.gpus[0].active_scalar_gpu_offset_mhz() != c.inOff)
+                    return c.code;
+                const int ptCount = host.world.gpus[0].profile.pointCount;
+                for (int ci = 0; ci < ptCount; ++ci) {
+                    const int vf = vf_graphics_offset_khz(
+                        host.world.gpus[0].profile.backend, host.world.gpus[0].rawControlDelta[ci]);
+                    if (vf != 0) {
+                        std::fprintf(stderr, "lnx-sign[%d] gen=%d %d->%d ci=%d residualVf=%d\n",
+                                     c.code, gen, c.outOff, c.inOff, ci, vf);
+                        return c.code;
+                    }
+                }
+                host.stop_daemon(true);
+            }
+        }
+    }
+
+    // 8e (Third review F): Minimized seed=8 post-crash exclusion contract.
+    // - After crash+restart loses activeDesired while +39 remains live,
+    //   resetOc=false +98 excl=17 preserves unowned ci=12 (+39) and sets ci=20 (+98).
+    // - With resetOc=true, ci=12 is cleared to 0.
+    // - While ownership IS active, +39 excl=2 -> +98 excl=17 clears [2..16] to 0.
+    {
+        host.reset_all();
+        host.world.add_gpu(gc_sim::make_pascal_gp102_profile(1), 46, 25);
+        if (!host.start_daemon()) return 15994;
+        DesiredSettings s39 = make_base_desired();
+        s39.hasGpuOffset = true; s39.gpuOffsetMHz = 39; s39.gpuOffsetExcludeLowCount = 2;
+        if (host.apply(s39, nullptr, SERVICE_APPLY_ORIGIN_GUI, true).status != SERVICE_STATUS_OK)
+            return 15994;
+        // Owned transition 2 -> 17 clears ci=12 to 0.
+        DesiredSettings s98 = make_base_desired();
+        s98.hasGpuOffset = true; s98.gpuOffsetMHz = 98; s98.gpuOffsetExcludeLowCount = 17;
+        if (host.apply(s98, nullptr, SERVICE_APPLY_ORIGIN_GUI, false).status != SERVICE_STATUS_OK ||
+            vf_graphics_offset_khz(host.world.gpus[0].profile.backend,
+                                   host.world.gpus[0].rawControlDelta[12]) != 0 ||
+            vf_graphics_offset_khz(host.world.gpus[0].profile.backend,
+                                   host.world.gpus[0].rawControlDelta[20]) != 98000)
+            return 15994;
+        // Re-apply +39 excl=2, crash without a persisted ACTIVE record, and
+        // restart so activeDesired is lost while +39 remains live in hardware.
+        if (host.apply(s39, nullptr, SERVICE_APPLY_ORIGIN_GUI, true).status != SERVICE_STATUS_OK)
+            return 15995;
+        host.stop_daemon(false);
+        char rmErr[128] = {};
+        if (!linux_daemon_state_remove(GC_DAEMON_STATE_FILE, rmErr, sizeof(rmErr)))
+            return 15995;
+        if (!host.start_daemon() || host.ctl.hasActiveDesired) return 15995;
+        if (host.apply(s98, nullptr, SERVICE_APPLY_ORIGIN_GUI, false).status != SERVICE_STATUS_OK ||
+            vf_graphics_offset_khz(host.world.gpus[0].profile.backend,
+                                   host.world.gpus[0].rawControlDelta[12]) != 39000 ||
+            vf_graphics_offset_khz(host.world.gpus[0].profile.backend,
+                                   host.world.gpus[0].rawControlDelta[20]) != 98000)
+            return 15995;
+        if (host.apply(s98, nullptr, SERVICE_APPLY_ORIGIN_GUI, true).status != SERVICE_STATUS_OK ||
+            vf_graphics_offset_khz(host.world.gpus[0].profile.backend,
+                                   host.world.gpus[0].rawControlDelta[12]) != 0)
+            return 15995;
+        host.stop_daemon(true);
+    }
+
+    // 8f (Third review J): Real Linux fan curve runtime under frozen reported temp.
+    {
+        host.reset_all();
+        host.world.add_gpu(gc_sim::make_lovelace_ad102_profile(1), 40, 25);
+        if (!host.start_daemon()) return 15996;
+        DesiredSettings fc = make_base_desired();
+        fc.hasFan = true; fc.fanMode = FAN_MODE_CURVE;
+        fc.fanCurve = make_safe_fan_curve(false, 3, 6);
+        if (host.apply(fc).status != SERVICE_STATUS_OK) return 15996;
+        auto& g = host.world.gpus[0];
+        g.sensorFrozen = true;
+        g.sensorFrozenTempC = 40;
+        g.set_workload(280, 98, 80);
+        for (int i = 0; i < 12; ++i) host.step_time(3000ull);
+        gc_sim::SimViolation sv{};
+        if (g.reported_sensor_temp_c() != 40 ||
+            gc_sim::oracle_check_sensor_plausibility(g, 40, 15, "lnx-live-frozen-rt", sv))
+            return 15996;
+        host.stop_daemon(true);
+    }
+
     // 9. Canonical cross-platform differential summary corpus (Finding L).
     if (std::getenv("GC_SIM_DUMP_DIFF") != nullptr) {
         auto emit_diff = [](const char* name, const gc_sim::VirtualGpuDevice& g,

@@ -356,6 +356,26 @@ int run_legitimate_offset_and_owned_lock_cases() {
             return 12475;
     }
 
+    // Third review E: stock 0 must never match a small stale selective offset (-7/-10 MHz).
+    {
+        Table stock;
+        rtx_stock(&stock, 45);
+        const VfFloorTopology sFloor = floor_for(stock);
+        if (vf_live_selective_gpu_offset_matches_shape(stock.curve, stock.offsets, &sFloor, -1, -10, 10, 12))
+            return 12476;
+        if (vf_live_selective_gpu_offset_matches_shape(stock.curve, stock.offsets, &sFloor, -1, -7, 10, 12))
+            return 12476;
+        Table realSel;
+        rtx_stock(&realSel, 45);
+        for (int i = 10; i < 127; ++i) {
+            realSel.offsets[i] = -10000;
+            realSel.curve[i].freq_kHz -= 10000u;
+        }
+        const VfFloorTopology rFloor = floor_for(realSel);
+        if (!vf_live_selective_gpu_offset_matches_shape(realSel.curve, realSel.offsets, &rFloor, -1, -10, 10, 12))
+            return 12476;
+    }
+
     return 0;
 }
 

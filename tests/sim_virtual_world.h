@@ -142,6 +142,8 @@ struct VirtualGpuDevice {
     bool windowExcursionAllFansHealthy = false;
     bool windowExcursionAllFansSeized = false;
     int windowExcursionMinHealthyPct = 100;
+    int excursionTempThresholdC = 86;
+    int excursionSafeDutyPct = 85;
     int totalHardwareWrites = 0;
     int vfWriteCount = 0;
     int scalarGpuWriteCount = 0;
@@ -450,23 +452,25 @@ struct VirtualGpuDevice {
                 windowAbove85CMs += stepMs;
                 if (profile.fanCount > 0 && !profile.fanCountRefused) {
                     int h = 0, seized = 0, under = 0, minPct = 100;
+                    const int safeDuty = (profile.fanMaxPct > 0 && (int)profile.fanMaxPct < excursionSafeDutyPct)
+                        ? (int)profile.fanMaxPct : excursionSafeDutyPct;
                     for (unsigned int i = 0; i < profile.fanCount && i < MAX_GPU_FANS; ++i) {
                         const VirtualFanState& f = fans[i];
                         if (f.seized) { ++seized; continue; }
                         const bool isAuto = (f.policy == NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW);
                         const int pct = isAuto ? 100 : (int)f.targetDutyPct;
-                        if (f.writeRefused && !isAuto && pct < 85) {
+                        if (f.writeRefused && !isAuto && pct < safeDuty) {
                             ++under;
                             if (pct < minPct) minPct = pct;
                             continue;
                         }
                         ++h;
-                        if (!isAuto && pct < 85) {
+                        if (!isAuto && pct < safeDuty) {
                             ++under;
                             if (pct < minPct) minPct = pct;
                         }
                     }
-                    if (gpuTempMilliC > 86000) {
+                    if (gpuTempMilliC > excursionTempThresholdC * 1000) {
                         if (under > 0) {
                             windowExcursionUnderCooling = true;
                             if (minPct < windowExcursionMinHealthyPct)

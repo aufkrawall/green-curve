@@ -8,6 +8,7 @@ simulation roster completeness, safety oracle presence, fixture wiring, and
 regression guards for bugs discovered by simulation.
 """
 import os
+import subprocess
 import sys
 
 
@@ -132,8 +133,20 @@ def check_all(ctx, require_text, forbid_text):
                     "main_service_reset_fan.h", "main_gpu_rollback.h"):
         require_text(os.path.join(ctx.SOURCE_DIR, win_src), "nvml_emergency_fan_handback(",
                      f"{win_src} uses non-transactional nvml_emergency_fan_handback()")
-    for lnx_src in ("linux_fan_ownership.h", "linux_fan_runtime.h"):
+    for lnx_src in ("linux_fan_ownership.h", "linux_fan_runtime.h", "linux_daemon_serve.h"):
         require_text(os.path.join(ctx.SOURCE_DIR, lnx_src), "linux_backend_emergency_fan_handback(",
                      f"{lnx_src} uses shared linux_backend_emergency_fan_handback()")
+    require_text(security_gates_py, '"integrated_sim_fuzz"',
+                 "integrated production-path fuzz replay stays wired in LINUX_FIXTURES")
+    require_text(security_gates_py, "integrated_sim_fuzz.cpp",
+                 "integrated production-path fuzz replay stays wired in Windows --test")
     require_text(os.path.join(tools_dir, "sim_mutation_check.py"), "MUTATIONS",
                  "simulation mutation testing runner exists")
+
+    # 6. Execute negative-control self-tests for comparator & mutation classifier.
+    for script in ("sim_differential_compare.py", "sim_mutation_check.py"):
+        r = subprocess.run([sys.executable, os.path.join(tools_dir, script), "--self-test"],
+                           cwd=ctx.SCRIPT_DIR, capture_output=True, text=True, timeout=60)
+        if r.returncode != 0:
+            print(f"Simulation tool self-test FAILED ({script}):\n{r.stdout}{r.stderr}")
+            sys.exit(1)

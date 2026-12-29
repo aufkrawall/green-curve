@@ -141,6 +141,7 @@ LINUX_FIXTURES = (
     ("linux_gpu_selection_store_regression", "GPU selection store"),
     ("linux_daemon_state_regression", "daemon recovery state"),
     ("linux_full_sim_fixture", "integrated Linux headless simulation"),
+    ("integrated_sim_fuzz", "integrated Linux production-path fuzz replay"),
 )
 LINUX_FIXTURE_EXTRA_SOURCES = {
     "linux_transport_regression": ("fan_curve.cpp", "config_text_utils.cpp"),
@@ -153,6 +154,9 @@ LINUX_FIXTURE_EXTRA_SOURCES = {
         "linux_port_profiles.cpp", "linux_profile_output.cpp", "linux_startup_sync.cpp",
         "config_text_utils.cpp", "fan_curve.cpp"),
     "linux_full_sim_fixture": (
+        "fan_curve.cpp", "config_text_utils.cpp", "app_shared.cpp",
+        "vf_backends.cpp", "platform_posix.cpp"),
+    "integrated_sim_fuzz": (
         "fan_curve.cpp", "config_text_utils.cpp", "app_shared.cpp",
         "vf_backends.cpp", "platform_posix.cpp"),
 }
@@ -584,6 +588,35 @@ def run_windows_full_sim_fixture(ctx, tmp_dir, extra_flags):
     if result.returncode != 0:
         print(f"Windows integrated service simulation FAILED ({result.returncode})")
         sys.exit(result.returncode)
+    # Reuse the exact same pinned service source list & flags for integrated
+    # production-path fuzz replay so every PR executes the corpus automatically.
+    fuzz_exe = os.path.join(tmp_dir, "integrated_sim_fuzz.exe")
+    fuzz_cmd = [
+        ctx.LLVM_MINGW_CLANG, "-std=c++17", "-O1", "-DNDEBUG",
+        "-DGREEN_CURVE_SERVICE_BINARY=1",
+        f'-DAPP_VERSION="{ctx.APP_VERSION}"',
+        f"-DAPP_BUILD_NUMBER={ctx.APP_BUILD_NUMBER}",
+        "-fno-exceptions", "-fno-rtti",
+        "-Wall", "-Wextra", "-Wno-unused-function", "-Wno-unused-parameter",
+        "-Werror",
+        f"-I{ctx.SOURCE_DIR}", f"-I{tests_dir}",
+        "-o", fuzz_exe,
+        os.path.join(tests_dir, "integrated_sim_fuzz.cpp"),
+        *service_sources,
+        *service_libs,
+    ]
+    if extra_flags:
+        fuzz_cmd.extend(extra_flags)
+    print("Compiling Windows integrated production-path fuzz replay")
+    c_fuzz = subprocess.run(fuzz_cmd, cwd=ctx.SCRIPT_DIR)
+    if c_fuzz.returncode != 0:
+        print("Windows integrated production-path fuzz compilation FAILED")
+        sys.exit(c_fuzz.returncode)
+    print("Running Windows integrated production-path fuzz replay")
+    r_fuzz = subprocess.run([fuzz_exe], cwd=ctx.SCRIPT_DIR, env=env)
+    if r_fuzz.returncode != 0:
+        print(f"Windows integrated production-path fuzz replay FAILED ({r_fuzz.returncode})")
+        sys.exit(r_fuzz.returncode)
 
 
 def run_profile_commands_fixture(ctx, built_exe, os_name, arch):

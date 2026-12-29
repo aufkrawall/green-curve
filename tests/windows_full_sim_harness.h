@@ -614,18 +614,34 @@ struct SimServiceHost {
         EnterCriticalSection(&g_appLock);
         const bool curveActive = g_app.fanCurveRuntimeActive;
         const bool fixedActive = g_app.fanFixedRuntimeActive;
-        const unsigned int selIdx = g_app.selectedGpuIndex;
+        const GpuAdapterInfo selInfo = g_app.selectedGpu;
         const bool hasActive = g_serviceHasActiveDesired;
         const DesiredSettings active = g_serviceActiveDesired;
         LeaveCriticalSection(&g_appLock);
+        const bool isSelectedPhysical = selInfo.valid
+            ? (world.gpus[gpuIdx].profile.pciBus == selInfo.pciBus &&
+               world.gpus[gpuIdx].profile.deviceId == selInfo.deviceId)
+            : (gpuIdx == g_app.selectedGpuIndex);
         const bool runtimeActive = curveActive || fixedActive;
-        if (gpuIdx == selIdx) {
-            if (!gc_sim::oracle_check_no_orphaned_manual_fan(world.gpus[gpuIdx], runtimeActive, ctx, v))
+        const bool emergencyOwnershipValid =
+            hasActive && active.hasFan && active.fanMode == FAN_MODE_FIXED &&
+            snap.snapshot.fanFault.kind != SERVICE_FAN_FAULT_NONE &&
+            snap.snapshot.fanFault.handback != SERVICE_FAN_HANDBACK_DRIVER_AUTO &&
+            snap.snapshot.activeFanMode != FAN_MODE_AUTO;
+        if (isSelectedPhysical) {
+            if (!gc_sim::oracle_check_no_orphaned_manual_fan_ex(
+                    world.gpus[gpuIdx], runtimeActive, emergencyOwnershipValid,
+                    &snap.snapshot, ctx, v))
                 return false;
             if (!gc_sim::oracle_check_fan_truthfulness(
                     hasActive, active, snap.snapshot, curveActive, fixedActive, false, ctx, v))
                 return false;
             if (!gc_sim::oracle_check_unsupported_gpu_rw(snap.snapshot, ctx, v))
+                return false;
+        } else if (world.gpus[gpuIdx].present) {
+            // Non-selected GPUs have no active fan runtime; any manual fan is orphaned.
+            if (!gc_sim::oracle_check_no_orphaned_manual_fan_ex(
+                    world.gpus[gpuIdx], false, false, &snap.snapshot, ctx, v))
                 return false;
         }
         return true;

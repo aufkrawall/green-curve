@@ -555,8 +555,15 @@ inline nvmlReturn_t sim_nvml_set_mem_vf_offset(nvmlDevice_t dev, int val) {
 inline nvmlReturn_t sim_nvml_get_num_fans(nvmlDevice_t dev, unsigned int* out) {
     VirtualOsWorld* w = active_world();
     if (!out) return NVML_ERROR_INVALID_ARGUMENT;
-    if (!sim_nvml_ready_check(w, "nvmlDeviceGetNumFans")) return NVML_ERROR_UNINITIALIZED;
-    VirtualGpuDevice* g = w->gpu_from_handle(dev);
+    unsigned int gpuIdx = 0;
+    VirtualGpuDevice* g = w ? w->gpu_from_handle(dev, &gpuIdx) : nullptr;
+    SimFaultDecision fd{};
+    nvmlReturn_t err = NVML_ERROR_UNINITIALIZED;
+    if (!sim_nvml_ready_check(w, "nvmlDeviceGetNumFans",
+                              SIM_FAULT_OP_READ, (int)gpuIdx, -1, &fd, &err)) {
+        sim_trace_nvml(w, (int)gpuIdx, -1, "getNumFans", false, 0, 0, (int)err, fd);
+        return err;
+    }
     if (!g || !g->present) return NVML_ERROR_NOT_FOUND;
     if (g->gpuLost) return NVML_ERROR_GPU_IS_LOST;
     if (g->profile.fanCountRefused) return NVML_ERROR_NOT_SUPPORTED;

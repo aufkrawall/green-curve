@@ -36,12 +36,11 @@ MUTATIONS = (
     {
         "id": "M1_drop_failed_apply_handback",
         "file": "source/main_service_lifecycle_apply.cpp",
-        "old": "    const bool autoVerified = nvml_emergency_fan_handback(\n"
-               "        &report, fanDetail, sizeof(fanDetail));",
-        "new": "    report.outcome = FAN_HANDBACK_OUTCOME_VERIFIED_AUTO;\n"
-               "    const bool autoVerified = true;",
+        "old": "        const bool autoVerified = nvml_emergency_fan_handback(&report, fanDetail, sizeof(fanDetail));",
+        "new": "        report.outcome = FAN_HANDBACK_OUTCOME_VERIFIED_AUTO;\n"
+               "        const bool autoVerified = true;",
         "suite": "win_sim",
-        "expect": ("15823", "15824", "15826", "15501"),
+        "expect": ("15823", "15824", "15826", "15501", "15831"),
         "desc": "Suppress failed-Apply fan handback and falsely claim Auto",
     },
     {
@@ -102,7 +101,7 @@ MUTATIONS = (
         "old": "    plan.arm = nvmlLockedClocksAvailable;",
         "new": "    plan.arm = false;",
         "suite": "win_sim",
-        "expect": ("15507", "15701", "15702", "15703", "15704", "15845", "15961", "overdrive"),
+        "expect": ("15507", "15701", "15702", "15703", "15704", "15845", "15961"),
         "desc": "Disable F-APPLY-CEILING clamp installation before curve writes",
     },
     {
@@ -293,6 +292,79 @@ MUTATIONS = (
         "expect": ("15939",),
         "desc": "Bonus defect: release locked clocks before resetting raised VF curve in baseline reset",
     },
+    # --- Third-review mutations (Windows + Linux) ---
+    {
+        "id": "M21_drop_first_apply_fan_mutation_tracking",
+        "file": "source/main_gpu_rollback.h",
+        "edits": (
+            ("source/main_gpu_rollback.h",
+             "            g_app.lastRollbackFanHandbackIncomplete = true;",
+             "            g_app.lastRollbackFanHandbackIncomplete = false;"),
+            ("source/main_service_lifecycle_apply.cpp",
+             "        if (!running && !ownedNonAuto && !mutated) return false;",
+             "        if (!running && !ownedNonAuto) return false;"),
+        ),
+        "suite": "win_sim",
+        "expect": ("15981", "15501"),
+        "desc": "Third review A: discard incomplete rollback handback outcome and drop fanMutationAttempted",
+    },
+    {
+        "id": "M22_gate_recovery_auto_on_write_error",
+        "file": "source/fan_emergency_handback_policy.h",
+        "old": "        } else {\n"
+               "            // Neither verified Auto nor verified emergency cooling (covers",
+        "new": "        } else if (!emgRes[f].dutyWriteOk) {\n"
+               "            // Neither verified Auto nor verified emergency cooling (covers",
+        "suite": "win_sim",
+        "expect": ("15982",),
+        "desc": "Third review B: skip bounded Auto recovery on SILENT_NOOP emergency write",
+    },
+    {
+        "id": "M23_lnx_drop_cached_fan_count_fallback",
+        "file": "source/linux_backend_fan_control.h",
+        "old": "    } else if (g->lastKnownFanCountValid && g->lastKnownFanCount > 0 &&",
+        "new": "    } else if (false && g->lastKnownFanCountValid && g->lastKnownFanCount > 0 &&",
+        "suite": "linux_sim",
+        "expect": ("15987",),
+        "desc": "Third review C: skip identity-verified lastKnownFanCount on transient getNumFans failure",
+    },
+    {
+        "id": "M24_lnx_skip_superseded_vf_after_scalar",
+        "file": "source/linux_apply_graphics_submission.h",
+        "old": "    if (!context->composedGpuOffset && !linux_clear_superseded_vf_after_scalar(context))\n"
+               "        return false;",
+        "new": "    /* mutated: leave superseded negative VF offsets active after scalar */",
+        "suite": "linux_sim",
+        "expect": ("15991", "15992", "15993", "15556"),
+        "desc": "Third review D: skip post-scalar cleanup of superseded negative VF offsets on Linux",
+    },
+    {
+        "id": "M25_allow_zero_to_match_small_selective",
+        "file": "source/vf_live_offset_policy.h",
+        "edits": (
+            ("source/vf_live_offset_policy.h",
+             "    const long long matchTolKHz = absTargetKHz <= toleranceKHz\n"
+             "        ? (absTargetKHz / 2LL)\n"
+             "        : toleranceKHz;",
+             "    const long long matchTolKHz = toleranceKHz;"),
+            ("source/vf_live_offset_policy.h",
+             "            if (actualOffsetKHz == 0 ||\n"
+             "                (vf_live_offset_abs64(actualOffsetKHz) <= toleranceKHz &&\n"
+             "                 absTargetKHz > toleranceKHz)) {",
+             "            if (vf_live_offset_abs64(actualOffsetKHz) <= toleranceKHz &&\n"
+             "                absTargetKHz > toleranceKHz) {"),
+            ("source/gpu_backend_apply_targets.h",
+             "                if (detected && oldComponent != 0 &&\n"
+             "                    ((oldComponent < 0 && originalCurveOffsets[ci] >= 0) ||\n"
+             "                     (oldComponent > 0 && originalCurveOffsets[ci] <= 0))) {\n"
+             "                    oldComponent = 0;\n"
+             "                }",
+             "                /* mutated: allow sign-mismatch oldComponent subtraction */"),
+        ),
+        "suite": "win_sim",
+        "expect": ("15983", "15556"),
+        "desc": "Third review E: let stock 0 match small stale selective offset (-10/-7 MHz) and disable sign guard",
+    },
 )
 
 
@@ -312,20 +384,81 @@ def read_version():
         return fh.read().strip()
 
 
+def extract_diag_codes(text):
+    codes = set()
+    for pat in (
+        r"\[(\d{4,5})\]",
+        r"\bcode\s+(\d{4,5})\b",
+        r"\brc=(\d{4,5})\b",
+        r"\bfailed\s*\((\d{4,5})\)",
+        r"\bFAIL\s+\[(\d{4,5})\]",
+    ):
+        for m in re.finditer(pat, text):
+            codes.add(m.group(1))
+    return codes
+
+
 def classify_run(rc, stdout, stderr, expect_tokens):
     if rc == 0:
         return "SURVIVED", "passed"
-    # Negative exit code on POSIX is signal crash; large NTSTATUS (0xC0000000+) on Windows is crash.
+    # Environment-blocked exit code (120) must NEVER count as a mutant kill.
+    if rc == 120:
+        return "UNRELATED_FAIL", "exit=120 (environment blocked)"
+    combined = f"{stdout}\n{stderr}"
+    if "AddressSanitizer:" in combined or "UndefinedBehaviorSanitizer:" in combined:
+        return "CRASH", f"sanitizer failure exit={rc}"
+    # Negative exit code on POSIX is signal crash; large NTSTATUS on Windows is crash.
     if rc < 0 or rc >= 0xC0000000 or rc == 3:
         return "CRASH", f"exit={rc}"
-    combined = f"{stdout}\n{stderr}\nexit={rc}"
+    found_codes = extract_diag_codes(combined)
+    exact_exit = f"exit={rc}"
     for tok in expect_tokens:
-        if tok in combined:
-            return "KILLED", f"exit={rc} matched={tok}"
-    # Extract any diagnostic code from stderr for reporting.
-    m = re.search(r"(\[1[0-9]{4}\]|code\s+1[0-9]{4}|rc=1[0-9]{4}|failed\s*\(1[0-9]{4}\))", combined)
-    seen = m.group(1) if m else (stderr.strip().splitlines()[-1][:100] if stderr.strip() else f"exit={rc}")
+        if tok.startswith("exit="):
+            if tok == exact_exit:
+                return "KILLED", f"{exact_exit} matched={tok}"
+        elif tok in found_codes:
+            return "KILLED", f"{exact_exit} matched={tok}"
+    seen = sorted(found_codes)[0] if found_codes else (
+        stderr.strip().splitlines()[-1][:100] if stderr.strip() else exact_exit
+    )
     return "UNRELATED_FAIL", f"expected={expect_tokens} got={seen}"
+
+
+def resolve_only_ids(only_tokens, available):
+    resolved = []
+    missing = []
+    for tok in only_tokens:
+        matches = [m for m in available if m["id"] == tok or m["id"].startswith(tok + "_")]
+        if not matches:
+            missing.append(tok)
+        else:
+            for m in matches:
+                if m not in resolved:
+                    resolved.append(m)
+    return resolved, missing
+
+
+def run_self_tests():
+    # Reviewer negative control: exit=120 MUST NOT match "exit=1" via substring!
+    st, det = classify_run(120, "", "", ("exit=1",))
+    assert st != "KILLED", f"exit=120 falsely killed: {st} {det}"
+    # Exit=10 MUST NOT match "exit=1"!
+    st, _ = classify_run(10, "", "", ("exit=1",))
+    assert st != "KILLED", "exit=10 falsely matched exit=1"
+    # Exact diagnostic code matches cleanly.
+    st, _ = classify_run(1, "", "WIN_FULL_SIM FAIL [15981]: msg", ("15981",))
+    assert st == "KILLED", f"exact code failed: {st}"
+    # Partial digit prefix MUST NOT match.
+    st, _ = classify_run(1, "", "WIN_FULL_SIM FAIL [159810]: msg", ("15981",))
+    assert st != "KILLED", "prefix code falsely matched"
+    # Abbreviated ID resolution works and unknown IDs fail loudly.
+    res, miss = resolve_only_ids(["M12", "M999"], list(MUTATIONS))
+    assert len(res) == 1 and res[0]["id"].startswith("M12_") and miss == ["M999"], (res, miss)
+    # Sanitizer failure classified as CRASH, not KILLED.
+    st, _ = classify_run(1, "", "ERROR: AddressSanitizer: stack-overflow", ("15981",))
+    assert st == "CRASH", f"asan not CRASH: {st}"
+    print("sim_mutation_check self-tests passed (6/6)")
+    return 0
 
 
 def run_bounded(cmd, cwd, env, timeout_s):
@@ -460,12 +593,14 @@ def run_suite_linux(suite, work_root, clang, ver, out_exe, expect, timeout_s):
 
 
 def main():
+    if "--self-test" in sys.argv:
+        return run_self_tests()
     plat = "win" if sys.platform == "win32" else ("linux" if sys.platform.startswith("linux") else "other")
     timeout_s = 120
-    only = set()
+    only = []
     for arg in sys.argv[1:]:
         if arg.startswith("--only="):
-            only.update(x.strip() for x in arg[7:].split(",") if x.strip())
+            only.extend(x.strip() for x in arg[7:].split(",") if x.strip())
         elif arg.startswith("--platform="):
             plat = arg.split("=", 1)[1].strip()
         elif arg.startswith("--timeout="):
@@ -495,9 +630,16 @@ def main():
         print(f"UNSUPPORTED: platform '{plat}' is not supported by sim_mutation_check", file=sys.stderr)
         return 2
 
-    selected = [m for m in MUTATIONS if m["suite"] in allowed_suites and (not only or m["id"] in only)]
+    plat_muts = [m for m in MUTATIONS if m["suite"] in allowed_suites]
+    if only:
+        selected, missing = resolve_only_ids(only, plat_muts)
+        if missing:
+            print(f"ERROR: unknown/unmatched mutation ID(s) for platform={plat}: {missing}", file=sys.stderr)
+            return 2
+    else:
+        selected = plat_muts
     if not selected:
-        print(f"ERROR: no mutations matched platform={plat} only={sorted(only)}", file=sys.stderr)
+        print(f"ERROR: no mutations matched platform={plat}", file=sys.stderr)
         return 2
 
     ver = read_version()

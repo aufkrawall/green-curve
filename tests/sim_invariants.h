@@ -167,23 +167,50 @@ inline bool oracle_check_thermal_safety(const VirtualGpuDevice& gpu,
 
 // 2. No orphaned manual fan invariant.
 // Whenever no Green Curve fan runtime owns this GPU (after Reset, handback,
-// crash-restart recovery, stateUncertain, or graceful stop), hardware fans MUST
-// be in AUTO or emergency 100% — never stranded at a low manual duty.
+// crash-restart recovery, stateUncertain, or graceful stop), every hardware fan
+// MUST be in AUTO, or — if at emergency duty — represented by truthful retained
+// ownership and a published non-AUTO fan fault (never silently reported Auto).
+inline bool oracle_check_no_orphaned_manual_fan_ex(const VirtualGpuDevice& gpu,
+                                                   bool runtimeOwnsFan,
+                                                   bool emergencyOwnershipValid,
+                                                   const ServiceSnapshot* snapOpt,
+                                                   const char* context,
+                                                   SimViolation& out) {
+    if (runtimeOwnsFan || gpu.profile.fanCount == 0 || gpu.profile.fanCountRefused) return true;
+    for (unsigned int f = 0; f < gpu.profile.fanCount && f < MAX_GPU_FANS; ++f) {
+        const auto& fan = gpu.fans[f];
+        if (fan.policy == NVML_FAN_POLICY_MANUAL) {
+            const int emgTarget = gpu.profile.fanMaxPct > 0 ? (int)gpu.profile.fanMaxPct : 100;
+            if ((int)fan.targetDutyPct < emgTarget) {
+                char buf[320] = {};
+                std::snprintf(buf, sizeof(buf),
+                              "orphaned manual fan: gpu=%s runtimeOwnsFan=0 fan%uPolicy=%u target=%u%% (max=%u%%)",
+                              gpu.profile.name, f, fan.policy, fan.targetDutyPct,
+                              gpu.profile.fanMaxPct);
+                out.fail(15501, buf, context);
+                return false;
+            }
+            if (snapOpt && !emergencyOwnershipValid) {
+                char buf[320] = {};
+                std::snprintf(buf, sizeof(buf),
+                              "unowned emergency manual fan: gpu=%s fan%u target=%u%% snapMode=%d faultKind=%u faultHb=%u",
+                              gpu.profile.name, f, fan.targetDutyPct,
+                              snapOpt->activeFanMode,
+                              (unsigned)snapOpt->fanFault.kind,
+                              (unsigned)snapOpt->fanFault.handback);
+                out.fail(15501, buf, context);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 inline bool oracle_check_no_orphaned_manual_fan(const VirtualGpuDevice& gpu,
                                                 bool runtimeOwnsFan,
                                                 const char* context,
                                                 SimViolation& out) {
-    if (runtimeOwnsFan || gpu.profile.fanCount == 0 || gpu.profile.fanCountRefused) return true;
-    if (!gpu.all_fans_auto_or_emergency()) {
-        char buf[320] = {};
-        std::snprintf(buf, sizeof(buf),
-                      "orphaned manual fan: gpu=%s runtimeOwnsFan=0 fan0Policy=%u target=%u%% (max=%u%%)",
-                      gpu.profile.name, gpu.fans[0].policy, gpu.fans[0].targetDutyPct,
-                      gpu.profile.fanMaxPct);
-        out.fail(15501, buf, context);
-        return false;
-    }
-    return true;
+    return oracle_check_no_orphaned_manual_fan_ex(gpu, runtimeOwnsFan, true, nullptr, context, out);
 }
 
 // 3. Fan runtime <-> owned intent <-> published snapshot truthfulness.

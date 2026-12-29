@@ -1,17 +1,22 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 aufkrawall
-"""Automated cross-platform differential simulation comparison.
+"""Strict cross-platform differential simulation comparison (Findings K & M).
 
-Compiles and runs BOTH the native Windows service headless simulator and the
-native Linux daemon headless simulator (via host clang++ on Linux or WSL from
-Windows) with GC_SIM_DUMP_DIFF=1, parses every DIFF_SUMMARY record, asserts
-exact normalized hardware/outcome parity across the scenario corpus, and
-documents intentional platform-specific differences explicitly.
+Validates a mandatory scenario manifest and field schema, rejects missing,
+duplicate, malformed, or wrong-platform records, checks exact per-platform
+expected values for intentional OS differences (failing even if both platforms
+share the same wrong outcome), and compares every remaining field identically.
 
-Exits nonzero on any unexpected difference, missing scenario, or build error.
+Modes:
+  python tools/sim_differential_compare.py
+      Build & run both Windows and Linux simulators (via WSL on Windows) and compare.
+  python tools/sim_differential_compare.py --compare-files <win.txt> <linux.txt>
+      Compare previously captured DIFF_SUMMARY outputs (used in split-OS CI jobs).
+  python tools/sim_differential_compare.py --self-test
+      Run negative-control tests proving bad rollbacks, duplicates, missing
+      scenarios/fields, wrong platforms, and both-wrong outcomes are rejected.
 """
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -20,40 +25,59 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SOURCE_DIR = os.path.join(ROOT, "source")
 TESTS_DIR = os.path.join(ROOT, "tests")
 
-# Intentional, documented platform differences allowed per scenario.
-# Every other field MUST match identically between Windows and Linux.
-INTENTIONAL_DIFFS = {
+REQUIRED_FIELDS = (
+    "ok", "scalarGpu", "lastVf", "memEff", "powerMw", "pin",
+    "fan0", "fan1", "fan2", "activeMode", "faultHb", "active", "actGpu", "actPwr",
+)
+
+REQUIRED_SCENARIOS = (
+    "selective_gpu_excl10",
+    "selective_to_uniform_pos",
+    "mem_preserves_fan",
+    "sparse_fan_only_auto",
+    "flatten_to_hard_pin",
+    "emergency_handback_3fan",
+    "handback_emg_unsup",
+    "multi_gpu_isolation",
+    "failed_apply_rollback",
+)
+
+# Exact per-platform expected values for documented OS differences.
+# Every listed field is ASSERTED on BOTH platforms (never blindly ignored),
+# so a broken Windows 35% fan or broken Linux 100% emergency fan fails loudly
+# even if the other side changed too.
+PLATFORM_EXPECTATIONS = {
     "failed_apply_rollback": {
-        # On a failed MEM Apply with fan 2 refusing Auto:
-        # - Windows rolls back to core defaults, forces emergency 100% on fan 2,
-        #   retires non-fan intent, and keeps emergency-only ownership + fault.
-        # - Linux rolls back hardware to the PREVIOUS committed profile (+95 MHz,
-        #   90% power, 35% manual fan) and keeps previousDesired active.
-        "scalarGpu", "powerMw", "fan0", "fan1", "fan2", "activeMode",
-        "faultHb", "actGpu", "actPwr",
-    },
-    "selective_to_uniform_pos": {
-        # Windows leaves an outgoing positive scalar cleared and may differ on
-        # fan activeMode only when prior step didn't touch fans.
-        "activeMode",
-    },
-    "emergency_handback_3fan": {
-        # Windows emits activeMode from last unrelated Apply response in test.
-        "activeMode",
-    },
-    "handback_emg_unsup": {
-        "activeMode",
+        "win": {
+            "ok": "0", "scalarGpu": "0", "powerMw": "320000",
+            "fan0": "0/35", "fan1": "0/35", "fan2": "1/100",
+            "activeMode": "1", "faultHb": "2",
+            "active": "1", "actGpu": "0", "actPwr": "0",
+        },
+        "linux": {
+            "ok": "0", "scalarGpu": "95", "powerMw": "288000",
+            "fan0": "1/35", "fan1": "1/35", "fan2": "1/35",
+            "activeMode": "1", "faultHb": "0",
+            "active": "1", "actGpu": "1", "actPwr": "1",
+        },
     },
     "flatten_to_hard_pin": {
-        # Linux writes negative tail offsets down to lockMHz alongside HARD pin
-        # (with skipVerify=true, see source/linux_curve_targets.h); Windows
-        # leaves the tail at stock (0) and relies on the hardware clock pin
-        # (see source/gpu_backend_apply_targets.h).
-        "lastVf",
+        # Linux writes negative tail offsets alongside HARD pin (skipVerify=true);
+        # Windows leaves tail offsets at 0 and relies on the hardware clock pin.
+        "win": {"lastVf": "0"},
+        "linux": {"lastVf": "-1170000"},
     },
-    "sparse_fan_only_auto": {
-        # Legacy sparse fan-only Auto behaves identically on hardware; both
-        # return ok=1, fan0/1/2 Auto, activeMode=0.
+    "selective_to_uniform_pos": {
+        "win": {"activeMode": "0"},
+        "linux": {"activeMode": "0"},
+    },
+    "emergency_handback_3fan": {
+        "win": {"activeMode": "1", "ok": "0", "faultHb": "2"},
+        "linux": {"activeMode": "0", "ok": "0", "faultHb": "2"},
+    },
+    "handback_emg_unsup": {
+        "win": {"activeMode": "1", "ok": "0", "faultHb": "2"},
+        "linux": {"activeMode": "0", "ok": "0", "faultHb": "2"},
     },
 }
 
@@ -80,21 +104,155 @@ def read_version():
         return fh.read().strip()
 
 
-def parse_diff_lines(text):
+def parse_diff_lines(text, expected_os):
     records = {}
-    for line in text.splitlines():
+    errors = []
+    for lineno, line in enumerate(text.splitlines(), 1):
         if not line.startswith("DIFF_SUMMARY "):
             continue
         fields = {}
+        bad_tok = False
         for tok in line.split()[1:]:
-            if "=" in tok:
-                k, v = tok.split("=", 1)
-                fields[k] = v
+            if "=" not in tok:
+                errors.append(f"line {lineno}: malformed token '{tok}'")
+                bad_tok = True
+                break
+            k, v = tok.split("=", 1)
+            if not k or not v or k in fields:
+                errors.append(f"line {lineno}: empty or duplicate key '{k}'")
+                bad_tok = True
+                break
+            fields[k] = v
+        if bad_tok:
+            continue
         name = fields.pop("name", None)
-        fields.pop("os", None)
-        if name:
-            records[name] = fields
-    return records
+        got_os = fields.pop("os", None)
+        if not name:
+            errors.append(f"line {lineno}: missing scenario name")
+            continue
+        if got_os != expected_os:
+            errors.append(f"{name}: expected os={expected_os}, got os={got_os}")
+            continue
+        if name in records:
+            errors.append(f"{name}: duplicate DIFF_SUMMARY record")
+            continue
+        missing = [f for f in REQUIRED_FIELDS if f not in fields]
+        if missing:
+            errors.append(f"{name} ({expected_os}): missing required field(s) {missing}")
+            continue
+        records[name] = fields
+    return records, errors
+
+
+def compare_records(win, lnx, win_errors=(), lnx_errors=(), required_scenarios=REQUIRED_SCENARIOS):
+    mismatches = []
+    for e in (*win_errors, *lnx_errors):
+        mismatches.append(f"[SCHEMA] {e}")
+    if not win or not lnx:
+        mismatches.append("[SCHEMA] empty DIFF_SUMMARY corpus")
+        return mismatches, 0
+    matched = 0
+    all_names = sorted(set(required_scenarios) | set(win) | set(lnx))
+    for name in all_names:
+        if name not in required_scenarios:
+            mismatches.append(f"[UNEXPECTED] {name}: not in REQUIRED_SCENARIOS manifest")
+            continue
+        if name not in win or name not in lnx:
+            mismatches.append(
+                f"[MISSING] {name}: win={'yes' if name in win else 'no'} linux={'yes' if name in lnx else 'no'}"
+            )
+            continue
+        exp_map = PLATFORM_EXPECTATIONS.get(name, {})
+        win_exp = exp_map.get("win", {})
+        lnx_exp = exp_map.get("linux", {})
+        diffs = []
+        # Verify explicit per-platform expectations strictly (catches both-wrong too).
+        for k, ev in sorted(win_exp.items()):
+            av = win[name].get(k)
+            if av != ev:
+                diffs.append(f"win.{k}={av} (expected {ev})")
+        for k, ev in sorted(lnx_exp.items()):
+            av = lnx[name].get(k)
+            if av != ev:
+                diffs.append(f"linux.{k}={av} (expected {ev})")
+        # Every field NOT pinned separately per platform must match identically.
+        checked_platform_keys = set(win_exp) | set(lnx_exp)
+        keys = sorted(set(win[name]) | set(lnx[name]))
+        for k in keys:
+            if k in checked_platform_keys:
+                continue
+            wv = win[name].get(k)
+            lv = lnx[name].get(k)
+            if wv != lv:
+                diffs.append(f"{k}: win={wv} linux={lv}")
+        if diffs:
+            mismatches.append(f"[DIVERGED] {name}: " + ", ".join(diffs))
+        else:
+            matched += 1
+    return mismatches, matched
+
+
+def run_self_tests():
+    def line(name, os_name, **kw):
+        base = {
+            "ok": "1", "scalarGpu": "0", "lastVf": "0", "memEff": "0",
+            "powerMw": "320000", "pin": "0/0", "fan0": "0/0", "fan1": "0/0",
+            "fan2": "0/0", "activeMode": "0", "faultHb": "0", "active": "1",
+            "actGpu": "0", "actPwr": "0",
+        }
+        base.update(kw)
+        toks = " ".join(f"{k}={v}" for k, v in base.items())
+        return f"DIFF_SUMMARY name={name} os={os_name} {toks}"
+
+    # 1. Valid rollback passes.
+    w_good = line("failed_apply_rollback", "win", ok="0", fan0="0/35", fan1="0/35",
+                  fan2="1/100", activeMode="1", faultHb="2")
+    l_good = line("failed_apply_rollback", "linux", ok="0", scalarGpu="95", powerMw="288000",
+                  fan0="1/35", fan1="1/35", fan2="1/35", activeMode="1", actGpu="1", actPwr="1")
+    wr, we = parse_diff_lines(w_good, "win")
+    lr, le = parse_diff_lines(l_good, "linux")
+    mm, ok_n = compare_records(wr, lr, we, le, ("failed_apply_rollback",))
+    assert not mm and ok_n == 1, f"valid rollback failed: {mm}"
+
+    # 2. Reviewer negative control: win stranded at 35%, linux emergency 100% -> MUST FAIL!
+    w_bad = line("failed_apply_rollback", "win", ok="0", fan0="0/35", fan1="0/35",
+                 fan2="1/35", activeMode="1", faultHb="2")
+    l_bad = line("failed_apply_rollback", "linux", ok="0", scalarGpu="95", powerMw="288000",
+                 fan0="1/100", fan1="1/100", fan2="1/100", activeMode="1", actGpu="1", actPwr="1")
+    wr, we = parse_diff_lines(w_bad, "win")
+    lr, le = parse_diff_lines(l_bad, "linux")
+    mm, _ = compare_records(wr, lr, we, le, ("failed_apply_rollback",))
+    assert mm and "win.fan2=1/35" in mm[0] and "linux.fan0=1/100" in mm[0], f"bad rollback passed: {mm}"
+
+    # 3. Duplicate record rejected.
+    wr, we = parse_diff_lines(w_good + "\n" + w_good, "win")
+    assert we and "duplicate" in we[0], f"duplicate accepted: {we}"
+
+    # 4. Wrong os= tag rejected.
+    wr, we = parse_diff_lines(w_good.replace("os=win", "os=linux"), "win")
+    assert we and "expected os=win" in we[0], f"wrong os accepted: {we}"
+
+    # 5. Missing required field rejected.
+    bad_field = w_good.replace(" memEff=0", "")
+    wr, we = parse_diff_lines(bad_field, "win")
+    assert we and "missing required field" in we[0], f"missing field accepted: {we}"
+
+    # 6. Missing scenario from manifest rejected.
+    wr, we = parse_diff_lines(w_good, "win")
+    lr, le = parse_diff_lines(l_good, "linux")
+    mm, _ = compare_records(wr, lr, we, le, ("failed_apply_rollback", "mem_preserves_fan"))
+    assert mm and any("MISSING" in m for m in mm), f"missing scenario accepted: {mm}"
+
+    # 7. Both platforms producing the SAME wrong result on a pinned expectation rejected.
+    wb = line("selective_to_uniform_pos", "win", activeMode="1")
+    lb = line("selective_to_uniform_pos", "linux", activeMode="1")
+    wr, we = parse_diff_lines(wb, "win")
+    lr, le = parse_diff_lines(lb, "linux")
+    mm, _ = compare_records(wr, lr, we, le, ("selective_to_uniform_pos",))
+    assert mm and "win.activeMode=1" in mm[0] and "linux.activeMode=1" in mm[0], f"both-wrong accepted: {mm}"
+
+    print("sim_differential_compare self-tests passed (7/7)")
+    return 0
 
 
 def run_windows_diff(ver):
@@ -126,7 +284,7 @@ def run_windows_diff(ver):
     if r.returncode != 0:
         print("Windows diff run failed:\n" + r.stderr[-1500:], file=sys.stderr)
         return None
-    return parse_diff_lines(r.stdout)
+    return r.stdout
 
 
 def run_linux_diff(ver):
@@ -165,42 +323,33 @@ def run_linux_diff(ver):
     if r.returncode != 0:
         print("Linux diff run failed:\n" + r.stderr[-1500:], file=sys.stderr)
         return None
-    return parse_diff_lines(r.stdout)
+    return r.stdout
 
 
 def main():
-    ver = read_version()
-    win = run_windows_diff(ver)
-    lnx = run_linux_diff(ver)
-    if win is None or lnx is None:
-        return 2
-    if not win or not lnx:
-        print("ERROR: empty DIFF_SUMMARY corpus", file=sys.stderr)
-        return 2
-    all_names = sorted(set(win) | set(lnx))
-    mismatches = 0
-    for name in all_names:
-        if name not in win or name not in lnx:
-            print(f"[MISSING] {name}: win={'yes' if name in win else 'no'} linux={'yes' if name in lnx else 'no'}")
-            mismatches += 1
-            continue
-        allowed = INTENTIONAL_DIFFS.get(name, set())
-        keys = sorted(set(win[name]) | set(lnx[name]))
-        diffs = []
-        for k in keys:
-            wv = win[name].get(k)
-            lv = lnx[name].get(k)
-            if wv != lv:
-                if k in allowed:
-                    continue
-                diffs.append(f"{k}: win={wv} linux={lv}")
-        if diffs:
-            print(f"[DIVERGED] {name}: " + ", ".join(diffs))
-            mismatches += 1
-        else:
-            note = f" (allowed OS diff: {','.join(sorted(allowed))})" if allowed else ""
-            print(f"[MATCH] {name}{note}")
-    print(f"Differential compare: {len(all_names) - mismatches}/{len(all_names)} matched, {mismatches} diverged")
+    if "--self-test" in sys.argv:
+        return run_self_tests()
+    if "--compare-files" in sys.argv:
+        idx = sys.argv.index("--compare-files")
+        if idx + 2 >= len(sys.argv):
+            print("usage: sim_differential_compare.py --compare-files <win.txt> <linux.txt>", file=sys.stderr)
+            return 2
+        with open(sys.argv[idx + 1], "r", encoding="utf-8") as fh:
+            win_text = fh.read()
+        with open(sys.argv[idx + 2], "r", encoding="utf-8") as fh:
+            lnx_text = fh.read()
+    else:
+        ver = read_version()
+        win_text = run_windows_diff(ver)
+        lnx_text = run_linux_diff(ver)
+        if win_text is None or lnx_text is None:
+            return 2
+    win, we = parse_diff_lines(win_text, "win")
+    lnx, le = parse_diff_lines(lnx_text, "linux")
+    mismatches, matched = compare_records(win, lnx, we, le)
+    for m in mismatches:
+        print(m)
+    print(f"Differential compare: {matched}/{len(REQUIRED_SCENARIOS)} matched, {len(mismatches)} diverged")
     return 1 if mismatches else 0
 
 

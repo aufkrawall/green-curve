@@ -34,9 +34,10 @@ int main() {
     if ((rc = win_sim::run_suite_9_faults_concurrency_and_fidelity(host)) != 0) goto done;
     if ((rc = win_sim::run_suite_10_second_review_regressions(host)) != 0) goto done;
 
-    std::puts("windows_full_sim_fixture: all 9 suites passed (generations+tail-floor, "
+    std::puts("windows_full_sim_fixture: all 10 suites passed (generations+tail-floor, "
               "thermal/fans, hot/cold boot, standby/fast-startup/crash, driver-lifecycle, "
-              "multi-GPU, multi-user/priv-esc, random walk, handback/watchdog/faults/concurrency/fidelity)");
+              "multi-GPU, multi-user/priv-esc, random walk, handback/watchdog/faults/concurrency/fidelity, "
+              "second+third-review regressions)");
 
 done:
     host.reset_in_process_globals();

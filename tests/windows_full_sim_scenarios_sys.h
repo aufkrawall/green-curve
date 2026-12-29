@@ -611,6 +611,7 @@ inline int run_suite_8_random_walk(SimServiceHost& host) {
 
         int acceptedApplies = 0;
         gc_sim::RefDomainState refModel{};
+        gc_sim::RefWalkStats walkStats{};
         gc_sim::ref_model_reset(refModel);
         for (int step = 0; step < maxSteps; ++step) {
             const unsigned int act = win_xorshift32(rng) % 10u;
@@ -657,7 +658,12 @@ inline int run_suite_8_random_walk(SimServiceHost& host) {
                     // (random Pascal flatten/lock shapes without reset may legitimately
                     // be refused by the curve planner's safety precheck).
                     const bool knownFeasible = !d.hasLock && !d.hasGpuOffset;
-                    if (knownFeasible) ++refModel.validOpsAttempted;
+                    const bool knownGfx = d.hasGpuOffset && !d.hasLock &&
+                        host.world.gpus[0].profile.separateNvmlGraphicsScalar;
+                    if (knownFeasible) ++walkStats.validOpsAttempted;
+                    if (knownGfx) ++walkStats.graphicsOpsAttempted;
+                    int preOffMHz[VF_NUM_POINTS] = {};
+                    gc_sim::ref_capture_offsets_mhz(host.world.gpus[0], preOffMHz);
                     const ServiceResponse ar = host.apply(d);
                     host.world.gpus[0].monitorOverdrive = false;
                     // Failed-Apply recovery holds the transition clamp until all
@@ -710,7 +716,8 @@ inline int run_suite_8_random_walk(SimServiceHost& host) {
                     }
                     if (ar.status == SERVICE_STATUS_OK) {
                         ++acceptedApplies;
-                        if (knownFeasible) ++refModel.validOpsAccepted;
+                        if (knownFeasible) ++walkStats.validOpsAccepted;
+                        if (knownGfx) ++walkStats.graphicsOpsAccepted;
                         const gc_sim::RefDomainState prevRefModel = refModel;
                         gc_sim::ref_model_record_success(
                             refModel, host.world.gpus[0], d, false, false);
@@ -719,7 +726,8 @@ inline int run_suite_8_random_walk(SimServiceHost& host) {
                         char rctx[96] = {};
                         std::snprintf(rctx, sizeof(rctx), "win-rw-ref-s%u-st%d", seed, step);
                         if (!gc_sim::ref_verify_successful_apply(
-                                host.world.gpus[0], d, ar.snapshot, rctx, rv, &prevRefModel)) {
+                                host.world.gpus[0], d, ar.snapshot, rctx, rv,
+                                &prevRefModel, preOffMHz, false)) {
                             std::fprintf(stderr, "WIN_FULL_SIM REF FAIL [%d]: %s\n", rv.code, rv.detail);
                             return rv.code;
                         }
@@ -728,9 +736,9 @@ inline int run_suite_8_random_walk(SimServiceHost& host) {
                             g_serviceActiveDesired.hasFan &&
                             !g_serviceActiveDesired.hasGpuOffset &&
                             !g_serviceActiveDesired.hasPowerLimit;
-                        const bool wrote = std::strstr(ar.message, "Recovery") != nullptr ||
-                            std::strstr(ar.message, "failed") != nullptr;
-                        if (wrote && keptEmg) {
+                        if (!g_serviceHasActiveDesired) {
+                            gc_sim::ref_model_reset(refModel);
+                        } else if (keptEmg && ar.snapshot.fanFault.kind != SERVICE_FAN_FAULT_NONE) {
                             gc_sim::ref_model_record_failure(refModel, true, true, true, true);
                         }
                     }
@@ -760,6 +768,7 @@ inline int run_suite_8_random_walk(SimServiceHost& host) {
             } else if (act == 7u) {
                 const int wakeTemp = 24 + (int)(win_xorshift32(rng) % 30u);
                 host.suspend_and_resume(30000ull, wakeTemp, true);
+                if (!g_serviceHasActiveDesired) gc_sim::ref_model_reset(refModel);
             } else if (act == 8u) {
                 ServiceClientIdentity stdC{};
                 host.fill_caller_from_slot(stdC, SimServiceHost::kSlotStdC, 6000 + step);
@@ -801,11 +810,11 @@ inline int run_suite_8_random_walk(SimServiceHost& host) {
         gc_sim::SimViolation accV{};
         char accCtx[64] = {};
         std::snprintf(accCtx, sizeof(accCtx), "win-rw-accept-s%u", seed);
-        if (!gc_sim::ref_model_check_acceptance_rate(refModel, accCtx, accV)) {
+        if (!gc_sim::ref_stats_check_acceptance_rate(walkStats, accCtx, accV)) {
             std::fprintf(stderr, "WIN_FULL_SIM [15567] gpu=%s %s\n",
                          profiles[gi].name, accV.detail);
         }
-        WIN_SIM_CHECK(gc_sim::ref_model_check_acceptance_rate(refModel, accCtx, accV),
+        WIN_SIM_CHECK(gc_sim::ref_stats_check_acceptance_rate(walkStats, accCtx, accV),
                       15567, "random-walk silently rejected too many valid Apply requests");
     }
     return 0;

@@ -388,6 +388,14 @@ inline int run_suite_9_faults_concurrency_and_fidelity(SimServiceHost& host) {
                       g_app.appliedGpuOffsetMHz == 89 &&
                       g_app.appliedGpuOffsetExcludeLowCount == 0,
                       15846, "ampere s2 live NVML scalar was masked by selective state");
+        // Re-inject stale selective tracking AND a matching -7 MHz excl=10 VF
+        // shape alongside the live +89 MHz scalar so the test directly covers
+        // main_gpu_state.cpp's live-scalar override (independent of Finding E).
+        for (int ci = 10; ci < host.world.gpus[0].profile.pointCount; ++ci) {
+            host.world.gpus[0].rawControlDelta[ci] = -7000;
+        }
+        g_app.appliedGpuOffsetMHz = -7;
+        g_app.appliedGpuOffsetExcludeLowCount = 10;
         DesiredSettings s3 = make_base_desired();
         s3.hasGpuOffset = true; s3.gpuOffsetMHz = -8; s3.gpuOffsetExcludeLowCount = 10;
         const unsigned int ceilMHz = gc_sim::ref_transition_ceiling_mhz(host.world.gpus[0], s3);
@@ -442,7 +450,7 @@ inline int run_suite_9_faults_concurrency_and_fidelity(SimServiceHost& host) {
         d.hasFan = true; d.fanMode = FAN_MODE_FIXED; d.fanAuto = false; d.fanPercent = 65;
         const ServiceResponse r = host.apply(d);
         if (r.status != SERVICE_STATUS_OK) return 15843;
-        std::printf("DIFF_SUMMARY os=win memEff=%d powerMw=%u fanPol=%u fanTgt=%u activeMode=%d\n",
+        std::printf("DIFF_LEGACY os=win memEff=%d powerMw=%u fanPol=%u fanTgt=%u activeMode=%d\n",
                     host.world.gpus[0].scalarMemOffsetP0EffMHz,
                     host.world.gpus[0].powerLimitMw,
                     host.world.gpus[0].fans[0].policy,

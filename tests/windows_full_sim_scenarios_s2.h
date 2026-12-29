@@ -411,8 +411,13 @@ GC_NOINLINE inline int run_suite_10d_fault_interleave_thermal(SimServiceHost& ho
         WIN_SIM_CHECK(host.start_service(), 15971, "finding K start failed");
         struct InterleaveCtx {
             int fired = 0;
-            bool sawSuspendQueued = false;
+            bool suspendObservedBeforeDrain = false;
+            gc_u64 epochBefore = 0;
+            gc_u64 epochAfter = 0;
         } ictx;
+        EnterCriticalSection(&g_appLock);
+        ictx.epochBefore = g_serviceLifecycleState.suspendGeneration;
+        LeaveCriticalSection(&g_appLock);
         host.world.faultScheduler.onBoundaryCtx = &ictx;
         host.world.faultScheduler.onBoundary = [](const char* api, int, int, void* ctxPtr) {
             auto* c = static_cast<InterleaveCtx*>(ctxPtr);
@@ -423,7 +428,12 @@ GC_NOINLINE inline int run_suite_10d_fault_interleave_thermal(SimServiceHost& ho
                 sn.cbSize = sizeof(sn);
                 sn.dwSessionId = 1;
                 service_control_handler_ex(SERVICE_CONTROL_SESSIONCHANGE, WTS_SESSION_LOGOFF, nullptr, &sn);
-                c->sawSuspendQueued = true;
+                EnterCriticalSection(&g_appLock);
+                c->suspendObservedBeforeDrain =
+                    g_serviceLifecycleInbox.logoffPending ||
+                    g_serviceLifecycleInbox.suspendDiagnosticPending ||
+                    g_serviceLifecycleState.suspendArmed != 0;
+                LeaveCriticalSection(&g_appLock);
             }
         };
         DesiredSettings kApply = make_base_desired();
@@ -434,8 +444,16 @@ GC_NOINLINE inline int run_suite_10d_fault_interleave_thermal(SimServiceHost& ho
         host.world.faultScheduler.onBoundary = nullptr;
         host.world.faultScheduler.onBoundaryCtx = nullptr;
         host.drain_lifecycle();
-        WIN_SIM_CHECK(rk.status == SERVICE_STATUS_OK && ictx.fired == 1 && ictx.sawSuspendQueued,
-                      15971, "finding K mid-transaction interleaving did not fire cleanly");
+        EnterCriticalSection(&g_appLock);
+        ictx.epochAfter = g_serviceLifecycleState.suspendGeneration;
+        const bool inboxEmptyAfterDrain =
+            !g_serviceLifecycleInbox.logoffPending &&
+            !g_serviceLifecycleInbox.suspendDiagnosticPending;
+        LeaveCriticalSection(&g_appLock);
+        WIN_SIM_CHECK(rk.status == SERVICE_STATUS_OK && ictx.fired == 1 &&
+                      ictx.suspendObservedBeforeDrain && inboxEmptyAfterDrain &&
+                      ictx.epochAfter > ictx.epochBefore,
+                      15971, "finding K mid-transaction lifecycle events were not queued/drained");
         WIN_SIM_CHECK(host.world.lockOracle.inversionCount == 0 &&
                       host.world.lockOracle.driverCallUnderAppLockCount == 0 &&
                       host.world.lockOracle.diskIoUnderAppLockCount == 0,
@@ -572,7 +590,7 @@ GC_NOINLINE inline int run_suite_10e_diff_corpus(SimServiceHost& host) {
         if (!host.start_service()) return 15977;
         DesiredSettings f35 = make_base_desired();
         f35.hasFan = true; f35.fanMode = FAN_MODE_FIXED; f35.fanAuto = false; f35.fanPercent = 35;
-        (void)host.apply(f35);
+        r = host.apply(f35);
         host.world.gpus[0].fans[0].writeRefused = true;
         host.world.gpus[0].fans[2].autoRefused = true;
         FanEmergencyHandbackReport hbRep{};
@@ -633,12 +651,281 @@ GC_NOINLINE inline int run_suite_10e_diff_corpus(SimServiceHost& host) {
     return 0;
 }
 
+GC_NOINLINE inline int run_suite_10f_third_review_regressions(SimServiceHost& host) {
+    // 10F-1 (Third review A): First-ever failed manual fan Apply (no prior
+    // ownership) MUST NOT lose emergency ownership or falsely report Auto.
+    for (int variant = 0; variant < 2; ++variant) {
+        const bool silentEmergencyNoop = (variant == 1);
+        host.reset_all();
+        host.world.add_gpu(gc_sim::make_lovelace_ad102_profile(1), 48, 25);
+        WIN_SIM_CHECK(host.start_service(), 15980, "third-review A start failed");
+        host.world.gpus[0].fans[2].autoRefused = true;
+        auto& fs = host.world.faultScheduler;
+        fs.clear_rules();
+        const int rMut = fs.add_api_fault("nvmlDeviceSetFanSpeed_v2",
+                                          gc_sim::SIM_FAULT_FAIL_AFTER_MUTATION, 1, 1, 0, 2);
+        int rNoop = -1;
+        if (silentEmergencyNoop) {
+            // rMut fires and returns early on call 1, so rNoop's matchedCount
+            // reaches 1 (not 2) on the subsequent emergency speed write.
+            rNoop = fs.add_api_fault("nvmlDeviceSetFanSpeed_v2",
+                                     gc_sim::SIM_FAULT_SILENT_NOOP, 1, 1, 0, 2);
+        }
+        DesiredSettings f35 = make_base_desired();
+        f35.hasFan = true; f35.fanAuto = false; f35.fanMode = FAN_MODE_FIXED;
+        f35.fanPercent = 35;
+        const ServiceResponse r = host.apply(f35);
+        WIN_SIM_CHECK(r.status == SERVICE_STATUS_ERROR && fs.rule_triggered(rMut) &&
+                      (!silentEmergencyNoop || fs.rule_triggered(rNoop)),
+                      15980, "third-review A injected faults did not fire");
+        const auto expectedHb = silentEmergencyNoop
+            ? SERVICE_FAN_HANDBACK_FAILED
+            : SERVICE_FAN_HANDBACK_EMERGENCY_MAX;
+        const unsigned int expectedDuty = silentEmergencyNoop ? 35u : 100u;
+        WIN_SIM_CHECK(g_serviceHasActiveDesired &&
+                      g_serviceActiveDesired.hasFan &&
+                      g_serviceActiveDesired.fanMode == FAN_MODE_FIXED &&
+                      !g_app.fanFixedRuntimeActive &&
+                      r.snapshot.activeFanMode != FAN_MODE_AUTO &&
+                      r.snapshot.fanFault.kind != SERVICE_FAN_FAULT_NONE &&
+                      r.snapshot.fanFault.handback == expectedHb &&
+                      host.world.gpus[0].fans[2].policy == NVML_FAN_POLICY_MANUAL &&
+                      host.world.gpus[0].fans[2].targetDutyPct == expectedDuty,
+                      15981, "third-review A first failed manual Apply lost emergency ownership or fault");
+    }
+
+    // 10F-2 (Third review B): Successful-but-ineffective emergency speed write
+    // (SILENT_NOOP) after policy readback failure MUST trigger bounded Auto
+    // recovery rather than stranding the fan at manual 35%.
+    {
+        host.reset_all();
+        host.world.add_gpu(gc_sim::make_lovelace_ad102_profile(1), 48, 25);
+        WIN_SIM_CHECK(host.start_service(), 15982, "third-review B start failed");
+        DesiredSettings f35 = make_base_desired();
+        f35.hasFan = true; f35.fanAuto = false; f35.fanMode = FAN_MODE_FIXED;
+        f35.fanPercent = 35;
+        WIN_SIM_CHECK(host.apply(f35).status == SERVICE_STATUS_OK, 15982,
+                      "third-review B setup failed");
+        auto& fs = host.world.faultScheduler;
+        fs.clear_rules();
+        const int rPol = fs.add_api_fault("nvmlDeviceGetFanControlPolicy_v2",
+                                          gc_sim::SIM_FAULT_FAIL_BEFORE_MUTATION, 1, 1, 0, 2);
+        const int rNoop = fs.add_api_fault("nvmlDeviceSetFanSpeed_v2",
+                                           gc_sim::SIM_FAULT_SILENT_NOOP, 1, 1, 0, 2);
+        FanEmergencyHandbackReport rep{};
+        char det[192] = {};
+        lock_service_runtime();
+        const bool ok = nvml_emergency_fan_handback(&rep, det, sizeof(det));
+        unlock_service_runtime();
+        WIN_SIM_CHECK(fs.rule_triggered(rPol) && fs.rule_triggered(rNoop) &&
+                      ok && rep.recoveryAutoAttemptedCount == 1 &&
+                      host.world.gpus[0].fans[2].policy == NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW,
+                      15982, "third-review B SILENT_NOOP emergency write left fan stranded at 35%");
+    }
+
+    // 10F-3 (Third review E): Simplified Pascal -10 MHz excl=10 -> reset to
+    // stock on suspend/resume -> +66 MHz uniform MUST yield +66 (NOT +76!).
+    {
+        host.reset_all();
+        host.world.add_gpu(gc_sim::make_pascal_gp102_profile(1), 46, 25);
+        WIN_SIM_CHECK(host.start_service(), 15983, "third-review E start failed");
+        DesiredSettings sel = make_base_desired();
+        sel.hasGpuOffset = true; sel.gpuOffsetMHz = -10; sel.gpuOffsetExcludeLowCount = 10;
+        WIN_SIM_CHECK(host.apply(sel, SimServiceHost::kSlotAdminA, nullptr,
+                                 SERVICE_APPLY_ORIGIN_GUI, true).status == SERVICE_STATUS_OK,
+                      15983, "third-review E -10 excl=10 Apply failed");
+        host.suspend_and_resume(30000ull, 30, true);
+        // Simulate hardware reset to stock while stale session selective fields remain.
+        host.world.gpus[0].reset_hardware_to_stock(30);
+        g_app.appliedGpuOffsetMHz = -10;
+        g_app.appliedGpuOffsetExcludeLowCount = 10;
+        DesiredSettings uni = make_base_desired();
+        uni.hasGpuOffset = true; uni.gpuOffsetMHz = 66;
+        const ServiceResponse ur = host.apply(uni, SimServiceHost::kSlotAdminA, nullptr,
+                                              SERVICE_APPLY_ORIGIN_GUI, false);
+        const int lastCi = host.world.gpus[0].profile.pointCount - 1;
+        const int lastVf = vf_graphics_offset_khz(
+            host.world.gpus[0].profile.backend, host.world.gpus[0].rawControlDelta[lastCi]);
+        WIN_SIM_CHECK(ur.status == SERVICE_STATUS_OK &&
+                      host.world.gpus[0].active_scalar_gpu_offset_mhz() == 66 &&
+                      lastVf == 0,
+                      15983, "third-review E stale -10 MHz invented phantom positive VF delta");
+    }
+
+    // 10F-4 (Third review J): Real fan curve runtime under frozen reported temp
+    // (40C) while real load jumps to 280W — runtime obeys available telemetry
+    // truthfully while sensor plausibility oracle detects the physical hazard.
+    {
+        host.reset_all();
+        host.world.add_gpu(gc_sim::make_lovelace_ad102_profile(1), 40, 25);
+        WIN_SIM_CHECK(host.start_service(), 15984, "third-review J start failed");
+        DesiredSettings fc = make_base_desired();
+        fc.hasFan = true; fc.fanAuto = false; fc.fanMode = FAN_MODE_CURVE;
+        fc.fanCurve = make_safe_curve(false, 1000);
+        WIN_SIM_CHECK(host.apply(fc).status == SERVICE_STATUS_OK, 15984,
+                      "third-review J curve Apply failed");
+        auto& g = host.world.gpus[0];
+        g.sensorFrozen = true;
+        g.sensorFrozenTempC = 40;
+        g.set_workload(280, 98, 80);
+        for (int i = 0; i < 12; ++i) host.step_time(3000ull);
+        gc_sim::SimViolation sv{};
+        WIN_SIM_CHECK(g.reported_sensor_temp_c() == 40 &&
+                      !gc_sim::oracle_check_sensor_plausibility(g, 40, 15, "win-live-frozen-rt", sv),
+                      15984, "third-review J live fan runtime frozen sensor hazard undetected");
+    }
+
+    // 10F-5 (Seed 1 regression): CT-01 pre-write clamp refusal on Pascal MUST
+    // NOT set writeAttempted or wipe active FLATTEN ownership.
+    {
+        host.reset_all();
+        host.world.add_gpu(gc_sim::make_pascal_gp102_profile(1), 46, 25);
+        WIN_SIM_CHECK(host.start_service(), 15997, "10F-5 start failed");
+        DesiredSettings fl = make_base_desired();
+        fl.hasGpuOffset = true; fl.gpuOffsetMHz = 52; fl.gpuOffsetExcludeLowCount = 10;
+        fl.hasLock = true; fl.lockMode = LOCK_MODE_FLATTEN; fl.lockCi = 65;
+        fl.lockMHz = effective_stock_khz(host.world.gpus[0], 65) / 1000u + 60u;
+        WIN_SIM_CHECK(host.apply(fl, SimServiceHost::kSlotAdminA, nullptr,
+                                 SERVICE_APPLY_ORIGIN_GUI, true).status == SERVICE_STATUS_OK,
+                      15997, "10F-5 initial FLATTEN failed");
+        DesiredSettings memOnly = make_base_desired();
+        memOnly.hasMemOffset = true; memOnly.memOffsetMHz = 200;
+        const ServiceResponse refused = host.apply(memOnly);
+        WIN_SIM_CHECK(refused.status == SERVICE_STATUS_ERROR &&
+                      g_serviceHasActiveDesired &&
+                      g_serviceActiveDesired.hasLock &&
+                      g_serviceActiveDesired.lockMode == LOCK_MODE_FLATTEN &&
+                      g_serviceActiveDesired.lockCi == 65 &&
+                      vf_graphics_offset_khz(host.world.gpus[0].profile.backend,
+                                             host.world.gpus[0].rawControlDelta[79]) == -2500000,
+                      15997, "10F-5 CT-01 refusal wiped active FLATTEN ownership");
+    }
+
+    // 10F-6 (Seed 8 regression): Blackwell zeroPriorScalarBeforeCurveBatch MUST
+    // clear currentActiveGpuOffsetExcludeLowCount so excluded low points never
+    // absorb the shifted scalar delta (+43/+36 MHz).
+    {
+        host.reset_all();
+        host.world.add_gpu(gc_sim::make_blackwell_gb205_profile(1), 46, 25);
+        WIN_SIM_CHECK(host.start_service(), 15998, "10F-6 start failed");
+        DesiredSettings s1 = make_base_desired();
+        s1.hasGpuOffset = true; s1.gpuOffsetMHz = -43; s1.gpuOffsetExcludeLowCount = 10;
+        WIN_SIM_CHECK(host.apply(s1, SimServiceHost::kSlotAdminA, nullptr,
+                                 SERVICE_APPLY_ORIGIN_GUI, true).status == SERVICE_STATUS_OK,
+                      15998, "10F-6 -43 excl=10 failed");
+        DesiredSettings u1 = make_base_desired();
+        u1.hasGpuOffset = true; u1.gpuOffsetMHz = 88;
+        WIN_SIM_CHECK(host.apply(u1, SimServiceHost::kSlotAdminA, nullptr,
+                                 SERVICE_APPLY_ORIGIN_GUI, false).status == SERVICE_STATUS_OK &&
+                      vf_graphics_offset_khz(host.world.gpus[0].profile.backend,
+                                             host.world.gpus[0].rawControlDelta[0]) == 88000,
+                      15998, "10F-6 Blackwell +88 stacked shifted delta onto ci=0");
+        DesiredSettings s2 = make_base_desired();
+        s2.hasGpuOffset = true; s2.gpuOffsetMHz = -36; s2.gpuOffsetExcludeLowCount = 10;
+        WIN_SIM_CHECK(host.apply(s2, SimServiceHost::kSlotAdminA, nullptr,
+                                 SERVICE_APPLY_ORIGIN_GUI, false).status == SERVICE_STATUS_OK,
+                      15998, "10F-6 -36 excl=10 failed");
+        DesiredSettings s3 = make_base_desired();
+        s3.hasGpuOffset = true; s3.gpuOffsetMHz = 101; s3.gpuOffsetExcludeLowCount = 10;
+        WIN_SIM_CHECK(host.apply(s3, SimServiceHost::kSlotAdminA, nullptr,
+                                 SERVICE_APPLY_ORIGIN_GUI, false).status == SERVICE_STATUS_OK &&
+                      vf_graphics_offset_khz(host.world.gpus[0].profile.backend,
+                                             host.world.gpus[0].rawControlDelta[0]) == 0,
+                      15998, "10F-6 Blackwell +101 excl=10 leaked +36 MHz onto ci=0");
+    }
+
+    // 10F-7 (Seeds 20 & 12 regression): Non-resetting replacement over an owned
+    // FLATTEN tail clears superseded tail points on both split (Lovelace) and
+    // global-VF (Future Arch) backends.
+    {
+        host.reset_all();
+        host.world.add_gpu(gc_sim::make_lovelace_ad102_profile(1), 46, 25);
+        WIN_SIM_CHECK(host.start_service(), 15999, "10F-7a start failed");
+        DesiredSettings fl = make_base_desired();
+        fl.hasGpuOffset = true; fl.gpuOffsetMHz = -44;
+        fl.hasLock = true; fl.lockMode = LOCK_MODE_FLATTEN; fl.lockCi = 77;
+        fl.lockMHz = effective_stock_khz(host.world.gpus[0], 77) / 1000u + 60u;
+        WIN_SIM_CHECK(host.apply(fl, SimServiceHost::kSlotAdminA, nullptr,
+                                 SERVICE_APPLY_ORIGIN_GUI, true).status == SERVICE_STATUS_OK,
+                      15999, "10F-7a FLATTEN failed");
+        DesiredSettings u = make_base_desired();
+        u.hasGpuOffset = true; u.gpuOffsetMHz = 27;
+        WIN_SIM_CHECK(host.apply(u, SimServiceHost::kSlotAdminA, nullptr,
+                                 SERVICE_APPLY_ORIGIN_GUI, false).status == SERVICE_STATUS_OK &&
+                      host.world.gpus[0].active_scalar_gpu_offset_mhz() == 27 &&
+                      vf_graphics_offset_khz(host.world.gpus[0].profile.backend,
+                                             host.world.gpus[0].rawControlDelta[77]) == 0,
+                      15999, "10F-7a Lovelace uniform scalar left -2500 MHz FLATTEN tail");
+
+        host.reset_all();
+        host.world.add_gpu(gc_sim::make_unsupported_future_profile(1), 46, 25);
+        WIN_SIM_CHECK(host.start_service(), 15999, "10F-7b start failed");
+        DesiredSettings ff = make_base_desired();
+        ff.hasGpuOffset = true; ff.gpuOffsetMHz = -10;
+        ff.hasLock = true; ff.lockMode = LOCK_MODE_FLATTEN; ff.lockCi = 57;
+        ff.lockMHz = effective_stock_khz(host.world.gpus[0], 57) / 1000u + 60u;
+        WIN_SIM_CHECK(host.apply(ff, SimServiceHost::kSlotAdminA, nullptr,
+                                 SERVICE_APPLY_ORIGIN_GUI, true).status == SERVICE_STATUS_OK,
+                      15999, "10F-7b FLATTEN failed");
+        DesiredSettings hp = make_base_desired();
+        hp.hasGpuOffset = true; hp.gpuOffsetMHz = 37;
+        hp.hasLock = true; hp.lockMode = LOCK_MODE_HARD; hp.lockCi = 66;
+        hp.lockMHz = effective_stock_khz(host.world.gpus[0], 66) / 1000u + 60u;
+        WIN_SIM_CHECK(host.apply(hp, SimServiceHost::kSlotAdminA, nullptr,
+                                 SERVICE_APPLY_ORIGIN_GUI, false).status == SERVICE_STATUS_OK &&
+                      vf_graphics_offset_khz(host.world.gpus[0].profile.backend,
+                                             host.world.gpus[0].rawControlDelta[60]) == 37000,
+                      15999, "10F-7b global-VF HARD replacement failed to write +37 MHz on ci=60");
+        DesiredSettings un = make_base_desired();
+        un.hasGpuOffset = true; un.gpuOffsetMHz = -37;
+        WIN_SIM_CHECK(host.apply(un, SimServiceHost::kSlotAdminA, nullptr,
+                                 SERVICE_APPLY_ORIGIN_GUI, false).status == SERVICE_STATUS_OK &&
+                      vf_graphics_offset_khz(host.world.gpus[0].profile.backend,
+                                             host.world.gpus[0].rawControlDelta[12]) == -37000,
+                      15999, "10F-7b global-VF +37 -> -37 left ci=12 at 0");
+    }
+
+    // 10F-8 (Seed 41 regression): Negative uniform scalar clears outgoing
+    // positive VF offsets and HARD lock anchor bumps instead of stacking.
+    {
+        host.reset_all();
+        host.world.add_gpu(gc_sim::make_turing_tu102_profile(1), 50, 25);
+        WIN_SIM_CHECK(host.start_service(), 16000, "10F-8 start failed");
+        DesiredSettings h1 = make_base_desired();
+        h1.hasGpuOffset = true; h1.gpuOffsetMHz = 47; h1.gpuOffsetExcludeLowCount = 10;
+        h1.hasLock = true; h1.lockMode = LOCK_MODE_HARD; h1.lockCi = 62;
+        h1.lockMHz = effective_stock_khz(host.world.gpus[0], 62) / 1000u + 100u;
+        WIN_SIM_CHECK(host.apply(h1, SimServiceHost::kSlotAdminA, nullptr,
+                                 SERVICE_APPLY_ORIGIN_GUI, true).status == SERVICE_STATUS_OK,
+                      16000, "10F-8 HARD lci=62 failed");
+        DesiredSettings h2 = make_base_desired();
+        h2.hasGpuOffset = true; h2.gpuOffsetMHz = 12; h2.gpuOffsetExcludeLowCount = 10;
+        h2.hasLock = true; h2.lockMode = LOCK_MODE_HARD; h2.lockCi = 69;
+        h2.lockMHz = effective_stock_khz(host.world.gpus[0], 69) / 1000u + 60u;
+        WIN_SIM_CHECK(host.apply(h2, SimServiceHost::kSlotAdminA, nullptr,
+                                 SERVICE_APPLY_ORIGIN_GUI, false).status == SERVICE_STATUS_OK &&
+                      vf_graphics_offset_khz(host.world.gpus[0].profile.backend,
+                                             host.world.gpus[0].rawControlDelta[62]) == 12000,
+                      16000, "10F-8 replaced HARD anchor ci=62 retained bump");
+        DesiredSettings neg = make_base_desired();
+        neg.hasGpuOffset = true; neg.gpuOffsetMHz = -18;
+        WIN_SIM_CHECK(host.apply(neg, SimServiceHost::kSlotAdminA, nullptr,
+                                 SERVICE_APPLY_ORIGIN_GUI, false).status == SERVICE_STATUS_OK &&
+                      host.world.gpus[0].active_scalar_gpu_offset_mhz() == -18 &&
+                      vf_graphics_offset_khz(host.world.gpus[0].profile.backend,
+                                             host.world.gpus[0].rawControlDelta[62]) == 0,
+                      16000, "10F-8 negative scalar -18 left positive VF delta active");
+    }
+    return 0;
+}
+
 inline int run_suite_10_second_review_regressions(SimServiceHost& host) {
     if (int rc = run_suite_10a_finding_c(host)) return rc;
     if (int rc = run_suite_10b_finding_d(host)) return rc;
     if (int rc = run_suite_10c_finding_f(host)) return rc;
     if (int rc = run_suite_10d_fault_interleave_thermal(host)) return rc;
     if (int rc = run_suite_10e_diff_corpus(host)) return rc;
+    if (int rc = run_suite_10f_third_review_regressions(host)) return rc;
     return 0;
 }
 
