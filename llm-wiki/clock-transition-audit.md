@@ -119,18 +119,48 @@
        retained graphics constraints are composed into `combinedGraphics` and
        written through the VF curve (`scalar=0`, leaving non-graphics domains
        untouched). Feasible `+20`/`0`/`-30` preserve the ceiling/explicit
-       edits; conflicting `+105` over `FLATTEN@55` (Turing/Lovelace/Blackwell)
-       and `+180` over explicit `ci=32` refuse before mutation with zero
-       ceiling breach. (Windows legacy GPU-offset Apply replaces prior curve
-       points/locks per `main_service_apply_runtime.cpp`, captured explicitly
-       in differential scenario `flatten_scalar_uniform` and
+       edits. Conflicting `+105` over `FLATTEN@55` (Turing/Lovelace/Blackwell)
+       and `+180` over explicit `ci=32` are refused before any hardware write
+       (`dw=0`, `stateUncertain` unchanged, `activeDesired` and ownership
+       markers untouched) by
+       `linux_curve_targets_conflict_with_absolute_intent()` in
+       `source/linux_curve_targets.h` (wired in
+       `source/linux_backend_mutation.cpp` right after
+       `linux_backend_curve_plan()`). (Windows legacy GPU-offset Apply replaces
+       prior curve points/locks per `main_service_apply_runtime.cpp`, captured
+       explicitly in differential scenario `flatten_scalar_uniform` and
        `RefDomainState::legacyGpuOffsetReplacesLockAndPoints`.) Covered by
-       Linux Suite 8g (`16010-16016`), updated `15929`, and `M26`.
-     - When `applicationScope != DESIRED_SCOPE_REPLACE_PROFILE`,
-       `!resetOcBeforeApply`, and `!previousIntent || !previousIntent->hasGpuOffset`,
-       Linux refuses before mutation both a uniform scalar over live shaped VF
-       offsets (`seq=260`, `16017`, `M27`) and a selective VF offset over a
-       live unowned NVML scalar (`seq=3810`, `16018-16019`, `M31`).
+       Linux Suites `8g` (`16010-16013`) and `8h` (`16014-16016`), `15929`,
+       and `M26`/`M37`.
+     - **Per-point unowned VF/scalar refusals (fourth review C/D, fifth
+       review F4, `s14-st38`):** when
+       `applicationScope != DESIRED_SCOPE_REPLACE_PROFILE` and
+       `!resetOcBeforeApply`, `linux_find_unowned_vf_scalar_conflict()`
+       (`source/linux_curve_targets.h`) refuses before mutation (`dw=0`) any
+       non-resetting uniform scalar over live VF offsets that are unowned
+       (missing prior intent OR inside a prior selective offset's excluded
+       prefix `[0..prevExcl-1]`, `16017`, `16040-16043`, `M27`/`M39`). Likewise,
+       a non-resetting selective VF offset refuses before mutation (`dw=0`)
+       when a live NVML scalar must be zeroed and prior intent is absent OR
+       selective (`gpuOffsetExcludeLowCount > 0`, `16018-16019`, `16044`,
+       `M31`). Explicit `resetOcBeforeApply=true` or `REPLACE_PROFILE` clears
+       and replaces cleanly.
+     - **Windows legacy uniform replacement over negative VF offsets
+       (`r5_f5_pascal_sel_uni_sel`):**
+       `apply_legacy_scalar_replaces_curve_offsets()`
+       (`source/gpu_backend_apply_scalar_shift_runtime.h`, wired into
+       `source/gpu_backend_apply.cpp` and `source/gpu_backend_apply_targets.h`)
+       ensures non-resetting legacy uniform GPU-offset requests (including
+       `0 MHz` leaving selective mode on split backends) zero remaining
+       outgoing negative VF offsets after any scalar write completes rather
+       than leaving them behind.
+     - **Windows fresh power readback before baseline reset & Apply
+       (`rand 62`):** `reset_oc_before_gui_apply()`
+       (`source/gpu_backend_reset_baseline.cpp`) and `apply_power_settings()`
+       (`source/gpu_backend_apply_power.h`) now call `nvml_read_power_limit()`
+       before comparing against `g_app.powerLimitPct` so standby/resume
+       (which resets hardware power limit to 100%) never trusts a stale cached
+       percentage and skips restoring the limit (`16052`, `M43`).
      - **Platform CT-01 difference on Pascal negative VF + MEM Apply (`seq=71`,
        Finding H):** `source/linux_apply_ceiling.h` sets `memoryMayDropFlatten`
        on any live negative VF offset (refusing before mutation with zero

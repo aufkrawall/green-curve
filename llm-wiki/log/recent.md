@@ -5,6 +5,54 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2026-12-29: Fifth-review fixes, client-session sims, and extended fuzz discoveries (PR #25)
+
+- **Production fixes:**
+  - **Linux emergency fan hold & per-domain uncertainty (F1, F3, `rand 282`):**
+    separated `ctl.fanRecoveryHold` from `ctl.uncertainDomains` in
+    `source/linux_gpu_controller.h`, `source/linux_daemon.cpp` (800 lines),
+    `source/linux_daemon_snapshot_runtime.cpp`, `source/linux_fan_runtime.h`,
+    `source/linux_fan_ownership.h`, and `source/linux_auto_restore_runtime.h`.
+    Unrelated Applies strip dormant fan intent during hold; fan-only Auto
+    clears only `FAN` uncertainty; partial manual-fan Applies refuse pre-write
+    while other domains stay uncertain; `linux_daemon_commit_record_state()`
+    persists `LINUX_DAEMON_RECORD_UNCERTAIN` when uncertainty remains across
+    restart.
+  - **Linux pre-write conflict & per-point unowned refusals (F2, F4, `s14-st38`):**
+    added `linux_curve_targets_conflict_with_absolute_intent()` and
+    `linux_find_unowned_vf_scalar_conflict()` in `source/linux_curve_targets.h`
+    and widened the unowned-scalar guard in `source/linux_backend_mutation.cpp`
+    (789 lines) so conflicting `FLATTEN`/explicit updates and non-resetting
+    uniform/selective transitions over unowned offsets refuse with `dw=0`.
+  - **Fan handback setter conflict & final emergency retry (F8A/B):** added
+    `FanHandbackAutoResult`, `assumedAutoCount`, and
+    `fan_emergency_handback_execute_ex2()` in
+    `source/fan_emergency_handback_policy.h` (wired on both OSes).
+  - **Additional fuzz-discovered production fixes:**
+    - `apply_legacy_scalar_replaces_curve_offsets()`
+      (`source/gpu_backend_apply_scalar_shift_runtime.h`,
+      `source/gpu_backend_apply.cpp` 1476 lines,
+      `source/gpu_backend_apply_targets.h`) clears leftover negative VF offsets
+      on Windows legacy uniform replacement (`r5_f5_pascal_sel_uni_sel`).
+    - `reset_oc_before_gui_apply()` (`source/gpu_backend_reset_baseline.cpp`)
+      and `apply_power_settings()` (`source/gpu_backend_apply_power.h`) read
+      live NVML power before comparing `g_app.powerLimitPct` so Windows standby
+      restore rewrites limits reset to 100% (fuzz `seq=62`, `16052`, `M43`).
+    - `SimDaemonHost::start_daemon()` increments `g_daemonServiceInstanceId`
+      across simulated restarts so stale clients hit `SERVICE_STATUS_STALE_STATE`.
+- **Verification & infrastructure (F5, F6, F7, F9, F10):**
+  - Updated `sim_reference_model.h` for `SERVICE_MUTATION_DOMAIN_VF_CURVE`
+    replacement (resolving all 4 pinned fifth-review seqs) and hardened
+    `VirtualGpuDevice::clear_excursions_if_all_bounded()` (`15592-15594`, `M40`).
+  - Added persistent `windows_gui_session_sim_fixture.cpp` (`16200-16234`) and
+    `linux_tui_session_sim_fixture.cpp` (`16100-16193`, incl. `AF_UNIX`
+    round-trip), wired into `tools/security_gates.py` and `tools/sim_gates.py`.
+  - Expanded `integrated_sim_fuzz.cpp` (19 seeds + 4 pinned seqs, per-domain
+    `RetiredNonFanGuard`, coverage gates, clean-stock-rollback-unlock check
+    for `rand 1570`), added `M36-M43` to `tools/sim_mutation_check.py`, and
+    expanded `sim-extended.yml` to 25,000 multi-seed Linux fuzz sequences plus
+    Windows `part3` mutations.
+
 ## 2026-12-29: Fourth-review production fixes, fuzz/ref-model/diff/CI hardening (PR #25)
 
 - **Fourth-review production fixes (A–F + fuzz discoveries):**

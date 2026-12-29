@@ -1058,6 +1058,32 @@ validates every byte of the summary as UTF-8 on Linux.
 
 ## Last Verified
 
+- 2026-12-29: Round 5 emergency fan hold, per-domain uncertainty, and handback
+  setter-conflict/final-retry policy (PR #25):
+  - `LinuxGpuController` separates `fanRecoveryHold` (emergency/unresolved fan
+    hold) from `uncertainDomains` (`source/linux_gpu_controller.h`,
+    `source/linux_daemon.cpp`, `source/linux_daemon_snapshot_runtime.cpp`,
+    `source/linux_fan_runtime.h`, `source/linux_fan_ownership.h`,
+    `source/linux_auto_restore_runtime.h`). Unrelated non-fan Applies strip
+    dormant `hasFan` intent and keep `fanRecoveryHold = true` so emergency
+    cooling never drops back to 35% or a custom curve (`16030-16034`, `M36`);
+    fan-only Auto Applies clear only `SERVICE_MUTATION_DOMAIN_FAN` while
+    leaving untouched uncertain domains uncertain (`16035-16039`, `M38`), and
+    `linux_daemon_commit_record_state()` persists `LINUX_DAEMON_RECORD_UNCERTAIN`
+    when uncertainty remains so crash/restart preserves recovery gating.
+    Partial manual-fan Applies while other domains remain uncertain refuse
+    pre-write.
+  - `fan_emergency_handback_execute_ex2()`
+    (`source/fan_emergency_handback_policy.h`, wired in
+    `source/main_runtime_nvml_fans.cpp` and `source/linux_backend_fan_control.h`)
+    adds `FanHandbackAutoResult` and `assumedAutoCount`: when policy readback
+    is unsupported and `setDefaultFanSpeed` succeeded silently while
+    `setFanControlPolicy(AUTO)` explicitly failed, it tags
+    `auto-setter-conflict` instead of assuming Auto (`15590`, `16045`, `16050`,
+    `M41`). When initial Auto succeeded, emergency cooling failed/no-oped, and
+    bounded Auto recovery failed or stayed unverified, it executes one bounded
+    final emergency duty retry (`15591`, `16046`, `16051`, `M42`).
+  - No live GPU hardware run.
 - 2026-11-20: Fan stall detection and the v39 fan fault record (top of page).
   Native Windows `python build.py --test` and `--gates` passed after each
   commit; mutations of the policy's proof, driver-policy and gap rules, the

@@ -43,10 +43,12 @@ Safer automatic restore after Windows or Linux stops unexpectedly, and clearer W
 - **Driver hang recovery:** the service could stop with automatic restore switched off, instead of restarting itself, when a stuck driver call returned during its recovery.
 - **Restart detection:** the background service could treat a new Windows boot as the previous one; recovery and crash-handback records now expire with every restart.
 - **Windows fan curve hysteresis:** periodic 15-second fan checks no longer override hysteresis and drop fan speed before temperature passes the threshold.
-- **Windows failed-Apply fan handback:** fans return to Auto (or 100% emergency) independently with one retry, clear stale emergency faults after Auto, and never let later fan-only Applies or resume restore rolled-back OC/power.
+- **Windows failed-Apply fan handback:** fans return to Auto (or 100% emergency) independently with bounded retry, refuse conflicting Auto setters, clear stale faults after Auto, and never resurrect rolled-back OC/power.
+- **Windows standby power-limit restore:** resuming from standby now reads the live power limit before skipping unchanged targets, so saved limits are restored instead of staying at 100%.
+- **Linux emergency fan hold and uncertainty:** unrelated GPU or power Applies no longer wake dormant manual fan settings during emergency cooling, and fan-only Auto Applies no longer clear uncertainty on untouched domains.
 - **Linux shutdown and uncertainty fan handback:** shutdown keeps Auto fans untouched, uses the cached fan count if enumeration fails, retries ineffective emergency writes once, reports emergency-held fans as manual, and publishes faults.
 - **Cold-boot profile refusal on Windows:** an unachievable saved profile on a cold stock GPU is now refused before touching clock locks or resetting, matching Linux.
-- **Switching GPU clock offset modes:** selective, mixed-sign, uniform, and locked transitions no longer stack offsets, drop retained Linux locks or explicit edits, overwrite unowned post-crash state, or clear ownership on refusal.
+- **Switching GPU clock offset modes:** selective, mixed-sign, uniform, and locked transitions avoid stacking, refuse conflicting or unowned changes before writing, clear replaced negative offsets, and keep active ownership intact.
 - **Linux reset baseline ordering:** resetting the baseline before an Apply now clears curve offsets before unlocking clocks, and modern clock-offset errors no longer fall back to the legacy global offset control.
 - **Auxiliary clock display:** SYS and VIDEO clock offsets now sync into the Windows app and appear in the Auxiliary Clocks dialog alongside XBAR.
 - **Windows driver recovery:** an Apply or Reset during a recovery restart no longer stops the service or switches automatic restore off.

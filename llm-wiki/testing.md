@@ -149,6 +149,39 @@ Source anchors: `tests/sim_gpu_profiles.h`, `tests/sim_virtual_world.h`,
   Linux `160×400`, 5,000-sequence fuzzing, ASan+UBSan sim, sharded 4×40×120
   Windows walks, and full mutation suites. `tools/sim_gates.py` is wired into
   `build.py --gates` and `--test`.
+- **Round 5 additions (PR #25, 2026-12-29):**
+  - **Persistent headless client-session simulators:**
+    `tests/windows_gui_session_sim_fixture.cpp` (`16200-16234`, wired into
+    `run_windows_full_sim_fixture()`) and
+    `tests/linux_tui_session_sim_fixture.cpp` (`16100-16193`, wired into
+    `LINUX_FIXTURES`) carry real client draft/base/binding/origin/queue/result
+    state continuously across all 17 §6.2 edit sequences, §6.3 fresh-vs-chained
+    equivalence checks, §6.4 stale-client/restart/`UNKNOWN`/auth/retry cases,
+    and a real `AF_UNIX` `SOCK_STREAM` round-trip on Linux.
+    `SimDaemonHost::start_daemon()` now increments `g_daemonServiceInstanceId`
+    across restarts so stale clients are rejected with
+    `SERVICE_STATUS_STALE_STATE`.
+  - **Targeted Round 5 regressions:** `tests/sim_virtual_world_tests.cpp`
+    (`15590-15594`, Finding 8 Cases A/B + Finding 7 multi-excursion / >8
+    overflow negative controls); `tests/linux_full_sim_scenarios_ext.h`
+    (`16011`/`16016` zero-write assertions, `16030-16034` emergency hold,
+    `16035-16039` per-domain uncertainty across resume & crash/restart,
+    `16040-16044` per-point unowned excluded-prefix and selective-over-scalar
+    refusals, `16045-16047` Linux handback Cases A/B and fan runtime faults);
+    `tests/windows_full_sim_scenarios_s2.h` (`16050-16052`, Windows handback
+    Cases A/B and fuzz `seq=62` standby power-limit restore).
+  - **Integrated fuzzing & mutation expansion:** `tests/integrated_sim_fuzz.cpp`
+    now carries 19 named seeds + 4 pinned fifth-review RNG sequences
+    (`0xC0FFEE42` #6349/#9364, `0x5EEDCAFE` #4571/#8384), per-domain
+    `RetiredNonFanGuard`, independent Windows resume expectations, Linux
+    emergency-hold and uncertainty checks, `FuzzCampaignStats` coverage gates
+    (`count >= 64`), and strict clean-stock-rollback-unlock handling (`rand
+    1570`). Confirmed all 4 pinned fifth-review seqs were `VF_CURVE` domain
+    replacement in `sim_reference_model.h`. Verified 15,000 (`0xC0FFEE42`) +
+    10,000 (`0x5EEDCAFE`) Linux sequences and 2,000+ Windows sequences. Added
+    `M36`-`M43` to `tools/sim_mutation_check.py` (43 mutations total) and
+    multi-seed 25,000-sequence campaigns + `part3` Windows mutations to
+    `.github/workflows/sim-extended.yml`.
 - **Verification limits:** all hardware, driver, thermal, power-state, WTS,
   and registry interactions remain software simulations; physical GPUs, live
   SCM/systemd lifecycle transitions, and real driver upgrades remain separately
