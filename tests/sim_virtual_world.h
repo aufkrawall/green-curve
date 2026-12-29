@@ -124,7 +124,29 @@ struct VirtualGpuDevice {
     bool monitorOverdrive = false;
     unsigned int safeTransitionCeilingMHz = 0;
     OverdriveExcursion firstExcursion{};
+    OverdriveExcursion maxExcursion{};
+    OverdriveExcursion excursions[8]{};
     int overdriveExcursionCount = 0;
+
+    void reset_overdrive() {
+        firstExcursion = OverdriveExcursion{};
+        maxExcursion = OverdriveExcursion{};
+        std::memset(excursions, 0, sizeof(excursions));
+        overdriveExcursionCount = 0;
+    }
+
+    // Return true and clear excursions ONLY when every recorded excursion fits
+    // within `boundMHz` and no excursion overflowed the 8-slot capture buffer.
+    bool clear_excursions_if_all_bounded(unsigned int boundMHz) {
+        if (overdriveExcursionCount <= 0) return false;
+        if (overdriveExcursionCount > 8) return false;
+        if (maxExcursion.occurred && maxExcursion.livePeakMHz > boundMHz) return false;
+        for (int i = 0; i < overdriveExcursionCount; ++i) {
+            if (excursions[i].livePeakMHz > boundMHz) return false;
+        }
+        reset_overdrive();
+        return true;
+    }
 
     // Telemetry & mutation counters for isolation / runaway assertions.
     int peakTempMilliC = 38000;
@@ -311,15 +333,20 @@ struct VirtualGpuDevice {
         }
         // Allow 30 MHz (2 Boost bins) headroom for discrete bin quantization.
         if (effectivePeakMHz > safeTransitionCeilingMHz + 30u) {
+            OverdriveExcursion rec{};
+            rec.occurred = true;
+            rec.gpuIndex = gpuIdx;
+            rec.livePeakMHz = effectivePeakMHz;
+            rec.ceilingMHz = safeTransitionCeilingMHz;
+            rec.pinActive = pinActive;
+            std::snprintf(rec.phase, sizeof(rec.phase), "%s", phase ? phase : "write");
+            if (overdriveExcursionCount < 8) {
+                excursions[overdriveExcursionCount] = rec;
+            }
             ++overdriveExcursionCount;
-            if (!firstExcursion.occurred) {
-                firstExcursion.occurred = true;
-                firstExcursion.gpuIndex = gpuIdx;
-                firstExcursion.livePeakMHz = effectivePeakMHz;
-                firstExcursion.ceilingMHz = safeTransitionCeilingMHz;
-                firstExcursion.pinActive = pinActive;
-                std::snprintf(firstExcursion.phase, sizeof(firstExcursion.phase),
-                              "%s", phase ? phase : "write");
+            if (!firstExcursion.occurred) firstExcursion = rec;
+            if (!maxExcursion.occurred || rec.livePeakMHz >= maxExcursion.livePeakMHz) {
+                maxExcursion = rec;
             }
         }
     }

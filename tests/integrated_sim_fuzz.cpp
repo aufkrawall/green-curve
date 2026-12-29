@@ -42,12 +42,31 @@ struct ByteReader {
 };
 
 struct RetiredNonFanGuard {
-    bool active = false;
     bool gpu = false;
     bool mem = false;
     bool pwr = false;
     bool lock = false;
+    bool active() const { return gpu || mem || pwr || lock; }
     void clear() { *this = RetiredNonFanGuard{}; }
+    void clear_replaced_by(const DesiredSettings& d, bool rst) {
+        if (d.hasGpuOffset) gpu = false;
+        if (d.hasMemOffset) mem = false;
+        if (d.hasPowerLimit) pwr = false;
+        if (d.hasLock) lock = false;
+        if (rst) { gpu = false; mem = false; lock = false; }
+    }
+};
+
+struct FuzzCampaignStats {
+    long long appliesAttempted = 0;
+    long long appliesSucceeded = 0;
+    long long appliesRejected = 0;
+    long long prewriteRefusals = 0;
+    long long memFaultsTriggered = 0;
+    long long fanEmergencyHolds = 0;
+    long long uncertainTransitions = 0;
+    long long resumesRun = 0;
+    long long resetsRun = 0;
 };
 
 static gc_sim::SimGpuProfile choose_gpu(uint8_t b) {
@@ -91,7 +110,9 @@ static void dump_trace_log(const std::vector<std::string>& log) {
     for (const auto& s : log) std::fprintf(stderr, "  %s\n", s.c_str());
 }
 
-static int run_integrated_input(const uint8_t* data, size_t size, bool forceTrace = false) {
+static int run_integrated_input(const uint8_t* data, size_t size,
+                                bool forceTrace = false,
+                                FuzzCampaignStats* statsOut = nullptr) {
     ByteReader in{data, size, 0};
     const uint8_t gpuByte = in.next();
     const gc_sim::SimGpuProfile prof = choose_gpu(gpuByte);
@@ -123,49 +144,125 @@ static int run_integrated_input(const uint8_t* data, size_t size, bool forceTrac
     gc_sim::RefDomainState model{};
     gc_sim::ref_model_reset(model);
     RetiredNonFanGuard retiredGuard{};
+#if !defined(_WIN32)
+    bool linuxFanEmergencyHoldExpected = false;
+    bool linuxUncertainExpected = false;
+    int linuxHoldDutyBaseline = 0;
+#endif
 
     auto do_apply = [&](const DesiredSettings& d, bool rst, const char* tag) -> int {
+        if (statsOut) ++statsOut->appliesAttempted;
         int preOffMHz[VF_NUM_POINTS] = {};
         gc_sim::ref_capture_offsets_mhz(host.world.gpus[0], preOffMHz);
+        const int writesBefore = host.world.gpus[0].totalHardwareWrites;
         const gc_sim::RefDomainState prevModel = model;
         const unsigned int ceilMHz = gc_sim::ref_transition_ceiling_mhz(host.world.gpus[0], d);
-        host.world.gpus[0].overdriveExcursionCount = 0;
-        host.world.gpus[0].firstExcursion = gc_sim::OverdriveExcursion{};
+        host.world.gpus[0].reset_overdrive();
         host.world.gpus[0].monitorOverdrive = true;
         host.world.gpus[0].safeTransitionCeilingMHz = ceilMHz;
 #if defined(_WIN32)
         const ServiceResponse r = host.apply(
             d, win_sim::SimServiceHost::kSlotAdminA, nullptr, SERVICE_APPLY_ORIGIN_GUI, rst);
+        const bool ctrlUncertain = false;
 #else
         const ServiceResponse r = host.apply(d, nullptr, SERVICE_APPLY_ORIGIN_GUI, rst);
+        const bool ctrlUncertain = host.ctl.stateUncertain;
+        if (ctrlUncertain) linuxUncertainExpected = true;
+        if (r.status == SERVICE_STATUS_OK && d.hasFan) {
+            if (!ctrlUncertain || d.fanAuto) linuxFanEmergencyHoldExpected = false;
+        }
+        if (r.status == SERVICE_STATUS_OK && !ctrlUncertain && !linuxFanEmergencyHoldExpected) {
+            linuxUncertainExpected = false;
+        }
 #endif
+        const int dw = host.world.gpus[0].totalHardwareWrites - writesBefore;
         host.world.gpus[0].monitorOverdrive = false;
         std::snprintf(line, sizeof(line),
-                      "IFUZZ %s rst=%d off=%d excl=%d lock=%d/%d fan=%d/%d status=%u msg=%s",
+                      "IFUZZ %s rst=%d off=%d excl=%d lock=%d/%d fan=%d/%d dw=%d status=%u unc=%d msg=%s",
                       tag, rst ? 1 : 0, d.hasGpuOffset ? d.gpuOffsetMHz : 0,
                       d.gpuOffsetExcludeLowCount, d.hasLock ? (int)d.lockMode : 0,
                       d.lockCi, d.hasFan ? d.fanMode : -1, d.fanPercent,
-                      (unsigned)r.status, r.message);
+                      dw, (unsigned)r.status, ctrlUncertain ? 1 : 0, r.message);
         append_trace_line(traceBuf, printTrace, line);
         if (host.world.gpus[0].overdriveExcursionCount > 0) {
-            std::fprintf(stderr, "INTEGRATED_FUZZ OVERDRIVE [%s]: %s peak=%u ceil=%u\n",
-                         tag, host.world.gpus[0].firstExcursion.phase,
-                         host.world.gpus[0].firstExcursion.livePeakMHz, ceilMHz);
-            if (!printTrace) dump_trace_log(traceBuf);
-            return 15507;
+            auto& g = host.world.gpus[0];
+            bool allStock = (g.active_scalar_gpu_offset_mhz() == 0);
+            for (int ci = 0; allStock && ci < g.profile.pointCount; ++ci) {
+                if (g.profile.stockBaseKHz[ci] != 0 &&
+                    vf_graphics_offset_khz(g.profile.backend, g.rawControlDelta[ci]) != 0)
+                    allStock = false;
+            }
+            const int lastCi = g.profile.pointCount > 0 ? g.profile.pointCount - 1 : 0;
+            VFCurvePoint curLive[VF_NUM_POINTS]{};
+            unsigned int stockPeakMHz = 0u;
+            if (allStock && !g.pinActive) {
+                g.evaluate_live_curve(curLive, nullptr, nullptr);
+                stockPeakMHz = curLive[lastCi].freq_kHz / 1000u;
+            }
+            const bool cleanStockRollbackUnlock =
+                r.status != SERVICE_STATUS_OK && allStock && !g.pinActive &&
+                g.overdriveExcursionCount == 1 &&
+                std::strcmp(g.firstExcursion.phase, "resetGpuLockedClocks") == 0 &&
+                g.clear_excursions_if_all_bounded(stockPeakMHz);
+            if (!cleanStockRollbackUnlock) {
+                const auto& e = (g.maxExcursion.occurred &&
+                                 g.maxExcursion.livePeakMHz > g.firstExcursion.livePeakMHz)
+                    ? g.maxExcursion : g.firstExcursion;
+                std::fprintf(stderr, "INTEGRATED_FUZZ OVERDRIVE [%s]: %s peak=%u ceil=%u count=%d\n",
+                             tag, e.phase, e.livePeakMHz, ceilMHz,
+                             g.overdriveExcursionCount);
+                if (!printTrace) dump_trace_log(traceBuf);
+                return 15507;
+            }
         }
         if (r.status == SERVICE_STATUS_OK) {
+            if (statsOut) ++statsOut->appliesSucceeded;
+            retiredGuard.clear_replaced_by(d, rst);
             gc_sim::ref_model_record_success(
                 model, host.world.gpus[0], d, false, rst, kLegacyGpuReplacesLock);
             gc_sim::SimViolation rv{};
             if (!gc_sim::ref_verify_successful_apply(
-                    host.world.gpus[0], d, r.snapshot, tag, rv, &prevModel, preOffMHz, rst, kLegacyGpuReplacesLock)) {
+                    host.world.gpus[0], d, r.snapshot, tag, rv, &prevModel, preOffMHz, rst,
+                    kLegacyGpuReplacesLock, ctrlUncertain)) {
                 std::fprintf(stderr, "INTEGRATED_FUZZ REF FAIL [%s %d]: %s\n",
                              tag, rv.code, rv.detail);
                 if (!printTrace) dump_trace_log(traceBuf);
                 return rv.code;
             }
+#if !defined(_WIN32)
+            // Finding 1 independent check: an unrelated Apply must never drop
+            // emergency cooling back to a dormant manual fan duty!
+            if (linuxFanEmergencyHoldExpected && !d.hasFan) {
+                for (unsigned int f = 0; f < host.world.gpus[0].profile.fanCount; ++f) {
+                    const auto& fn = host.world.gpus[0].fans[f];
+                    if (fn.policy == NVML_FAN_POLICY_MANUAL &&
+                        (int)fn.targetDutyPct < linuxHoldDutyBaseline) {
+                        std::fprintf(stderr,
+                                     "INTEGRATED_FUZZ FAN-HOLD REGRESSION [%s]: fan%u dropped to %u%% (baseline=%d%%)\n",
+                                     tag, f, fn.targetDutyPct, linuxHoldDutyBaseline);
+                        if (!printTrace) dump_trace_log(traceBuf);
+                        return 15501;
+                    }
+                }
+            }
+#endif
         } else {
+            if (statsOut) {
+                ++statsOut->appliesRejected;
+                if (dw == 0) ++statsOut->prewriteRefusals;
+            }
+            if (dw == 0 && std::strstr(r.message, "Nothing was changed") != nullptr) {
+                // Clean pre-write refusal must never alter uncertainty or active intent.
+#if !defined(_WIN32)
+                if (ctrlUncertain && !linuxUncertainExpected) {
+                    std::fprintf(stderr,
+                                 "INTEGRATED_FUZZ PREWRITE UNCERTAIN [%s]: msg=%s\n",
+                                 tag, r.message);
+                    if (!printTrace) dump_trace_log(traceBuf);
+                    return 15568;
+                }
+#endif
+            }
 #if defined(_WIN32)
             if (!g_serviceHasActiveDesired) {
                 gc_sim::ref_model_reset(model);
@@ -196,7 +293,6 @@ static int run_integrated_input(const uint8_t* data, size_t size, bool forceTrac
                 d.fanPercent = 35 + (int)(in.next() % 55u);
             }
             const bool rst = (in.next() & 1u) != 0;
-            retiredGuard.clear();
             if (int rc = do_apply(d, rst, "op0-offset")) return rc;
         } else if (op == 1u) {
             // Mixed-sign selective curve followed by non-resetting uniform scalar (any sign).
@@ -210,7 +306,6 @@ static int run_integrated_input(const uint8_t* data, size_t size, bool forceTrac
                 const unsigned int baseMHz = (unsigned int)(host.world.gpus[0].profile.stockBaseKHz[32] / 1000u);
                 mix.curvePointMHz[32] = baseMHz > 20u ? baseMHz - 15u : baseMHz;
             }
-            retiredGuard.clear();
             if (int rc = do_apply(mix, true, "op1-mix")) return rc;
             DesiredSettings uni = make_base_desired();
             uni.hasGpuOffset = true;
@@ -264,10 +359,11 @@ static int run_integrated_input(const uint8_t* data, size_t size, bool forceTrac
                 return 15515;
             }
             if (r.status != SERVICE_STATUS_OK && triggered) {
+                if (statsOut) ++statsOut->memFaultsTriggered;
                 const bool keptEmg = g_serviceHasActiveDesired &&
                     g_serviceActiveDesired.hasFan && refuseAuto;
                 if (keptEmg) {
-                    retiredGuard.active = true;
+                    if (statsOut) ++statsOut->fanEmergencyHolds;
                     retiredGuard.gpu = retiredGuard.mem = retiredGuard.pwr = retiredGuard.lock = true;
                 }
                 gc_sim::ref_model_record_failure(model, true, true, keptEmg, true);
@@ -286,10 +382,27 @@ static int run_integrated_input(const uint8_t* data, size_t size, bool forceTrac
             const bool triggered = host.world.faultScheduler.rule_triggered(memRule);
             const int writesAfter = host.world.gpus[0].totalHardwareWrites;
             std::snprintf(line, sizeof(line),
-                          "IFUZZ op2-mem refuseAuto=%d reachable=%d negVf=%d triggered=%d dw=%d status=%u msg=%s",
+                          "IFUZZ op2-mem refuseAuto=%d reachable=%d negVf=%d triggered=%d dw=%d status=%u unc=%d msg=%s",
                           refuseAuto ? 1 : 0, memReachable ? 1 : 0, hasNegVf ? 1 : 0,
-                          triggered ? 1 : 0, writesAfter - writesBefore, (unsigned)r.status, r.message);
+                          triggered ? 1 : 0, writesAfter - writesBefore, (unsigned)r.status,
+                          host.ctl.stateUncertain ? 1 : 0, r.message);
             append_trace_line(traceBuf, printTrace, line);
+            if (triggered && statsOut) ++statsOut->memFaultsTriggered;
+            if (host.ctl.stateUncertain) {
+                linuxUncertainExpected = true;
+                if (statsOut) ++statsOut->uncertainTransitions;
+            }
+            if (refuseAuto && lastFan >= 0 &&
+                host.world.gpus[0].fans[lastFan].policy == NVML_FAN_POLICY_MANUAL &&
+                host.ctl.fanOwnershipMarkerCommitted &&
+                host.ctl.fanFault.kind != SERVICE_FAN_FAULT_NONE) {
+                linuxFanEmergencyHoldExpected = true;
+                linuxHoldDutyBaseline = (int)host.world.gpus[0].fans[lastFan].targetDutyPct;
+                if (statsOut) ++statsOut->fanEmergencyHolds;
+            } else if (!host.ctl.fanRecoveryHold && !host.ctl.fanOwnershipMarkerCommitted &&
+                       host.world.gpus[0].all_fans_auto()) {
+                linuxFanEmergencyHoldExpected = false;
+            }
             if (host.world.gpus[0].profile.modernClockOffsetsApi) {
                 if (r.status == SERVICE_STATUS_OK ||
                     (memReachable && !triggered) ||
@@ -305,21 +418,21 @@ static int run_integrated_input(const uint8_t* data, size_t size, bool forceTrac
 #endif
             if (lastFan >= 0) host.world.gpus[0].fans[lastFan].autoRefused = false;
         } else if (op == 3u) {
-            // Fan-only Auto Apply: retiredGuard persists independently of
-            // ref_model_record_success() (Finding J)!
+            // Fan-only Auto Apply: retiredGuard persists independently per domain (Finding 9.1)!
             DesiredSettings fa = make_base_desired();
             fa.hasFan = true; fa.fanAuto = true; fa.fanMode = FAN_MODE_AUTO;
             if (int rc = do_apply(fa, false, "op3-fan-auto")) return rc;
 #if defined(_WIN32)
-            if (retiredGuard.active) {
+            if (retiredGuard.active()) {
                 const bool leaked = g_serviceHasActiveDesired && (
                     (retiredGuard.gpu && g_serviceActiveDesired.hasGpuOffset) ||
                     (retiredGuard.mem && g_serviceActiveDesired.hasMemOffset) ||
                     (retiredGuard.pwr && g_serviceActiveDesired.hasPowerLimit) ||
                     (retiredGuard.lock && g_serviceActiveDesired.hasLock));
-                if (leaked || host.world.gpus[0].active_scalar_gpu_offset_mhz() != 0 ||
-                    host.world.gpus[0].scalarMemOffsetP0EffMHz != 0 ||
-                    (host.world.gpus[0].profile.powerSupported &&
+                if (leaked ||
+                    (retiredGuard.gpu && host.world.gpus[0].active_scalar_gpu_offset_mhz() != 0) ||
+                    (retiredGuard.mem && host.world.gpus[0].scalarMemOffsetP0EffMHz != 0) ||
+                    (retiredGuard.pwr && host.world.gpus[0].profile.powerSupported &&
                      host.world.gpus[0].powerLimitMw != host.world.gpus[0].profile.powerDefaultMw)) {
                     std::fprintf(stderr,
                                  "INTEGRATED_FUZZ RESURRECT FAIL [op3-fan-auto]: leaked=%d scalar=%d mem=%d pwr=%u\n",
@@ -334,7 +447,15 @@ static int run_integrated_input(const uint8_t* data, size_t size, bool forceTrac
 #endif
         } else if (op == 4u) {
             // Suspend & resume with hardware reset to stock.
+            if (statsOut) ++statsOut->resumesRun;
 #if defined(_WIN32)
+            const bool expectRestore = model.active && !model.uncertain && !model.lockedOut &&
+                !retiredGuard.active();
+            const int expectMemEff = model.memEffMHz;
+            const bool expectHasMem = expectRestore && model.hasMemOffset;
+            const int expectPwrMw = model.powerMw;
+            const bool expectHasPwr = expectRestore && model.hasPowerLimit &&
+                host.world.gpus[0].profile.powerSupported;
             const int writesBeforeResume = host.world.gpus[0].totalHardwareWrites;
             struct ReplaySeen { bool pwr = false; bool mem = false; bool pin = false; } replaySeen{};
             host.world.faultScheduler.onBoundaryCtx = &replaySeen;
@@ -348,21 +469,25 @@ static int run_integrated_input(const uint8_t* data, size_t size, bool forceTrac
             host.suspend_and_resume(30000ull, 30, true);
             host.world.faultScheduler.onBoundary = nullptr;
             host.world.faultScheduler.onBoundaryCtx = nullptr;
-            std::snprintf(line, sizeof(line), "IFUZZ op4-resume retiredGuard=%d dw=%d pwr=%d/%u mem=%d pin=%d scalar=%d",
-                          retiredGuard.active ? 1 : 0,
+            std::snprintf(line, sizeof(line),
+                          "IFUZZ op4-resume retired=%d expectRestore=%d dw=%d pwr=%d/%u mem=%d pin=%d scalar=%d",
+                          retiredGuard.active() ? 1 : 0, expectRestore ? 1 : 0,
                           host.world.gpus[0].totalHardwareWrites - writesBeforeResume,
                           replaySeen.pwr ? 1 : 0, host.world.gpus[0].powerLimitMw,
                           replaySeen.mem ? 1 : 0, replaySeen.pin ? 1 : 0,
                           host.world.gpus[0].active_scalar_gpu_offset_mhz());
             append_trace_line(traceBuf, printTrace, line);
-            if (retiredGuard.active) {
+            if (retiredGuard.active()) {
                 const auto& g = host.world.gpus[0];
                 bool anyVf = false;
                 for (int ci = 0; ci < g.profile.pointCount; ++ci)
                     if (vf_graphics_offset_khz(g.profile.backend, g.rawControlDelta[ci]) != 0) anyVf = true;
-                if (g.active_scalar_gpu_offset_mhz() != 0 || g.scalarMemOffsetP0EffMHz != 0 ||
-                    g.pinActive || anyVf ||
-                    (g.profile.powerSupported && g.powerLimitMw != g.profile.powerDefaultMw)) {
+                if ((retiredGuard.gpu && (g.active_scalar_gpu_offset_mhz() != 0 ||
+                                          (retiredGuard.lock && anyVf))) ||
+                    (retiredGuard.mem && g.scalarMemOffsetP0EffMHz != 0) ||
+                    (retiredGuard.lock && g.pinActive) ||
+                    (retiredGuard.pwr && g.profile.powerSupported &&
+                     g.powerLimitMw != g.profile.powerDefaultMw)) {
                     std::fprintf(stderr,
                                  "INTEGRATED_FUZZ RESUME RESURRECTED scalar=%d mem=%d pwr=%u pin=%d anyVf=%d\n",
                                  g.active_scalar_gpu_offset_mhz(), g.scalarMemOffsetP0EffMHz,
@@ -373,24 +498,41 @@ static int run_integrated_input(const uint8_t* data, size_t size, bool forceTrac
             }
             if (!g_serviceHasActiveDesired) {
                 gc_sim::ref_model_reset(model);
-            } else {
-                if (!replaySeen.pwr) model.hasPowerLimit = false;
-                if (!replaySeen.mem) model.hasMemOffset = false;
-                if (!replaySeen.pin) model.expectedPinActive = false;
-                if (!replaySeen.pwr && !replaySeen.mem && !replaySeen.pin) model.uncertain = true;
+            } else if (!expectRestore ||
+                       g_serviceLastLifecycleResult != SERVICE_LIFECYCLE_RESULT_APPLIED) {
+                model.uncertain = true;
+                model.hasPowerLimit = false;
+                model.hasMemOffset = false;
+                model.expectedPinActive = false;
+                model.expectedFlattenActive = false;
+            } else if ((expectHasMem && host.world.gpus[0].scalarMemOffsetP0EffMHz != expectMemEff) ||
+                       (expectHasPwr &&
+                        std::abs((int)host.world.gpus[0].powerLimitMw - expectPwrMw) > expectPwrMw / 66 + 1500)) {
+                // Independent model expectation (not derived from replaySeen!):
+                // mark uncertain if hardware failed to restore expected domain.
+                model.uncertain = true;
             }
 #else
+            const int resWritesBefore = host.world.gpus[0].totalHardwareWrites;
             host.world.suspend_for(30000ull, 30, true);
             const ServiceResponse rres = host.resume_restore();
-            std::snprintf(line, sizeof(line), "IFUZZ op4-resume status=%u uncertain=%d",
-                          (unsigned)rres.status, host.ctl.stateUncertain ? 1 : 0);
+            const int resDw = host.world.gpus[0].totalHardwareWrites - resWritesBefore;
+            std::snprintf(line, sizeof(line), "IFUZZ op4-resume status=%u uncertain=%d active=%d dw=%d",
+                          (unsigned)rres.status, host.ctl.stateUncertain ? 1 : 0,
+                          host.ctl.hasActiveDesired ? 1 : 0, resDw);
             append_trace_line(traceBuf, printTrace, line);
+            if (linuxUncertainExpected &&
+                (resDw > 0 || (rres.status == SERVICE_STATUS_OK && host.ctl.hasActiveDesired))) {
+                std::fprintf(stderr,
+                             "INTEGRATED_FUZZ UNCERTAIN RESUME RESURRECTED: dw=%d active=%d msg=%s\n",
+                             resDw, host.ctl.hasActiveDesired ? 1 : 0, rres.message);
+                if (!printTrace) dump_trace_log(traceBuf);
+                return 15565;
+            }
             if (!host.ctl.hasActiveDesired) {
                 gc_sim::ref_model_reset(model);
             } else if (host.ctl.stateUncertain) {
-                // Suspend reset hardware to stock while resume refused to
-                // replay; activeDesired (e.g. retained FLATTEN) stays in ctl
-                // and still governs subsequent graphics Applies.
+                linuxUncertainExpected = true;
                 model.uncertain = true;
                 model.hasPowerLimit = false;
                 model.hasMemOffset = false;
@@ -400,12 +542,17 @@ static int run_integrated_input(const uint8_t* data, size_t size, bool forceTrac
 #endif
         } else if (op == 5u) {
             // Reset GPU.
+            if (statsOut) ++statsOut->resetsRun;
             const ServiceResponse rr = host.reset_gpu();
             std::snprintf(line, sizeof(line), "IFUZZ op5-reset status=%u msg=%s",
                           (unsigned)rr.status, rr.message);
             append_trace_line(traceBuf, printTrace, line);
             if (rr.status == SERVICE_STATUS_OK) {
                 retiredGuard.clear();
+#if !defined(_WIN32)
+                linuxFanEmergencyHoldExpected = false;
+                linuxUncertainExpected = false;
+#endif
                 gc_sim::ref_model_reset(model);
                 gc_sim::SimViolation rv{};
                 if (!gc_sim::ref_verify_reset_to_stock(host.world.gpus[0], rr.snapshot, "int-fuzz-reset", rv)) {
@@ -417,6 +564,21 @@ static int run_integrated_input(const uint8_t* data, size_t size, bool forceTrac
         } else if (op == 6u) {
             host.step_time(2000ull);
             append_trace_line(traceBuf, printTrace, "IFUZZ op6-step 2000ms");
+#if !defined(_WIN32)
+            if (linuxFanEmergencyHoldExpected) {
+                for (unsigned int f = 0; f < host.world.gpus[0].profile.fanCount; ++f) {
+                    const auto& fn = host.world.gpus[0].fans[f];
+                    if (fn.policy == NVML_FAN_POLICY_MANUAL &&
+                        (int)fn.targetDutyPct < linuxHoldDutyBaseline) {
+                        std::fprintf(stderr,
+                                     "INTEGRATED_FUZZ FAN-HOLD WORKER REGRESSION [op6]: fan%u dropped to %u%% (baseline=%d%%)\n",
+                                     f, fn.targetDutyPct, linuxHoldDutyBaseline);
+                        if (!printTrace) dump_trace_log(traceBuf);
+                        return 15501;
+                    }
+                }
+            }
+#endif
         } else if (op == 7u) {
             // FLATTEN / HARD pin transition.
             const int lci = host.world.gpus[0].profile.family == GPU_FAMILY_PASCAL ? 35 : 55;
@@ -426,7 +588,6 @@ static int run_integrated_input(const uint8_t* data, size_t size, bool forceTrac
                 ? LOCK_MODE_HARD : LOCK_MODE_FLATTEN;
             lk.lockCi = lci;
             lk.lockMHz = (unsigned int)(host.world.gpus[0].profile.stockBaseKHz[lci] / 1000u + 45u);
-            retiredGuard.clear();
             if (int rc = do_apply(lk, (in.next() & 1u) != 0, "op7-lock")) return rc;
         } else if (op == 8u) {
             // Custom safe fan curve.
@@ -446,7 +607,10 @@ static int run_integrated_input(const uint8_t* data, size_t size, bool forceTrac
             std::snprintf(line, sizeof(line), "IFUZZ op9-crash-restart active=%d uncertain=%d",
                           host.ctl.hasActiveDesired ? 1 : 0, host.ctl.stateUncertain ? 1 : 0);
             append_trace_line(traceBuf, printTrace, line);
+            if (!host.ctl.fanOwnershipMarkerCommitted && !host.ctl.fanRecoveryHold)
+                linuxFanEmergencyHoldExpected = false;
             if (!host.ctl.hasActiveDesired) {
+                if (!host.ctl.stateUncertain) linuxUncertainExpected = false;
                 gc_sim::ref_model_reset(model);
             } else if (host.ctl.stateUncertain) {
                 // Suspend reset hardware to stock while resume refused to
@@ -633,6 +797,12 @@ int main(int argc, char** argv) {
     static const uint8_t kSeedR4DSeq3810[] = {2,34,4,7,0,1,0,113,0,0,0,0,2,0,9,0,47,1,27,0,0,0};
     static const uint8_t kSeedR4FSeq459[] = {3,32,2,8,1,7,0,0,2,1};
     static const uint8_t kSeedR4HSeq71[] = {4,2,1,0,3,1,9,0,0,0,2,0};
+    // Fifth-review minimized regressions (Findings 1, 3, 5):
+    static const uint8_t kSeedR5F1EmgFan[] = {3,32,7,0,40,0,1,2,1,0,1,7,0,0,2,1,0,50,0,0,0,0,6,6,6,6};
+    static const uint8_t kSeedR5F3UncFlatten[] = {3,12,4,7,0,1,0,145,0,0,0,0,4,3,4};
+    static const uint8_t kSeedR5F3UncMem[] = {3,32,5,0,40,0,1,2,1,0,1,7,0,0,2,0,4,3,4};
+    static const uint8_t kSeedR5F5Blackwell[] = {3,40,1,1,0,25,1,0,78,1,10,0,0,0};
+    static const uint8_t kSeedR5F5Pascal[] = {4,28,1,1,0,25,2,0,67,1,27,0,0,0};
 
     struct SeedEntry { const char* name; const uint8_t* ptr; size_t len; };
     const SeedEntry seeds[] = {
@@ -650,13 +820,36 @@ int main(int argc, char** argv) {
         {"r4_d_seq3810_postcrash_excl",   kSeedR4DSeq3810,     sizeof(kSeedR4DSeq3810)},
         {"r4_f_seq459_emg_snap_mode",     kSeedR4FSeq459,      sizeof(kSeedR4FSeq459)},
         {"r4_h_seq71_pascal_neg_mem",     kSeedR4HSeq71,       sizeof(kSeedR4HSeq71)},
+        {"r5_f1_emg_fan_unrelated_apply", kSeedR5F1EmgFan,     sizeof(kSeedR5F1EmgFan)},
+        {"r5_f3_uncertain_flatten_res",   kSeedR5F3UncFlatten, sizeof(kSeedR5F3UncFlatten)},
+        {"r5_f3_uncertain_mem_res",       kSeedR5F3UncMem,     sizeof(kSeedR5F3UncMem)},
+        {"r5_f5_blackwell_sel_uni_sel",   kSeedR5F5Blackwell,  sizeof(kSeedR5F5Blackwell)},
+        {"r5_f5_pascal_sel_uni_sel",      kSeedR5F5Pascal,     sizeof(kSeedR5F5Pascal)},
     };
+    FuzzCampaignStats stats{};
     int failures = 0;
     for (size_t i = 0; i < sizeof(seeds) / sizeof(seeds[0]); ++i) {
-        const int rc = run_integrated_input(seeds[i].ptr, seeds[i].len);
+        const int rc = run_integrated_input(seeds[i].ptr, seeds[i].len, false, &stats);
         if (rc != 0) {
             std::fprintf(stderr, "integrated_sim_fuzz seed '%s' failed rc=%d\n", seeds[i].name, rc);
             dump_bytes_c_array(seeds[i].name, seeds[i].ptr, seeds[i].len);
+            ++failures;
+            if (!keepGoing || failures >= maxFailures) return 1;
+        }
+    }
+
+    // Also pin the four exact fifth-review RNG sequences across both seeds.
+    const struct { unsigned int seed; int seq; } r5Seqs[] = {
+        {0xC0FFEE42u, 6349}, {0xC0FFEE42u, 9364},
+        {0x5EEDCAFEu, 4571}, {0x5EEDCAFEu, 8384},
+    };
+    for (size_t i = 0; i < sizeof(r5Seqs) / sizeof(r5Seqs[0]); ++i) {
+        uint8_t sbuf[32] = {};
+        generate_seq_bytes(r5Seqs[i].seed, r5Seqs[i].seq, sbuf);
+        const int rc = run_integrated_input(sbuf, sizeof(sbuf), false, &stats);
+        if (rc != 0) {
+            std::fprintf(stderr, "integrated_sim_fuzz r5 pinned seed=0x%08X seq=%d failed rc=%d\n",
+                         r5Seqs[i].seed, r5Seqs[i].seq, rc);
             ++failures;
             if (!keepGoing || failures >= maxFailures) return 1;
         }
@@ -672,7 +865,7 @@ int main(int argc, char** argv) {
             buf[j] = (uint8_t)(rng & 0xFFu);
         }
         if (s < startIdx) continue;
-        const int rc = run_integrated_input(buf, sizeof(buf));
+        const int rc = run_integrated_input(buf, sizeof(buf), false, &stats);
         if (rc != 0) {
             std::fprintf(stderr, "integrated_sim_fuzz rand %d (seed=0x%08X) failed rc=%d\n",
                          s, baseSeed, rc);
@@ -686,8 +879,21 @@ int main(int argc, char** argv) {
                      failures, sizeof(seeds) / sizeof(seeds[0]), count, startIdx, baseSeed);
         return 1;
     }
-    std::printf("integrated_sim_fuzz: %zu seeds + %d deterministic production-path sequences passed (start=%d seed=0x%08X)\n",
-                sizeof(seeds) / sizeof(seeds[0]), count, startIdx, baseSeed);
+    // Fail campaigns if core valid operations stopped succeeding or fault paths disappeared.
+    if (count >= 64 && (stats.appliesSucceeded == 0 || stats.memFaultsTriggered == 0 ||
+                        stats.resetsRun == 0 || stats.resumesRun == 0)) {
+        std::fprintf(stderr,
+                     "integrated_sim_fuzz: insufficient coverage applies=%lld ok=%lld memFaults=%lld resets=%lld resumes=%lld\n",
+                     stats.appliesAttempted, stats.appliesSucceeded,
+                     stats.memFaultsTriggered, stats.resetsRun, stats.resumesRun);
+        return 15567;
+    }
+    std::printf("integrated_sim_fuzz: %zu seeds + 4 r5-seqs + %d deterministic sequences passed (start=%d seed=0x%08X "
+                "ok=%lld/%lld rej=%lld prewrite=%lld memFault=%lld emgHold=%lld unc=%lld res=%lld rst=%lld)\n",
+                sizeof(seeds) / sizeof(seeds[0]), count, startIdx, baseSeed,
+                stats.appliesSucceeded, stats.appliesAttempted, stats.appliesRejected,
+                stats.prewriteRefusals, stats.memFaultsTriggered, stats.fanEmergencyHolds,
+                stats.uncertainTransitions, stats.resumesRun, stats.resetsRun);
     return 0;
 }
 #endif

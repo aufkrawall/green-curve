@@ -269,12 +269,16 @@ inline bool oracle_check_no_overdrive(const VirtualGpuDevice& gpu,
                                       const char* context,
                                       SimViolation& out) {
     if (gpu.overdriveExcursionCount > 0) {
+        const gc_sim::OverdriveExcursion& e =
+            (gpu.maxExcursion.occurred &&
+             gpu.maxExcursion.livePeakMHz > gpu.firstExcursion.livePeakMHz)
+                ? gpu.maxExcursion : gpu.firstExcursion;
         char buf[320] = {};
         std::snprintf(buf, sizeof(buf),
-                      "uncapped overdrive excursion on %s at '%s': peak=%u MHz > ceiling=%u MHz (pinActive=%d)",
-                      gpu.profile.name, gpu.firstExcursion.phase,
-                      gpu.firstExcursion.livePeakMHz, gpu.firstExcursion.ceilingMHz,
-                      gpu.firstExcursion.pinActive ? 1 : 0);
+                      "uncapped overdrive excursion on %s at '%s': peak=%u MHz > ceiling=%u MHz (count=%d pinActive=%d)",
+                      gpu.profile.name, e.phase,
+                      e.livePeakMHz, e.ceilingMHz,
+                      gpu.overdriveExcursionCount, e.pinActive ? 1 : 0);
         out.fail(15507, buf, context);
         return false;
     }

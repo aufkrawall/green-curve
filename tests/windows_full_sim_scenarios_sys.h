@@ -705,9 +705,7 @@ inline int run_suite_8_random_walk(SimServiceHost& host) {
                                       1000LL)
                                 : 0u;
                         if (allZero &&
-                            host.world.gpus[0].firstExcursion.livePeakMHz <= stockPeakMHz + 30u) {
-                            host.world.gpus[0].overdriveExcursionCount = 0;
-                            host.world.gpus[0].firstExcursion = gc_sim::OverdriveExcursion{};
+                            host.world.gpus[0].clear_excursions_if_all_bounded(stockPeakMHz + 30u)) {
                         }
                     }
                     if (host.world.gpus[0].overdriveExcursionCount > 0) {

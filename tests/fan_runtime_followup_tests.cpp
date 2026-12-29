@@ -33,8 +33,12 @@ struct LinuxGpuController {
     unsigned int fanFailureCount;
     unsigned long long fanWakeGeneration;
     bool fanOwnershipHandbackDeferred;
+    bool fanRecoveryHold;
     ServiceFanFault fanFault;
 };
+static bool linux_daemon_fan_in_emergency_hold(const LinuxGpuController& ctl) {
+    return ctl.fanRecoveryHold;
+}
 static LinuxGpuController fixture;
 // A second GPU's controller: its wakes must not touch the fixture's fan.
 static LinuxGpuController otherGpu;

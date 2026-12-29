@@ -144,6 +144,14 @@ inline void ref_model_record_success(RefDomainState& m,
         m.validOpsAccepted = acc;
     }
     m.legacyGpuOffsetReplacesLockAndPoints = legacyGpuOffsetReplacesLockAndPoints;
+    bool reqHasCurvePoint = false;
+    for (int ci = 0; ci < VF_NUM_POINTS; ++ci) {
+        if (req.hasCurvePoint[ci]) { reqHasCurvePoint = true; break; }
+    }
+    const bool reqReplacesVfPoints = reqHasCurvePoint ||
+        (req.hasGpuOffset && req.gpuOffsetExcludeLowCount > 0) ||
+        (req.hasLock && (req.lockMode == LOCK_MODE_FLATTEN || req.lockMode == LOCK_MODE_HARD)) ||
+        (req.applicationScope != DESIRED_SCOPE_LEGACY && req.hasLock);
     const bool clearLockAndPoints = resetOc ||
         (legacyGpuOffsetReplacesLockAndPoints && !replaceIntent &&
          (req.hasGpuOffset || req.hasLock));
@@ -156,6 +164,10 @@ inline void ref_model_record_success(RefDomainState& m,
         m.lockBoostShiftKHz = 0;
         m.expectedPinActive = false; m.expectedPinMaxMHz = 0;
         m.expectedFlattenActive = false;
+    }
+    if (clearLockAndPoints || reqReplacesVfPoints) {
+        // SERVICE_MUTATION_DOMAIN_VF_CURVE replaces the entire curve-point
+        // array in durable intent (service_desired_mutation_policy.h).
         std::memset(m.hasCurvePoint, 0, sizeof(m.hasCurvePoint));
         std::memset(m.curvePointMHz, 0, sizeof(m.curvePointMHz));
         std::memset(m.curvePointFromGpuOffset, 0, sizeof(m.curvePointFromGpuOffset));
@@ -391,7 +403,8 @@ inline bool ref_verify_successful_apply(const VirtualGpuDevice& gpu,
                                         const RefDomainState* priorState = nullptr,
                                         const int* preApplyOffsetsMHz = nullptr,
                                         bool resetOc = false,
-                                        bool legacyGpuOffsetReplacesLockAndPoints = false) {
+                                        bool legacyGpuOffsetReplacesLockAndPoints = false,
+                                        bool controllerUncertain = false) {
     const RefApplyExpectation exp = ref_compute_expectation(gpu, req, priorState);
     const bool replacesProfile = (req.applicationScope == DESIRED_SCOPE_REPLACE_PROFILE);
     const bool winLegacy = legacyGpuOffsetReplacesLockAndPoints ||
@@ -412,6 +425,14 @@ inline bool ref_verify_successful_apply(const VirtualGpuDevice& gpu,
         : (retainedLock ? priorState->lockCi : -1);
     const unsigned int effLockMHz = req.hasLock ? req.lockMHz
         : (retainedLock ? priorState->lockMHz : 0u);
+    bool reqHasCurvePoint = false;
+    for (int ci = 0; ci < VF_NUM_POINTS; ++ci) {
+        if (req.hasCurvePoint[ci]) { reqHasCurvePoint = true; break; }
+    }
+    const bool reqReplacesVfPoints = reqHasCurvePoint ||
+        (req.hasGpuOffset && req.gpuOffsetExcludeLowCount > 0) ||
+        (req.hasLock && (req.lockMode == LOCK_MODE_FLATTEN || req.lockMode == LOCK_MODE_HARD)) ||
+        (req.applicationScope != DESIRED_SCOPE_LEGACY && req.hasLock);
     bool effHasExplicit[VF_NUM_POINTS] = {};
     unsigned int effExplicitMHz[VF_NUM_POINTS] = {};
     bool effExplicitAbs[VF_NUM_POINTS] = {};
@@ -422,7 +443,7 @@ inline bool ref_verify_successful_apply(const VirtualGpuDevice& gpu,
             effExplicitMHz[ci] = req.curvePointMHz[ci];
             effExplicitAbs[ci] = !req.curvePointFromGpuOffset[ci] && !req.curvePointCaptured[ci];
             anyEffectiveExplicit = true;
-        } else if (priorRetainsLockAndPoints && priorState->hasCurvePoint[ci]) {
+        } else if (priorRetainsLockAndPoints && !reqReplacesVfPoints && priorState->hasCurvePoint[ci]) {
             effHasExplicit[ci] = true;
             effExplicitMHz[ci] = priorState->curvePointMHz[ci];
             effExplicitAbs[ci] = !priorState->curvePointFromGpuOffset[ci] &&
@@ -517,7 +538,7 @@ inline bool ref_verify_successful_apply(const VirtualGpuDevice& gpu,
                 return false;
             }
         } else if (exp.expectedFanMode == FAN_MODE_FIXED) {
-            if (snap.activeFanMode != FAN_MODE_FIXED) {
+            if (!controllerUncertain && snap.activeFanMode != FAN_MODE_FIXED) {
                 char buf[256] = {};
                 std::snprintf(buf, sizeof(buf),
                               "ref mismatch fan FIXED: snapMode=%d expected=%d",
@@ -540,7 +561,7 @@ inline bool ref_verify_successful_apply(const VirtualGpuDevice& gpu,
                 }
             }
         } else if (exp.expectedFanMode == FAN_MODE_CURVE) {
-            if (snap.activeFanMode != FAN_MODE_CURVE) {
+            if (!controllerUncertain && snap.activeFanMode != FAN_MODE_CURVE) {
                 char buf[256] = {};
                 std::snprintf(buf, sizeof(buf),
                               "ref mismatch fan CURVE: snapMode=%d",

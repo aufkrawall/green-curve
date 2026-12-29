@@ -753,8 +753,7 @@ inline int run_suite_stateful_random_walk(SimDaemonHost& host) {
                     d.fanMode = FAN_MODE_CURVE;
                     d.fanCurve = make_safe_fan_curve((next_u32(rng) & 1u) != 0, 3, 6);
                 }
-                host.world.gpus[0].overdriveExcursionCount = 0;
-                host.world.gpus[0].firstExcursion = gc_sim::OverdriveExcursion{};
+                host.world.gpus[0].reset_overdrive();
                 host.world.gpus[0].monitorOverdrive = true;
                 unsigned int ceilMHz =
                     gc_sim::ref_transition_ceiling_mhz(host.world.gpus[0], d);
@@ -777,12 +776,11 @@ inline int run_suite_stateful_random_walk(SimDaemonHost& host) {
                 const ServiceResponse ar = host.apply(
                     d, nullptr, SERVICE_APPLY_ORIGIN_GUI, resetOc);
                 host.world.gpus[0].monitorOverdrive = false;
-                if (hiddenPostCrashPin && host.world.gpus[0].overdriveExcursionCount > 0 &&
-                    host.world.gpus[0].firstExcursion.livePeakMHz <=
-                        (preObsPeak > ceilMHz ? preObsPeak : ceilMHz)) {
-                    ++hiddenPinObsBoundedEvents;
-                    host.world.gpus[0].overdriveExcursionCount = 0;
-                    host.world.gpus[0].firstExcursion = gc_sim::OverdriveExcursion{};
+                if (hiddenPostCrashPin && host.world.gpus[0].overdriveExcursionCount > 0) {
+                    const unsigned int bound = preObsPeak > ceilMHz ? preObsPeak : ceilMHz;
+                    if (host.world.gpus[0].clear_excursions_if_all_bounded(bound)) {
+                        ++hiddenPinObsBoundedEvents;
+                    }
                 }
                 if (ar.status == SERVICE_STATUS_OK) {
                     if (resetOc || d.hasLock) hiddenPostCrashPin = false;
@@ -798,7 +796,7 @@ inline int run_suite_stateful_random_walk(SimDaemonHost& host) {
                     std::snprintf(rctx, sizeof(rctx), "lnx-rw-ref-s%u-st%d", seed, step);
                     if (!gc_sim::ref_verify_successful_apply(
                             host.world.gpus[0], d, ar.snapshot, rctx, rv,
-                            &prevRefModel, preOffMHz, resetOc)) {
+                            &prevRefModel, preOffMHz, resetOc, false, host.ctl.stateUncertain)) {
                         std::fprintf(stderr,
                             "linux random-walk ref fail: %s [gpu=%s resetOc=%d reqOff=%d excl=%d hasLock=%d lockMode=%d lockCi=%d msg=%s]\n",
                             rv.detail, host.world.gpus[0].profile.name, resetOc ? 1 : 0,
@@ -894,8 +892,7 @@ inline int run_suite_stateful_random_walk(SimDaemonHost& host) {
                 DesiredSettings d = make_base_desired();
                 d.hasGpuOffset = 1;
                 d.gpuOffsetMHz = 40;
-                host.world.gpus[0].overdriveExcursionCount = 0;
-                host.world.gpus[0].firstExcursion = gc_sim::OverdriveExcursion{};
+                host.world.gpus[0].reset_overdrive();
                 host.world.gpus[0].monitorOverdrive = true;
                 unsigned int ceilMHz =
                     gc_sim::ref_transition_ceiling_mhz(host.world.gpus[0], d);
@@ -904,17 +901,22 @@ inline int run_suite_stateful_random_walk(SimDaemonHost& host) {
                 const unsigned int preObsPeak = host.world.gpus[0].profile.pointCount > 0
                     ? preLive[host.world.gpus[0].profile.pointCount - 1].freq_kHz / 1000u : 0u;
                 host.world.gpus[0].safeTransitionCeilingMHz = ceilMHz;
-                (void)host.apply(d, nullptr, SERVICE_APPLY_ORIGIN_GUI, true);
+                const ServiceResponse r10 = host.apply(d, nullptr, SERVICE_APPLY_ORIGIN_GUI, true);
                 host.world.gpus[0].monitorOverdrive = false;
-                if (hiddenPostCrashPin && host.world.gpus[0].overdriveExcursionCount > 0 &&
-                    host.world.gpus[0].firstExcursion.livePeakMHz <=
-                        (preObsPeak > ceilMHz ? preObsPeak : ceilMHz)) {
-                    ++hiddenPinObsBoundedEvents;
-                    host.world.gpus[0].overdriveExcursionCount = 0;
-                    host.world.gpus[0].firstExcursion = gc_sim::OverdriveExcursion{};
+                if (hiddenPostCrashPin && host.world.gpus[0].overdriveExcursionCount > 0) {
+                    const unsigned int bound = preObsPeak > ceilMHz ? preObsPeak : ceilMHz;
+                    if (host.world.gpus[0].clear_excursions_if_all_bounded(bound)) {
+                        ++hiddenPinObsBoundedEvents;
+                    }
                 }
                 linux_sim_rt::disk().failActiveStore = false;
-                if (!host.ctl.hasActiveDesired) {
+                if (r10.status == SERVICE_STATUS_OK) {
+                    hiddenPostCrashPin = false;
+                    gc_sim::ref_model_record_success(
+                        refModel, host.world.gpus[0], d, false, true);
+                    --refModel.validOpsAccepted;
+                    if (host.ctl.stateUncertain) refModel.uncertain = true;
+                } else if (!host.ctl.hasActiveDesired) {
                     gc_sim::ref_model_reset(refModel);
                 } else if (host.ctl.stateUncertain) {
                     refModel.uncertain = true;

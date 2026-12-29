@@ -306,9 +306,9 @@ GC_NOINLINE inline int run_suite_10c_finding_f(SimServiceHost& host) {
         fs.add_api_fault("nvmlDeviceGetFanControlPolicy_v2",
                          gc_sim::SIM_FAULT_FAIL_BEFORE_MUTATION, 1, 1, 0, 2);
         fs.add_api_fault("nvmlDeviceGetFanControlPolicy_v2",
-                         gc_sim::SIM_FAULT_MISSING_READBACK, 2, 4, 0, 2);
+                         gc_sim::SIM_FAULT_MISSING_READBACK, 2, 5, 0, 2);
         fs.add_api_fault("nvmlDeviceSetFanSpeed_v2",
-                         gc_sim::SIM_FAULT_FAIL_BEFORE_MUTATION, 1, 1, 0, 2);
+                         gc_sim::SIM_FAULT_FAIL_BEFORE_MUTATION, 1, 4, 0, 2);
         FanEmergencyHandbackReport rep1b{};
         char det1b[192] = {};
         lock_service_runtime();
@@ -833,6 +833,86 @@ GC_NOINLINE inline int run_suite_10f_fan_fault_and_recovery(SimServiceHost& host
                       ok && rep.recoveryAutoAttemptedCount == 1 &&
                       host.world.gpus[0].fans[2].policy == NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW,
                       15982, "third-review B SILENT_NOOP emergency write left fan stranded at 35%");
+    }
+
+    // 10F-2b (Fifth review Finding 8 Cases A & B on real Windows NVML handback).
+    {
+        // Case A: policyUnsupported + setDefaultFanSpeed SILENT_NOOP +
+        // setFanControlPolicy(AUTO) fail must NOT assume Auto (duty fails ->
+        // auto-setter-conflict surfaced explicitly).
+        host.reset_all();
+        host.world.add_gpu(gc_sim::make_lovelace_ad102_profile(1), 48, 25);
+        WIN_SIM_CHECK(host.start_service(), 16050, "10F-2b start failed");
+        DesiredSettings f35 = make_base_desired();
+        f35.hasFan = true; f35.fanAuto = false; f35.fanMode = FAN_MODE_FIXED;
+        f35.fanPercent = 35;
+        WIN_SIM_CHECK(host.apply(f35).status == SERVICE_STATUS_OK, 16050, "10F-2b setup failed");
+        auto& fs = host.world.faultScheduler;
+        fs.clear_rules();
+        fs.add_api_fault("nvmlDeviceGetFanControlPolicy_v2",
+                         gc_sim::SIM_FAULT_MISSING_READBACK, 1, 8, 0, 0);
+        fs.add_api_fault("nvmlDeviceSetDefaultFanSpeed_v2",
+                         gc_sim::SIM_FAULT_SILENT_NOOP, 1, 4, 0, 0);
+        fs.add_api_fault("nvmlDeviceSetFanControlPolicy",
+                         gc_sim::SIM_FAULT_FAIL_BEFORE_MUTATION, 1, 4, 0, 0);
+        fs.add_api_fault("nvmlDeviceSetFanSpeed_v2",
+                         gc_sim::SIM_FAULT_FAIL_BEFORE_MUTATION, 1, 4, 0, 0);
+        FanEmergencyHandbackReport repA{};
+        char detA[192] = {};
+        lock_service_runtime();
+        const bool okA = nvml_emergency_fan_handback(&repA, detA, sizeof(detA));
+        unlock_service_runtime();
+        WIN_SIM_CHECK(!okA && repA.outcome == FAN_HANDBACK_OUTCOME_PARTIAL &&
+                      repA.assumedAutoCount == 0 &&
+                      std::strstr(repA.summary, "auto-setter-conflict") != nullptr,
+                      16050, "10F-2b Case A falsely assumed Auto on setter conflict");
+
+        // Case B: pass-1 Auto OK -> policy read fails -> emergency SILENT_NOOP ->
+        // recovery Auto fails -> one bounded final emergency retry secures 100%.
+        host.reset_all();
+        host.world.add_gpu(gc_sim::make_turing_tu102_profile(1), 50, 25);
+        WIN_SIM_CHECK(host.start_service(), 16051, "10F-2b Case B start failed");
+        WIN_SIM_CHECK(host.apply(f35).status == SERVICE_STATUS_OK, 16051, "10F-2b Case B setup failed");
+        auto& fsB = host.world.faultScheduler;
+        fsB.clear_rules();
+        fsB.add_api_fault("nvmlDeviceGetFanControlPolicy_v2",
+                          gc_sim::SIM_FAULT_FAIL_BEFORE_MUTATION, 1, 1, 0, 0);
+        fsB.add_api_fault("nvmlDeviceSetFanSpeed_v2",
+                          gc_sim::SIM_FAULT_SILENT_NOOP, 1, 1, 0, 0);
+        fsB.add_api_fault("nvmlDeviceSetDefaultFanSpeed_v2",
+                          gc_sim::SIM_FAULT_FAIL_BEFORE_MUTATION, 2, 2, 0, 0);
+        fsB.add_api_fault("nvmlDeviceSetFanControlPolicy",
+                          gc_sim::SIM_FAULT_FAIL_BEFORE_MUTATION, 3, 3, 0, 0);
+        FanEmergencyHandbackReport repB{};
+        char detB[192] = {};
+        lock_service_runtime();
+        const bool okB = nvml_emergency_fan_handback(&repB, detB, sizeof(detB));
+        unlock_service_runtime();
+        WIN_SIM_CHECK(!okB && repB.outcome == FAN_HANDBACK_OUTCOME_EMERGENCY_COOLING &&
+                      repB.recoveryAutoAttemptedCount == 1 &&
+                      repB.recoveryEmergencyAttemptedCount == 1 &&
+                      host.world.gpus[0].fans[0].targetDutyPct == 100,
+                      16051, "10F-2b Case B did not attempt final bounded emergency retry");
+    }
+
+    // 10F-2c (Fifth review standby power-limit regression, discovered by fuzz seq 62):
+    // After standby/resume resets hardware powerLimitMw from 97% back to 100% stock,
+    // standby restore MUST read fresh power and rewrite 97% instead of trusting stale cache.
+    {
+        host.reset_all();
+        host.world.add_gpu(gc_sim::make_ampere_ga102_profile(1), 36, 25);
+        WIN_SIM_CHECK(host.start_service(), 16052, "10F-2c start failed");
+        DesiredSettings p97 = make_base_desired();
+        p97.hasPowerLimit = true; p97.powerLimitPct = 97;
+        WIN_SIM_CHECK(host.apply(p97, SimServiceHost::kSlotAdminA, nullptr,
+                                 SERVICE_APPLY_ORIGIN_GUI, true).status == SERVICE_STATUS_OK,
+                      16052, "10F-2c initial 97% power Apply failed");
+        const unsigned int wantMw = (unsigned int)((unsigned long long)host.world.gpus[0].profile.powerDefaultMw * 97ull / 100ull);
+        WIN_SIM_CHECK(host.world.gpus[0].powerLimitMw == wantMw,
+                      16052, "10F-2c initial power mismatch");
+        host.suspend_and_resume(30000ull, 30, true);
+        WIN_SIM_CHECK(host.world.gpus[0].powerLimitMw == wantMw,
+                      16052, "10F-2c standby restore skipped power write due to stale cached powerLimitPct");
     }
     return 0;
 }

@@ -569,6 +569,132 @@ static int test_negative_controls_and_emergency_handback() {
                 repRetry.recoveryEmergencyVerifiedCount != 1)
                 return 15587;
         }
+
+        // Fifth review Finding 8 Case A: policyUnsupported + setDefaultFanSpeed
+        // silent OK + setFanControlPolicy(AUTO) explicit failure MUST NOT be
+        // accepted as verified Auto (setter conflict triggers emergency/failure).
+        {
+            const FanEmergencyHandbackReport repConflict = fan_emergency_handback_execute_ex2(
+                2, 30, 100, true,
+                [](unsigned int f) {
+                    FanHandbackAutoResult a{};
+                    a.defaultWriteAttempted = true;
+                    a.defaultWriteOk = true;
+                    a.policyWriteAttempted = true;
+                    a.policyWriteOk = (f != 0);
+                    a.accepted = true;
+                    return a;
+                },
+                [](unsigned int, int) {
+                    FanHandbackEmergencyResult res{};
+                    res.policyWriteAttempted = true;
+                    res.policyWriteOk = true;
+                    res.dutyWriteOk = false;
+                    return res;
+                },
+                [](unsigned int f) {
+                    FanHandbackReadResult r{};
+                    r.readOk = true;
+                    if (f == 0) { r.policyUnsupported = true; r.targetKnown = true; r.targetPct = 35; }
+                    else { r.policyKnown = true; r.isAuto = true; }
+                    return r;
+                });
+            if (repConflict.outcome != FAN_HANDBACK_OUTCOME_PARTIAL ||
+                repConflict.autoVerifiedCount != 1 ||
+                repConflict.assumedAutoCount != 0 ||
+                repConflict.failedCount != 1 ||
+                !fan_emergency_handback_keeps_ownership(repConflict.outcome) ||
+                std::strstr(repConflict.summary, "auto-setter-conflict") == nullptr)
+                return 15590;
+        }
+
+        // Fifth review Finding 8 Case B: pass-1 Auto OK -> emergency silent
+        // no-op -> Auto recovery fails -> MUST run one bounded final emergency
+        // retry and verify 100% emergency cooling.
+        {
+            int autoCalls = 0, emgCalls = 0, dutyPct = 35;
+            bool isAuto = false;
+            const FanEmergencyHandbackReport repFinalEmg = fan_emergency_handback_execute_ex2(
+                1, 30, 100, true,
+                [&](unsigned int) {
+                    ++autoCalls;
+                    FanHandbackAutoResult a{};
+                    a.defaultWriteAttempted = true;
+                    a.defaultWriteOk = (autoCalls == 1);
+                    a.accepted = (autoCalls == 1);
+                    if (autoCalls == 1) isAuto = true;
+                    return a;
+                },
+                [&](unsigned int, int pct) {
+                    ++emgCalls;
+                    isAuto = false;
+                    if (emgCalls >= 2) dutyPct = pct;
+                    FanHandbackEmergencyResult res{};
+                    res.policyWriteAttempted = true;
+                    res.policyWriteOk = true;
+                    res.dutyWriteOk = true;
+                    return res;
+                },
+                [&](unsigned int) {
+                    FanHandbackReadResult r{};
+                    r.readOk = true;
+                    if (autoCalls == 1 && emgCalls == 0) {
+                        r.policyKnown = false; r.targetKnown = true; r.targetPct = 35;
+                    } else {
+                        r.policyKnown = true; r.isAuto = isAuto; r.isManual = !isAuto;
+                        r.targetKnown = true; r.targetPct = dutyPct;
+                        r.measuredKnown = true; r.measuredPct = dutyPct;
+                    }
+                    return r;
+                });
+            if (repFinalEmg.outcome != FAN_HANDBACK_OUTCOME_EMERGENCY_COOLING ||
+                autoCalls != 2 || emgCalls != 2 ||
+                repFinalEmg.recoveryAutoAttemptedCount != 1 ||
+                repFinalEmg.recoveryEmergencyAttemptedCount != 1 ||
+                repFinalEmg.recoveryEmergencyVerifiedCount != 1 ||
+                dutyPct != 100)
+                return 15591;
+        }
+    }
+
+    // Fifth review Finding 7 negative controls: bounded first excursion MUST NOT
+    // hide an excessive second excursion or >8 excursions overflow.
+    {
+        VirtualGpuDevice g{};
+        g.init(make_turing_tu102_profile(1), 50, 25);
+        g.set_workload(220, 95, 70);
+        g.reset_overdrive();
+        g.monitorOverdrive = true;
+        g.safeTransitionCeilingMHz = 1950;
+        const int lastCi = g.profile.pointCount - 1;
+        VFCurvePoint baseLive[VF_NUM_POINTS]{};
+        g.evaluate_live_curve(baseLive, nullptr, nullptr);
+        const unsigned int basePeakMHz = baseLive[lastCi].freq_kHz / 1000u;
+        // Excursion 1: bounded slightly above 1950 (e.g., basePeak + 50).
+        int r1 = 0, r2 = 0;
+        (void)vf_graphics_offset_driver_units_hz(g.profile.backend, 50000000LL, &r1);
+        g.rawControlDelta[lastCi] = r1;
+        g.check_overdrive(0, "phase1");
+        // Excursion 2: excessive spike (+350 MHz).
+        (void)vf_graphics_offset_driver_units_hz(g.profile.backend, 350000000LL, &r2);
+        g.rawControlDelta[lastCi] = r2;
+        g.check_overdrive(0, "phase2");
+        const unsigned int bound = basePeakMHz + 100u;
+        if (g.clear_excursions_if_all_bounded(bound) ||
+            g.overdriveExcursionCount != 2 ||
+            g.maxExcursion.livePeakMHz <= bound)
+            return 15592;
+        SimViolation ov{};
+        char expectPeak[16] = {};
+        std::snprintf(expectPeak, sizeof(expectPeak), "%u", g.maxExcursion.livePeakMHz);
+        if (oracle_check_no_overdrive(g, "second-excursion", ov) ||
+            std::strstr(ov.detail, expectPeak) == nullptr)
+            return 15593;
+        g.reset_overdrive();
+        g.rawControlDelta[lastCi] = r1;
+        for (int i = 0; i < 9; ++i) g.check_overdrive(0, "overflow");
+        if (g.clear_excursions_if_all_bounded(bound) || g.overdriveExcursionCount != 9)
+            return 15594;
     }
 
     // Negative controls for upgraded RefDomainState (Fourth review I):

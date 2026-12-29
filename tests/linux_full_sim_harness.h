@@ -604,6 +604,9 @@ struct SimDaemonHost {
         // g_lock is never reinitialized while still live (POSIX UB).
         if (workerRunning) stop_daemon(false);
         gc_sim::active_world() = &world;
+        g_daemonServiceInstanceId = g_daemonServiceInstanceId + 1ull;
+        if (g_daemonServiceInstanceId == 0) g_daemonServiceInstanceId = 1ull;
+        g_daemonStateRevision = 0;
         linux_gpu_controller_init(&ctl);
         if (!daemonLockInitialized) {
             pl_mutex_init(&g_lock);

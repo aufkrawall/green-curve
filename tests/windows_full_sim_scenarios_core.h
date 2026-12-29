@@ -77,8 +77,7 @@ inline DesiredSettings make_base_desired() {
 inline void arm_overdrive(gc_sim::VirtualGpuDevice& gpu, unsigned int ceilingMHz) {
     gpu.monitorOverdrive = true;
     gpu.safeTransitionCeilingMHz = ceilingMHz;
-    gpu.overdriveExcursionCount = 0;
-    gpu.firstExcursion = gc_sim::OverdriveExcursion{};
+    gpu.reset_overdrive();
 }
 
 // ============================================================================
