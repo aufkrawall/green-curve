@@ -159,6 +159,17 @@ def check_all(ctx, require_text, forbid_text):
     require_text(os.path.join(tools_dir, "sim_mutation_check.py"), "MUTATIONS",
                  "simulation mutation testing runner exists")
 
+    # A Windows mutation that no scheduled shard names would never run in CI.
+    import re
+    from sim_mutation_check import MUTATIONS
+    workflow = os.path.join(ctx.SCRIPT_DIR, ".github", "workflows", "sim-extended.yml")
+    with open(workflow, encoding="utf-8") as handle:
+        named = {name for shard in re.findall(r'only: "([^"]+)"', handle.read()) for name in shard.split(",")}
+    missing = [m["id"] for m in MUTATIONS if m["suite"].startswith("win") and m["id"].split("_")[0] not in named]
+    if missing:
+        print(f"Regression source check FAILED: no CI shard runs {', '.join(missing)}")
+        sys.exit(1)
+
     # 6. Execute negative-control self-tests for comparator & mutation classifier.
     for script in ("sim_differential_compare.py", "sim_mutation_check.py"):
         r = subprocess.run([sys.executable, os.path.join(tools_dir, script), "--self-test"],

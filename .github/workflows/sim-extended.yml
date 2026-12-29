@@ -119,6 +119,7 @@ jobs:
           - {seed: "0x5EEDCAFE", start: 0, format: "--extended"}
           - {seed: "0x0D15EA5E", start: 0, format: "--extended"}
           - {seed: "0x00060BAD", start: 0, format: "--extended"}
+          - {seed: "0x7ACEB00C", start: 0, format: ""}
     runs-on: windows-2025-vs2026
     timeout-minutes: 90
     steps:
@@ -172,7 +173,8 @@ jobs:
           - {name: part2, only: "M13,M14,M18,M21,M22,M25,M28,M29,M33,M34,M35"}
           - {name: part3, only: "M40,M41,M42,M43"}
           - {name: gui, only: "M44,M45,M46,M47,M48"}
-          - {name: recovery, only: "M49,M50,M51,M52,M60"}
+          - {name: gui2, only: "M67,M68,M69,M77,M78"}
+          - {name: recovery, only: "M49,M50,M51,M52,M60,M61,M62,M63,M64,M65,M66"}
     runs-on: windows-2025-vs2026
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
