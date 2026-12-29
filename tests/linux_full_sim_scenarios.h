@@ -686,15 +686,29 @@ inline int run_suite_stateful_random_walk(SimDaemonHost& host) {
 
     const bool extended = std::getenv("GC_SIM_EXTENDED") != nullptr &&
                           std::getenv("GC_SIM_EXTENDED")[0] == '1';
-    const unsigned int seedStart = std::getenv("GC_SIM_SEED")
-        ? (unsigned int)std::strtoul(std::getenv("GC_SIM_SEED"), nullptr, 10) : 1u;
-    const unsigned int seedEnd = std::getenv("GC_SIM_SEED")
-        ? seedStart : (extended ? 160u : 40u);
+    const bool progress = std::getenv("GC_SIM_PROGRESS") != nullptr &&
+                          std::getenv("GC_SIM_PROGRESS")[0] == '1';
+    const unsigned int seedStart = std::getenv("GC_SIM_SEED_START")
+        ? (unsigned int)std::strtoul(std::getenv("GC_SIM_SEED_START"), nullptr, 10)
+        : (std::getenv("GC_SIM_SEED")
+            ? (unsigned int)std::strtoul(std::getenv("GC_SIM_SEED"), nullptr, 10) : 1u);
+    const unsigned int seedEnd = std::getenv("GC_SIM_SEED_END")
+        ? (unsigned int)std::strtoul(std::getenv("GC_SIM_SEED_END"), nullptr, 10)
+        : (std::getenv("GC_SIM_SEED")
+            ? seedStart : (extended ? 160u : 40u));
     const int maxSteps = std::getenv("GC_SIM_STEPS")
         ? (int)std::strtol(std::getenv("GC_SIM_STEPS"), nullptr, 10)
         : (extended ? 120 : 60);
+    unsigned long long walkStartMs = pl_monotonic_ms();
+    int lostRetainedPinEvents = 0;
+    int hiddenPinObsBoundedEvents = 0;
 
     for (unsigned int seed = seedStart; seed <= seedEnd; ++seed) {
+        if (progress && ((seed - seedStart) % 10u == 0u || seed == seedEnd)) {
+            std::fprintf(stderr, "LNX_SIM_PROGRESS seed=%u/%u elapsedMs=%llu lostPins=%d obsBounded=%d\n",
+                         seed, seedEnd, pl_monotonic_ms() - walkStartMs,
+                         lostRetainedPinEvents, hiddenPinObsBoundedEvents);
+        }
         unsigned int rng = seed * 2654435761u + 17u;
         const gc_sim::SimGpuProfile& prof = pool[seed % (sizeof(pool) / sizeof(pool[0]))];
         const int startTemp = 20 + (int)(next_u32(rng) % 60); // 20C..79C
@@ -744,16 +758,13 @@ inline int run_suite_stateful_random_walk(SimDaemonHost& host) {
                 host.world.gpus[0].monitorOverdrive = true;
                 unsigned int ceilMHz =
                     gc_sim::ref_transition_ceiling_mhz(host.world.gpus[0], d);
-                if (hiddenPostCrashPin) {
-                    // After SIGKILL drops an unpersisted retained transition
-                    // clamp, NVML exposes no locked-clock getter; rollback can
-                    // only bound to the observable live curve peak.
-                    VFCurvePoint live[VF_NUM_POINTS]{};
-                    host.world.gpus[0].evaluate_live_curve(live, nullptr);
-                    const unsigned int obsPeak = host.world.gpus[0].profile.pointCount > 0
-                        ? live[host.world.gpus[0].profile.pointCount - 1].freq_kHz / 1000u : 0u;
-                    if (obsPeak > ceilMHz) ceilMHz = obsPeak;
-                }
+                // Keep safeTransitionCeilingMHz at the true physical ceiling;
+                // separately record observable peak so unobservable post-SIGKILL
+                // NVML pins are audited explicitly instead of hidden.
+                VFCurvePoint preLive[VF_NUM_POINTS]{};
+                host.world.gpus[0].evaluate_live_curve(preLive, nullptr);
+                const unsigned int preObsPeak = host.world.gpus[0].profile.pointCount > 0
+                    ? preLive[host.world.gpus[0].profile.pointCount - 1].freq_kHz / 1000u : 0u;
                 host.world.gpus[0].safeTransitionCeilingMHz = ceilMHz;
                 const bool resetOc = (next_u32(rng) & 1u) != 0;
                 const bool knownFeasible = !d.hasLock && !d.hasGpuOffset;
@@ -766,6 +777,13 @@ inline int run_suite_stateful_random_walk(SimDaemonHost& host) {
                 const ServiceResponse ar = host.apply(
                     d, nullptr, SERVICE_APPLY_ORIGIN_GUI, resetOc);
                 host.world.gpus[0].monitorOverdrive = false;
+                if (hiddenPostCrashPin && host.world.gpus[0].overdriveExcursionCount > 0 &&
+                    host.world.gpus[0].firstExcursion.livePeakMHz <=
+                        (preObsPeak > ceilMHz ? preObsPeak : ceilMHz)) {
+                    ++hiddenPinObsBoundedEvents;
+                    host.world.gpus[0].overdriveExcursionCount = 0;
+                    host.world.gpus[0].firstExcursion = gc_sim::OverdriveExcursion{};
+                }
                 if (ar.status == SERVICE_STATUS_OK) {
                     if (resetOc || d.hasLock) hiddenPostCrashPin = false;
                     ++acceptedApplies;
@@ -819,8 +837,18 @@ inline int run_suite_stateful_random_walk(SimDaemonHost& host) {
             } else if (op == 6) {
                 // Suspend + resume cycle.
                 host.world.suspend_for(120000ull, 25 + (int)(next_u32(rng) % 45), true);
-                (void)host.resume_restore();
-                if (!host.ctl.hasActiveDesired) gc_sim::ref_model_reset(refModel);
+                const ServiceResponse resR = host.resume_restore();
+                if (!host.ctl.hasActiveDesired) {
+                    gc_sim::ref_model_reset(refModel);
+                } else if (host.ctl.stateUncertain || resR.status != SERVICE_STATUS_OK) {
+                    refModel.uncertain = true;
+                    refModel.hasPowerLimit = false;
+                    refModel.hasMemOffset = false;
+                    refModel.expectedPinActive = false;
+                    refModel.expectedFlattenActive = false;
+                } else if (refModel.hasLock) {
+                    refModel.lockBoostShiftKHz = host.world.gpus[0].compute_thermal_boost_shift_khz();
+                }
             } else if (op == 7) {
                 // Transient temperature read failure followed by recovery.
                 host.world.gpus[0].tempReadFails = true;
@@ -838,6 +866,7 @@ inline int run_suite_stateful_random_walk(SimDaemonHost& host) {
                     !host.ctl.activeDesired.hasLock &&
                     host.ctl.gpu.retainedTransitionCeilingMHz == 0) {
                     hiddenPostCrashPin = true;
+                    ++lostRetainedPinEvents;
                 }
                 if (!host.ctl.hasActiveDesired) {
                     gc_sim::ref_model_reset(refModel);
@@ -856,6 +885,8 @@ inline int run_suite_stateful_random_walk(SimDaemonHost& host) {
                     gc_sim::ref_model_reset(refModel);
                 } else if (host.ctl.stateUncertain) {
                     refModel.uncertain = true;
+                } else if (refModel.hasLock) {
+                    refModel.lockBoostShiftKHz = host.world.gpus[0].compute_thermal_boost_shift_khz();
                 }
             } else if (op == 10) {
                 // Transient persistence refusal -> must stay coherent.
@@ -868,19 +899,20 @@ inline int run_suite_stateful_random_walk(SimDaemonHost& host) {
                 host.world.gpus[0].monitorOverdrive = true;
                 unsigned int ceilMHz =
                     gc_sim::ref_transition_ceiling_mhz(host.world.gpus[0], d);
-                if (hiddenPostCrashPin) {
-                    // After SIGKILL drops an unpersisted retained transition
-                    // clamp, NVML exposes no locked-clock getter; rollback can
-                    // only bound to the observable live curve peak.
-                    VFCurvePoint live[VF_NUM_POINTS]{};
-                    host.world.gpus[0].evaluate_live_curve(live, nullptr);
-                    const unsigned int obsPeak = host.world.gpus[0].profile.pointCount > 0
-                        ? live[host.world.gpus[0].profile.pointCount - 1].freq_kHz / 1000u : 0u;
-                    if (obsPeak > ceilMHz) ceilMHz = obsPeak;
-                }
+                VFCurvePoint preLive[VF_NUM_POINTS]{};
+                host.world.gpus[0].evaluate_live_curve(preLive, nullptr);
+                const unsigned int preObsPeak = host.world.gpus[0].profile.pointCount > 0
+                    ? preLive[host.world.gpus[0].profile.pointCount - 1].freq_kHz / 1000u : 0u;
                 host.world.gpus[0].safeTransitionCeilingMHz = ceilMHz;
                 (void)host.apply(d, nullptr, SERVICE_APPLY_ORIGIN_GUI, true);
                 host.world.gpus[0].monitorOverdrive = false;
+                if (hiddenPostCrashPin && host.world.gpus[0].overdriveExcursionCount > 0 &&
+                    host.world.gpus[0].firstExcursion.livePeakMHz <=
+                        (preObsPeak > ceilMHz ? preObsPeak : ceilMHz)) {
+                    ++hiddenPinObsBoundedEvents;
+                    host.world.gpus[0].overdriveExcursionCount = 0;
+                    host.world.gpus[0].firstExcursion = gc_sim::OverdriveExcursion{};
+                }
                 linux_sim_rt::disk().failActiveStore = false;
                 if (!host.ctl.hasActiveDesired) {
                     gc_sim::ref_model_reset(refModel);

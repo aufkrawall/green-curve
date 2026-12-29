@@ -737,6 +737,7 @@ struct AppData {
     bool fanCurveRuntimeActive;
     bool fanFixedRuntimeActive;
     bool fanMutationAttempted;
+    bool lastRollbackFanHandbackAutoVerified;
     bool lastRollbackFanHandbackIncomplete;
     gc_u8 lastRollbackFanHandbackOutcome;
     char lastRollbackFanHandbackSummary[128];

@@ -232,7 +232,21 @@ static bool apply_build_curve_targets(
             write = true;
         }
         const bool isAnchor = tail && ci == lockCi;
-        if (isAnchor) {
+        const bool anchorOverFlattenedTail =
+            isAnchor && lockMode == LOCK_MODE_HARD &&
+            outgoingOwnedFlattenCi >= 0 && ci > outgoingOwnedFlattenCi &&
+            originalCurveOffsets[ci] <= vf_offset_range_flatten_floor_khz(range) + 50000;
+        if (anchorOverFlattenedTail) {
+            // A clamped FLATTEN tail sits at the anchor's monotonic floor, not
+            // stock + (-2500 MHz), so freq - offset yields a bogus base. Reset
+            // the point to the incoming batch offset and let the NVML HARD pin
+            // enforce lockMhz.
+            offset = (long long)gpu_offset_component_mhz_for_point(ci,
+                batchOffsetMHz, desiredActiveGpuOffsetExcludeLowCount) * 1000;
+            write = true;
+            debug_log("curve target: skipping HARD anchor delta at ci=%d over clamped flattened tail (off=%d kHz)\n",
+                ci, originalCurveOffsets[ci]);
+        } else if (isAnchor) {
             long long base = (long long)originalCurveFreqkHz[ci] - originalCurveOffsets[ci];
             if (base < 0) base = 0;
             pointBase = base;

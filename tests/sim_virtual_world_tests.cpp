@@ -537,6 +537,84 @@ static int test_negative_controls_and_emergency_handback() {
                 repMixed.unsupportedAutoCount != 1)
                 return 15586;
         }
+
+        // Fourth review E: Auto refused + one-shot ineffective emergency duty
+        // write (duty stays 35% on attempt 1, succeeds 100% on attempt 2) MUST
+        // trigger one bounded retry and reach EMERGENCY_COOLING.
+        {
+            int emgCalls = 0;
+            int dutyPct = 35;
+            const FanEmergencyHandbackReport repRetry = fan_emergency_handback_execute_ex(
+                1, 30, 100, true,
+                [](unsigned int) { return false; },
+                [&](unsigned int, int pct) {
+                    ++emgCalls;
+                    if (emgCalls >= 2) dutyPct = pct;
+                    FanHandbackEmergencyResult res{};
+                    res.policyWriteAttempted = true;
+                    res.policyWriteOk = true;
+                    res.dutyWriteOk = true;
+                    return res;
+                },
+                [&](unsigned int) {
+                    FanHandbackReadResult r{};
+                    r.readOk = true; r.policyKnown = true; r.isManual = true;
+                    r.targetKnown = true; r.targetPct = dutyPct;
+                    r.measuredKnown = true; r.measuredPct = dutyPct;
+                    return r;
+                });
+            if (repRetry.outcome != FAN_HANDBACK_OUTCOME_EMERGENCY_COOLING ||
+                emgCalls != 2 ||
+                repRetry.recoveryEmergencyAttemptedCount != 1 ||
+                repRetry.recoveryEmergencyVerifiedCount != 1)
+                return 15587;
+        }
+    }
+
+    // Negative controls for upgraded RefDomainState (Fourth review I):
+    //   - Single corrupted unsampled interior VF point (ci=41) must be caught (15588).
+    //   - Retained FLATTEN ceiling violation on scalar-only update must be caught (15589).
+    {
+        VirtualGpuDevice g{};
+        g.init(make_turing_tu102_profile(1), 50, 25);
+        ServiceSnapshot snap{};
+        snap.activeFanMode = FAN_MODE_AUTO;
+        DesiredSettings req{};
+        req.hasGpuOffset = true;
+        req.gpuOffsetMHz = 60;
+        req.gpuOffsetExcludeLowCount = 10;
+        for (int ci = 10; ci < g.profile.pointCount; ++ci) {
+            int raw = 0;
+            (void)vf_graphics_offset_driver_units_hz(g.profile.backend, 60000000LL, &raw);
+            g.rawControlDelta[ci] = raw;
+        }
+        int badRaw = 0;
+        (void)vf_graphics_offset_driver_units_hz(g.profile.backend, 0LL, &badRaw);
+        g.rawControlDelta[41] = badRaw;
+        SimViolation rv{};
+        if (ref_verify_successful_apply(g, req, snap, "ref-unsampled", rv, nullptr, nullptr, true))
+            return 15588;
+
+        g.reset_hardware_to_stock(50);
+        RefDomainState prior{};
+        prior.active = true;
+        prior.hasLock = true;
+        prior.lockMode = LOCK_MODE_FLATTEN;
+        prior.lockCi = 55;
+        prior.lockMHz = 1365;
+        g.scalarGpuOffsetGlobalMHz = 0;
+        for (int ci = 0; ci < g.profile.pointCount; ++ci) {
+            const long long offHz = ci >= 55 ? 120000000LL : 20000000LL;
+            int raw = 0;
+            (void)vf_graphics_offset_driver_units_hz(g.profile.backend, offHz, &raw);
+            g.rawControlDelta[ci] = raw;
+        }
+        DesiredSettings scalarOnly{};
+        scalarOnly.hasGpuOffset = true;
+        scalarOnly.gpuOffsetMHz = 20;
+        SimViolation fv{};
+        if (ref_verify_successful_apply(g, scalarOnly, snap, "ref-retained-flatten", fv, &prior, nullptr, false))
+            return 15589;
     }
 
     active_world() = nullptr;

@@ -44,10 +44,17 @@ struct RefDomainState {
     int lockMode = LOCK_MODE_NONE;
     int lockCi = -1;
     unsigned int lockMHz = 0;
+    int lockBoostShiftKHz = 0;
     bool expectedPinActive = false;
     unsigned int expectedPinMaxMHz = 0;
+    bool expectedFlattenActive = false;
     bool hasCurvePoint[VF_NUM_POINTS] = {};
     unsigned int curvePointMHz[VF_NUM_POINTS] = {};
+    bool curvePointFromGpuOffset[VF_NUM_POINTS] = {};
+    bool curvePointCaptured[VF_NUM_POINTS] = {};
+    // Windows legacy mode clears prior curve points/locks whenever a new
+    // gpuOffset/curve request arrives; Linux merges retained lock/points.
+    bool legacyGpuOffsetReplacesLockAndPoints = false;
     bool hasFan = false;
     int fanMode = FAN_MODE_AUTO;
     int fanPercent = 0;
@@ -126,7 +133,8 @@ inline void ref_model_record_success(RefDomainState& m,
                                      const VirtualGpuDevice& gpu,
                                      const DesiredSettings& req,
                                      bool replaceIntent,
-                                     bool resetOc) {
+                                     bool resetOc,
+                                     bool legacyGpuOffsetReplacesLockAndPoints = false) {
     ++m.validOpsAccepted;
     if (replaceIntent) {
         const int att = m.validOpsAttempted;
@@ -135,13 +143,23 @@ inline void ref_model_record_success(RefDomainState& m,
         m.validOpsAttempted = att;
         m.validOpsAccepted = acc;
     }
+    m.legacyGpuOffsetReplacesLockAndPoints = legacyGpuOffsetReplacesLockAndPoints;
+    const bool clearLockAndPoints = resetOc ||
+        (legacyGpuOffsetReplacesLockAndPoints && !replaceIntent &&
+         (req.hasGpuOffset || req.hasLock));
     if (resetOc) {
         m.hasGpuOffset = false; m.gpuOffsetMHz = 0; m.gpuOffsetExcludeLow = 0;
         m.scalarGpuExpectedMHz = 0; m.vfGpuExpectedMHz = 0;
+    }
+    if (clearLockAndPoints) {
         m.hasLock = false; m.lockMode = LOCK_MODE_NONE; m.lockCi = -1; m.lockMHz = 0;
+        m.lockBoostShiftKHz = 0;
         m.expectedPinActive = false; m.expectedPinMaxMHz = 0;
+        m.expectedFlattenActive = false;
         std::memset(m.hasCurvePoint, 0, sizeof(m.hasCurvePoint));
         std::memset(m.curvePointMHz, 0, sizeof(m.curvePointMHz));
+        std::memset(m.curvePointFromGpuOffset, 0, sizeof(m.curvePointFromGpuOffset));
+        std::memset(m.curvePointCaptured, 0, sizeof(m.curvePointCaptured));
     }
     m.active = true;
     m.uncertain = false;
@@ -155,10 +173,6 @@ inline void ref_model_record_success(RefDomainState& m,
         m.hasGpuOffset = true;
         m.gpuOffsetMHz = req.gpuOffsetMHz;
         m.gpuOffsetExcludeLow = req.gpuOffsetExcludeLowCount;
-        const bool inVf = !gpu.profile.separateNvmlGraphicsScalar ||
-                          req.gpuOffsetExcludeLowCount > 0 || req.hasLock;
-        m.scalarGpuExpectedMHz = inVf ? 0 : req.gpuOffsetMHz;
-        m.vfGpuExpectedMHz = inVf ? req.gpuOffsetMHz : 0;
     }
     if (req.hasMemOffset) {
         m.hasMemOffset = true;
@@ -173,19 +187,31 @@ inline void ref_model_record_success(RefDomainState& m,
         if (mw > (long long)gpu.profile.powerMaxMw) mw = gpu.profile.powerMaxMw;
         m.powerMw = (int)mw;
     }
+    bool anyCurvePoint = false;
     for (int ci = 0; ci < VF_NUM_POINTS; ++ci) {
         if (req.hasCurvePoint[ci]) {
             m.hasCurvePoint[ci] = true;
             m.curvePointMHz[ci] = req.curvePointMHz[ci];
+            m.curvePointFromGpuOffset[ci] = (req.curvePointFromGpuOffset[ci] != 0);
+            m.curvePointCaptured[ci] = (req.curvePointCaptured[ci] != 0);
         }
+        anyCurvePoint |= m.hasCurvePoint[ci];
     }
     if (req.hasLock) {
         m.hasLock = (req.lockMode != LOCK_MODE_NONE);
         m.lockMode = req.lockMode;
         m.lockCi = req.lockCi;
         m.lockMHz = req.lockMHz;
+        m.lockBoostShiftKHz = gpu.compute_thermal_boost_shift_khz();
         m.expectedPinActive = (req.lockMode == LOCK_MODE_HARD && gpu.profile.supportsHardPin);
         m.expectedPinMaxMHz = m.expectedPinActive ? req.lockMHz : 0u;
+        m.expectedFlattenActive = (req.lockMode == LOCK_MODE_FLATTEN && req.lockMHz > 0);
+    }
+    if (m.hasGpuOffset) {
+        const bool inVf = !gpu.profile.separateNvmlGraphicsScalar ||
+                          m.gpuOffsetExcludeLow > 0 || m.hasLock || anyCurvePoint;
+        m.scalarGpuExpectedMHz = inVf ? 0 : m.gpuOffsetMHz;
+        m.vfGpuExpectedMHz = inVf ? m.gpuOffsetMHz : 0;
     }
     if (req.hasFan && gpu.profile.fanCount > 0 && !gpu.profile.fanCountRefused) {
         m.hasFan = true;
@@ -364,8 +390,62 @@ inline bool ref_verify_successful_apply(const VirtualGpuDevice& gpu,
                                         SimViolation& out,
                                         const RefDomainState* priorState = nullptr,
                                         const int* preApplyOffsetsMHz = nullptr,
-                                        bool resetOc = false) {
+                                        bool resetOc = false,
+                                        bool legacyGpuOffsetReplacesLockAndPoints = false) {
     const RefApplyExpectation exp = ref_compute_expectation(gpu, req, priorState);
+    const bool replacesProfile = (req.applicationScope == DESIRED_SCOPE_REPLACE_PROFILE);
+    const bool winLegacy = legacyGpuOffsetReplacesLockAndPoints ||
+        (priorState && priorState->legacyGpuOffsetReplacesLockAndPoints);
+    const bool priorRetainsLockAndPoints = priorState && priorState->active &&
+        !resetOc && !req.resetOcBeforeApply && !replacesProfile &&
+        !(winLegacy &&
+          req.applicationScope == DESIRED_SCOPE_LEGACY &&
+          (req.hasGpuOffset || req.hasLock));
+    const bool priorHwTrusted = priorState && priorState->active && !priorState->uncertain;
+    const bool retainedLock = priorRetainsLockAndPoints && !req.hasLock &&
+        priorState->hasLock &&
+        (priorState->lockMode == LOCK_MODE_FLATTEN || priorState->lockMode == LOCK_MODE_HARD) &&
+        priorState->lockCi >= 0 && priorState->lockMHz > 0;
+    const int effLockMode = req.hasLock ? (int)req.lockMode
+        : (retainedLock ? priorState->lockMode : LOCK_MODE_NONE);
+    const int effLockCi = req.hasLock ? req.lockCi
+        : (retainedLock ? priorState->lockCi : -1);
+    const unsigned int effLockMHz = req.hasLock ? req.lockMHz
+        : (retainedLock ? priorState->lockMHz : 0u);
+    bool effHasExplicit[VF_NUM_POINTS] = {};
+    unsigned int effExplicitMHz[VF_NUM_POINTS] = {};
+    bool effExplicitAbs[VF_NUM_POINTS] = {};
+    bool anyEffectiveExplicit = false;
+    for (int ci = 0; ci < VF_NUM_POINTS; ++ci) {
+        if (req.hasCurvePoint[ci]) {
+            effHasExplicit[ci] = true;
+            effExplicitMHz[ci] = req.curvePointMHz[ci];
+            effExplicitAbs[ci] = !req.curvePointFromGpuOffset[ci] && !req.curvePointCaptured[ci];
+            anyEffectiveExplicit = true;
+        } else if (priorRetainsLockAndPoints && priorState->hasCurvePoint[ci]) {
+            effHasExplicit[ci] = true;
+            effExplicitMHz[ci] = priorState->curvePointMHz[ci];
+            effExplicitAbs[ci] = !priorState->curvePointFromGpuOffset[ci] &&
+                                 !priorState->curvePointCaptured[ci];
+            anyEffectiveExplicit = true;
+        }
+    }
+    const bool windowsLegacyScalarWithLock = winLegacy &&
+        req.applicationScope == DESIRED_SCOPE_LEGACY &&
+        req.gpuOffsetExcludeLowCount == 0 && !anyEffectiveExplicit;
+    const bool expectComposedGpuInVf = !gpu.profile.separateNvmlGraphicsScalar ||
+        req.gpuOffsetExcludeLowCount > 0 ||
+        (!windowsLegacyScalarWithLock &&
+         (effLockMode == LOCK_MODE_FLATTEN || effLockMode == LOCK_MODE_HARD)) ||
+        anyEffectiveExplicit;
+    const int upperBoundCi =
+        ((effLockMode == LOCK_MODE_FLATTEN || effLockMode == LOCK_MODE_HARD) &&
+         effLockCi >= 0 && effLockCi < gpu.profile.pointCount)
+            ? effLockCi : gpu.profile.pointCount;
+    const int binTol = (int)(gpu.profile.boostBinStepKHz / 1000u) + 5;
+    const unsigned int binTolKHz = gpu.profile.boostBinStepKHz + 5000u;
+    VFCurvePoint liveCurve[VF_NUM_POINTS]{};
+    gpu.evaluate_live_curve(liveCurve, nullptr, nullptr);
     if (exp.checkMem) {
         const int actual = gpu.profile.modernClockOffsetsApi
             ? gpu.scalarMemOffsetP0EffMHz : gpu.scalarMemOffsetGlobalEffMHz;
@@ -374,6 +454,17 @@ inline bool ref_verify_successful_apply(const VirtualGpuDevice& gpu,
             std::snprintf(buf, sizeof(buf),
                           "ref mismatch mem offset: actual=%d effMHz expected=%d effMHz",
                           actual, exp.memEffMHz);
+            out.fail(15550, buf, ctx);
+            return false;
+        }
+    } else if (priorHwTrusted && priorState->hasMemOffset && !replacesProfile) {
+        const int actual = gpu.profile.modernClockOffsetsApi
+            ? gpu.scalarMemOffsetP0EffMHz : gpu.scalarMemOffsetGlobalEffMHz;
+        if (actual < priorState->memEffMHz - 4 || actual > priorState->memEffMHz + 4) {
+            char buf[256] = {};
+            std::snprintf(buf, sizeof(buf),
+                          "ref untouched mem clobbered: actual=%d effMHz expected=%d effMHz",
+                          actual, priorState->memEffMHz);
             out.fail(15550, buf, ctx);
             return false;
         }
@@ -390,14 +481,27 @@ inline bool ref_verify_successful_apply(const VirtualGpuDevice& gpu,
             out.fail(15551, buf, ctx);
             return false;
         }
+    } else if (priorHwTrusted && priorState->hasPowerLimit &&
+               gpu.profile.powerSupported && !replacesProfile) {
+        const int diff = (int)gpu.powerLimitMw - priorState->powerMw;
+        const int tol = priorState->powerMw / 66 + 1500;
+        if (diff > tol || diff < -tol) {
+            char buf[256] = {};
+            std::snprintf(buf, sizeof(buf),
+                          "ref untouched power clobbered: actual=%u mW expected=%d mW",
+                          gpu.powerLimitMw, priorState->powerMw);
+            out.fail(15551, buf, ctx);
+            return false;
+        }
     }
-    if (exp.checkLockPin) {
-        if (!gpu.pinActive || gpu.pinMaxMHz + 20u < exp.expectedPinMHz ||
-            gpu.pinMaxMHz > exp.expectedPinMHz + 20u) {
+    if (effLockMode == LOCK_MODE_HARD && gpu.profile.supportsHardPin && effLockMHz > 0 &&
+        (req.hasLock || (priorHwTrusted && priorState->expectedPinActive))) {
+        if (!gpu.pinActive || gpu.pinMaxMHz + 20u < effLockMHz ||
+            gpu.pinMaxMHz > effLockMHz + 20u) {
             char buf[256] = {};
             std::snprintf(buf, sizeof(buf),
                           "ref mismatch hard pin: active=%d max=%u MHz expected=%u MHz",
-                          gpu.pinActive ? 1 : 0, gpu.pinMaxMHz, exp.expectedPinMHz);
+                          gpu.pinActive ? 1 : 0, gpu.pinMaxMHz, effLockMHz);
             out.fail(15552, buf, ctx);
             return false;
         }
@@ -446,63 +550,30 @@ inline bool ref_verify_successful_apply(const VirtualGpuDevice& gpu,
             }
         }
     }
-    if (exp.checkGpuOff) {
-        const int binTol = (int)(gpu.profile.boostBinStepKHz / 1000u) + 5;
-        const bool preservedFlatten = priorState && !resetOc && !req.resetOcBeforeApply &&
-            req.applicationScope == DESIRED_SCOPE_LEGACY &&
-            priorState->hasLock &&
-            (priorState->lockMode == LOCK_MODE_FLATTEN || priorState->lockMode == LOCK_MODE_HARD) &&
-            priorState->lockCi >= 0;
-        const int upperBoundCi = preservedFlatten && priorState->lockCi < gpu.profile.pointCount
-            ? priorState->lockCi : gpu.profile.pointCount;
-        // Sample low, mid, and high active points (not just a single point).
-        const int startActive = req.gpuOffsetExcludeLowCount > 0 ? req.gpuOffsetExcludeLowCount : 12;
-        if (startActive < upperBoundCi) {
-            const int samplePts[3] = {
-                startActive,
-                startActive + (upperBoundCi - startActive) / 2,
-                upperBoundCi - 1
-            };
-            for (int si = 0; si < 3; ++si) {
-                const int ci = samplePts[si];
-                if (ci < 0 || ci >= gpu.profile.pointCount || ci >= upperBoundCi) continue;
-                if (gpu.profile.stockBaseKHz[ci] == 0) continue;
-                if (req.hasCurvePoint[ci] || (priorState && priorState->hasCurvePoint[ci])) continue;
-                const int actualOff = ref_effective_gpu_offset_mhz_at(gpu, ci);
-                if (actualOff < exp.expectedGpuOffMHz - binTol ||
-                    actualOff > exp.expectedGpuOffMHz + binTol) {
-                    char buf[256] = {};
-                    std::snprintf(buf, sizeof(buf),
-                                  "ref mismatch gpu offset at ci=%d: actual=%d MHz expected=%d MHz (scalar=%d tol=%d)",
-                                  ci, actualOff, exp.expectedGpuOffMHz,
-                                  gpu.active_scalar_gpu_offset_mhz(), binTol);
-                    out.fail(15556, buf, ctx);
-                    return false;
-                }
+    // Check EVERY populated editable VF point when GPU offset or explicit curve edits apply.
+    if (req.hasGpuOffset) {
+        if (gpu.profile.separateNvmlGraphicsScalar && expectComposedGpuInVf) {
+            if (gpu.active_scalar_gpu_offset_mhz() != 0) {
+                char buf[256] = {};
+                std::snprintf(buf, sizeof(buf),
+                              "ref composed-VF leaked nonzero NVML scalar: scalar=%d MHz (req=%d excl=%d lock=%d)",
+                              gpu.active_scalar_gpu_offset_mhz(), req.gpuOffsetMHz,
+                              req.gpuOffsetExcludeLowCount, effLockMode);
+                out.fail(15556, buf, ctx);
+                return false;
             }
-        }
-        // On split scalar/VF backends, a uniform scalar request (ANY sign:
-        // positive, zero, or negative) replacing an owned/non-explicit curve
-        // must leave ZERO residual VF delta across every populated editable
-        // point outside any preserved FLATTEN tail or explicit curve point.
-        if (gpu.profile.separateNvmlGraphicsScalar &&
-            req.gpuOffsetExcludeLowCount == 0 && gpu.profile.pointCount > 4) {
+        } else if (gpu.profile.separateNvmlGraphicsScalar && !expectComposedGpuInVf) {
             const bool canVerifyFullClear = resetOc || req.resetOcBeforeApply ||
-                (priorState && priorState->active) ||
-                req.gpuOffsetMHz > 0;
+                (priorState && priorState->active) || req.gpuOffsetMHz > 0;
             if (canVerifyFullClear) {
                 for (int ci = 0; ci < upperBoundCi; ++ci) {
                     if (gpu.profile.stockBaseKHz[ci] == 0) continue;
-                    if (req.hasCurvePoint[ci]) continue;
-                    if (priorState && priorState->hasCurvePoint[ci] &&
-                        req.applicationScope != DESIRED_SCOPE_REPLACE_PROFILE) continue;
+                    if (effHasExplicit[ci]) continue;
                     const int vfKHz = vf_graphics_offset_khz(
                         gpu.profile.backend, gpu.rawControlDelta[ci]);
-                    // When priorState is absent and incoming scalar > 0, forbid any positive residual.
                     const bool badResidual = (resetOc || req.resetOcBeforeApply ||
                         (priorState && priorState->active))
-                        ? (vfKHz != 0)
-                        : (vfKHz > 0);
+                        ? (vfKHz != 0) : (vfKHz > 0);
                     if (badResidual) {
                         char buf[256] = {};
                         std::snprintf(buf, sizeof(buf),
@@ -514,29 +585,43 @@ inline bool ref_verify_successful_apply(const VirtualGpuDevice& gpu,
                 }
             }
         }
-        // Verify excluded prefix points according to ownership contract (Finding F):
-        // - With resetOc OR trusted prior owned intent: excluded points must be 0 MHz
-        //   (unless owned by a preserved explicit curve point or FLATTEN tail).
-        // - Without resetOc AND without trusted prior intent (e.g. post-crash restart):
-        //   excluded points must remain untouched at preApplyOffsetsMHz (unowned/external).
+        const int boostKHz = gpu.compute_thermal_boost_shift_khz();
+        for (int ci = req.gpuOffsetExcludeLowCount; ci < upperBoundCi; ++ci) {
+            if (gpu.profile.stockBaseKHz[ci] == 0) continue;
+            if (effHasExplicit[ci]) continue;
+            // Skip points clamped at hardware minimum clock (135 MHz).
+            const int ptBoost = gpu.profile.baseVoltUv[ci] >= gpu.profile.boostShiftMinVoltUv
+                ? boostKHz : 0;
+            const long long expectedFloorCheck =
+                (long long)gpu.profile.stockBaseKHz[ci] + ptBoost +
+                (long long)req.gpuOffsetMHz * 1000LL;
+            if (expectedFloorCheck < 135000LL) continue;
+            // Skip points covered by a higher explicit neighbor floor earlier in the curve.
+            if (ci > 0 && effHasExplicit[ci - 1] &&
+                liveCurve[ci - 1].freq_kHz > (unsigned int)expectedFloorCheck) continue;
+            const int actualOff = ref_effective_gpu_offset_mhz_at(gpu, ci);
+            if (actualOff < req.gpuOffsetMHz - binTol ||
+                actualOff > req.gpuOffsetMHz + binTol) {
+                char buf[256] = {};
+                std::snprintf(buf, sizeof(buf),
+                              "ref mismatch gpu offset at ci=%d: actual=%d MHz expected=%d MHz (scalar=%d tol=%d)",
+                              ci, actualOff, req.gpuOffsetMHz,
+                              gpu.active_scalar_gpu_offset_mhz(), binTol);
+                out.fail(15556, buf, ctx);
+                return false;
+            }
+        }
+        // Verify excluded prefix points according to ownership contract (Finding D/F).
         if (req.gpuOffsetExcludeLowCount > 0 &&
             req.gpuOffsetExcludeLowCount < gpu.profile.pointCount) {
-            // When priorState->active is true (including Linux stateUncertain
-            // after a persistence-only failure that retained activeDesired),
-            // the backend still owns priorState->hasGpuOffset and clears
-            // newly excluded points. Only lost ownership (priorState->active
-            // == false, e.g. post-crash restart) leaves them unowned.
             const bool priorOwned = priorState && priorState->active &&
                 priorState->hasGpuOffset;
             for (int lowCi = 0; lowCi < req.gpuOffsetExcludeLowCount; ++lowCi) {
                 if (lowCi >= upperBoundCi) break;
                 if (gpu.profile.stockBaseKHz[lowCi] == 0) continue;
-                if (req.hasCurvePoint[lowCi] || (priorState && priorState->hasCurvePoint[lowCi])) continue;
+                if (effHasExplicit[lowCi]) continue;
                 const int lowOff = ref_effective_gpu_offset_mhz_at(gpu, lowCi);
-                // Only points at or above the previously owned exclude-low
-                // cutoff were written by priorState; lower points may carry
-                // unowned/pre-crash offsets and must stay at preApplyOffsetsMHz.
-                const bool expectZeroed = resetOc || req.resetOcBeforeApply ||
+                const bool expectZeroed = resetOc || req.resetOcBeforeApply || replacesProfile ||
                     (priorOwned && lowCi >= priorState->gpuOffsetExcludeLow);
                 if (expectZeroed) {
                     if (lowOff > binTol || lowOff < -binTol) {
@@ -561,19 +646,49 @@ inline bool ref_verify_successful_apply(const VirtualGpuDevice& gpu,
             }
         }
     }
-    // Check full FLATTEN tail plateau ceiling when a FLATTEN lock is active.
-    if (req.hasLock && req.lockMode == LOCK_MODE_FLATTEN &&
-        req.lockCi >= 0 && req.lockMHz > 0) {
-        VFCurvePoint live[VF_NUM_POINTS]{};
-        gpu.evaluate_live_curve(live, nullptr, nullptr);
-        const unsigned int binTolKHz = gpu.profile.boostBinStepKHz + 5000u;
-        const unsigned int maxTailKHz = req.lockMHz * 1000u + binTolKHz;
-        for (int ci = req.lockCi; ci < gpu.profile.pointCount; ++ci) {
-            if (live[ci].freq_kHz > maxTailKHz) {
+    // Verify EVERY requested or retained explicit absolute-frequency VF point (Finding B/I).
+    if (anyEffectiveExplicit && (req.hasGpuOffset || service_desired_has_curve_point(&req))) {
+        for (int ci = 0; ci < upperBoundCi; ++ci) {
+            if (!effHasExplicit[ci] || !effExplicitAbs[ci]) continue;
+            if (gpu.profile.stockBaseKHz[ci] == 0) continue;
+            const unsigned int targetKHz = effExplicitMHz[ci] * 1000u;
+            if (liveCurve[ci].freq_kHz + binTolKHz < targetKHz ||
+                liveCurve[ci].freq_kHz > targetKHz + binTolKHz) {
                 char buf[256] = {};
                 std::snprintf(buf, sizeof(buf),
-                              "ref flatten tail exceeded target at ci=%d: live=%u kHz > max=%u kHz",
-                              ci, live[ci].freq_kHz, maxTailKHz);
+                              "ref explicit VF point mismatch at ci=%d: live=%u kHz target=%u kHz (scalar=%d)",
+                              ci, liveCurve[ci].freq_kHz, targetKHz,
+                              gpu.active_scalar_gpu_offset_mhz());
+                out.fail(15556, buf, ctx);
+                return false;
+            }
+        }
+    }
+    // Check full FLATTEN tail plateau ceiling for BOTH incoming AND retained locks (Finding A/I).
+    // When a graphics Apply runs (req.hasLock || req.hasGpuOffset), enforce the
+    // exact target ceiling with zero thermal allowance. On sparse non-graphics
+    // Applies (e.g. fan-only), allow only the GPU's positive thermal-boost
+    // shift since the lock was written (physical driver behavior as a GPU cools).
+    if (effLockMode == LOCK_MODE_FLATTEN && effLockCi >= 0 && effLockMHz > 0 &&
+        (req.hasLock || req.hasGpuOffset || (priorHwTrusted && priorState->expectedFlattenActive))) {
+        unsigned int thermalShiftKHz = 0u;
+        if (!req.hasLock && !req.hasGpuOffset && priorState) {
+            const int curBoost = gpu.compute_thermal_boost_shift_khz();
+            if (curBoost > priorState->lockBoostShiftKHz) {
+                thermalShiftKHz = (unsigned int)(curBoost - priorState->lockBoostShiftKHz);
+                if (gpu.profile.boostBinStepKHz > 0) {
+                    const unsigned int step = gpu.profile.boostBinStepKHz;
+                    thermalShiftKHz = ((thermalShiftKHz + step - 1u) / step) * step;
+                }
+            }
+        }
+        const unsigned int maxTailKHz = effLockMHz * 1000u + binTolKHz + thermalShiftKHz;
+        for (int ci = effLockCi; ci < gpu.profile.pointCount; ++ci) {
+            if (liveCurve[ci].freq_kHz > maxTailKHz) {
+                char buf[256] = {};
+                std::snprintf(buf, sizeof(buf),
+                              "ref flatten tail exceeded target at ci=%d: live=%u kHz > max=%u kHz (retained=%d)",
+                              ci, liveCurve[ci].freq_kHz, maxTailKHz, retainedLock ? 1 : 0);
                 out.fail(15556, buf, ctx);
                 return false;
             }

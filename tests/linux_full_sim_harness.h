@@ -818,9 +818,12 @@ struct SimDaemonHost {
             ctl.activeDesired.fanAuto != 0);
         const bool curveActive = runtimeActive && ctl.activeDesired.fanMode == FAN_MODE_CURVE;
         const bool fixedActive = runtimeActive && ctl.activeDesired.fanMode == FAN_MODE_FIXED;
+        const bool markerMatchesSelected = ctl.fanOwnershipMarkerCommitted &&
+            (!ctl.fanOwnershipRecord.targetGpu.valid ||
+             linux_gpu_identity_matches(&ctl.fanOwnershipRecord.targetGpu, &ctl.gpu.selectedGpu));
         const bool emergencyOwnershipValid =
-            ctl.hasActiveDesired && intentMatches &&
-            ctl.activeDesired.hasFan && ctl.activeDesired.fanMode == FAN_MODE_FIXED &&
+            markerMatchesSelected &&
+            snap.snapshot.activeFanMode == FAN_MODE_FIXED &&
             snap.snapshot.fanFault.kind != SERVICE_FAN_FAULT_NONE &&
             snap.snapshot.fanFault.handback != SERVICE_FAN_HANDBACK_DRIVER_AUTO;
         const bool isSelectedPhysical = ctl.gpu.selectedGpu.valid

@@ -591,15 +591,26 @@ inline int run_suite_8_random_walk(SimServiceHost& host) {
 
     const bool extended = std::getenv("GC_SIM_EXTENDED") != nullptr &&
                           std::getenv("GC_SIM_EXTENDED")[0] == '1';
-    const unsigned int seedStart = std::getenv("GC_SIM_SEED")
-        ? (unsigned int)std::strtoul(std::getenv("GC_SIM_SEED"), nullptr, 10) : 1u;
-    const unsigned int seedEnd = std::getenv("GC_SIM_SEED")
-        ? seedStart : (extended ? 160u : 40u);
+    const bool progress = std::getenv("GC_SIM_PROGRESS") != nullptr &&
+                          std::getenv("GC_SIM_PROGRESS")[0] == '1';
+    const unsigned int seedStart = std::getenv("GC_SIM_SEED_START")
+        ? (unsigned int)std::strtoul(std::getenv("GC_SIM_SEED_START"), nullptr, 10)
+        : (std::getenv("GC_SIM_SEED")
+            ? (unsigned int)std::strtoul(std::getenv("GC_SIM_SEED"), nullptr, 10) : 1u);
+    const unsigned int seedEnd = std::getenv("GC_SIM_SEED_END")
+        ? (unsigned int)std::strtoul(std::getenv("GC_SIM_SEED_END"), nullptr, 10)
+        : (std::getenv("GC_SIM_SEED")
+            ? seedStart : (extended ? 160u : 40u));
     const int maxSteps = std::getenv("GC_SIM_STEPS")
         ? (int)std::strtol(std::getenv("GC_SIM_STEPS"), nullptr, 10)
         : (extended ? 120 : 60);
+    const unsigned long long walkStartMs = pl_monotonic_ms();
 
     for (unsigned int seed = seedStart; seed <= seedEnd; ++seed) {
+        if (progress && ((seed - seedStart) % 10u == 0u || seed == seedEnd)) {
+            std::fprintf(stderr, "WIN_SIM_PROGRESS seed=%u/%u elapsedMs=%llu\n",
+                         seed, seedEnd, pl_monotonic_ms() - walkStartMs);
+        }
         unsigned int rng = seed * 0x9E3779B9u + 0xA5A55A5Au;
         const int gi = (int)(win_xorshift32(rng) % 6u);
         host.reset_all();
@@ -720,14 +731,14 @@ inline int run_suite_8_random_walk(SimServiceHost& host) {
                         if (knownGfx) ++walkStats.graphicsOpsAccepted;
                         const gc_sim::RefDomainState prevRefModel = refModel;
                         gc_sim::ref_model_record_success(
-                            refModel, host.world.gpus[0], d, false, false);
+                            refModel, host.world.gpus[0], d, false, false, true);
                         --refModel.validOpsAccepted; // avoid double-counting inside record_success
                         gc_sim::SimViolation rv{};
                         char rctx[96] = {};
                         std::snprintf(rctx, sizeof(rctx), "win-rw-ref-s%u-st%d", seed, step);
                         if (!gc_sim::ref_verify_successful_apply(
                                 host.world.gpus[0], d, ar.snapshot, rctx, rv,
-                                &prevRefModel, preOffMHz, false)) {
+                                &prevRefModel, preOffMHz, false, true)) {
                             std::fprintf(stderr, "WIN_FULL_SIM REF FAIL [%d]: %s\n", rv.code, rv.detail);
                             return rv.code;
                         }
@@ -767,8 +778,29 @@ inline int run_suite_8_random_walk(SimServiceHost& host) {
                 host.step_time(6000ull);
             } else if (act == 7u) {
                 const int wakeTemp = 24 + (int)(win_xorshift32(rng) % 30u);
+                struct ReplaySeen { bool pwr = false; bool mem = false; bool pin = false; } replaySeen{};
+                host.world.faultScheduler.onBoundaryCtx = &replaySeen;
+                host.world.faultScheduler.onBoundary = [](const char* api, int, int, void* p) {
+                    if (!api) return;
+                    auto* s = static_cast<ReplaySeen*>(p);
+                    if (std::strcmp(api, "nvmlDeviceSetPowerManagementLimit") == 0) s->pwr = true;
+                    else if (std::strcmp(api, "nvmlDeviceSetClockOffsets(MEM)") == 0) s->mem = true;
+                    else if (std::strcmp(api, "nvmlDeviceSetGpuLockedClocks") == 0) s->pin = true;
+                };
                 host.suspend_and_resume(30000ull, wakeTemp, true);
-                if (!g_serviceHasActiveDesired) gc_sim::ref_model_reset(refModel);
+                host.world.faultScheduler.onBoundary = nullptr;
+                host.world.faultScheduler.onBoundaryCtx = nullptr;
+                if (!g_serviceHasActiveDesired) {
+                    gc_sim::ref_model_reset(refModel);
+                } else {
+                    if (!replaySeen.pwr) refModel.hasPowerLimit = false;
+                    if (!replaySeen.mem) refModel.hasMemOffset = false;
+                    if (!replaySeen.pin) {
+                        refModel.expectedPinActive = false;
+                        refModel.expectedFlattenActive = false;
+                    }
+                    if (!replaySeen.pwr && !replaySeen.mem && !replaySeen.pin) refModel.uncertain = true;
+                }
             } else if (act == 8u) {
                 ServiceClientIdentity stdC{};
                 host.fill_caller_from_slot(stdC, SimServiceHost::kSlotStdC, 6000 + step);

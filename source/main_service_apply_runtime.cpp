@@ -156,6 +156,7 @@ static bool service_apply_desired_settings(const DesiredSettings* desired, bool 
     set_last_apply_phase("service apply: apply desired settings");
     bool hardwareWriteAttempted = false;
     g_app.fanMutationAttempted = false;
+    g_app.lastRollbackFanHandbackAutoVerified = false;
     g_app.lastRollbackFanHandbackIncomplete = false;
     g_app.lastRollbackFanHandbackOutcome = 0;
     g_app.lastRollbackFanHandbackSummary[0] = 0;

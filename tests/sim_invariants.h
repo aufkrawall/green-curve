@@ -252,7 +252,7 @@ inline bool oracle_check_fan_truthfulness(bool hasActiveDesired,
         return false;
     }
     const int expectedMode = intentCurve ? FAN_MODE_CURVE
-        : (intentFixed ? FAN_MODE_FIXED : FAN_MODE_AUTO);
+        : ((intentFixed || emergencyFaultHoldsIntent) ? FAN_MODE_FIXED : FAN_MODE_AUTO);
     if (snap.activeFanMode != expectedMode) {
         char buf[256] = {};
         std::snprintf(buf, sizeof(buf),

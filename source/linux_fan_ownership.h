@@ -153,6 +153,10 @@ static void daemon_fan_ownership_release_for_uncertain(LinuxGpuController& ctl, 
          report.summary[0] ? report.summary : (emergencySafe ? "emergency" : "failed"));
     if (autoOk) {
         daemon_fan_ownership_retire(ctl, why);
+        if (ctl.fanFault.kind == SERVICE_FAN_FAULT_REPEATED_FAILURES &&
+            ctl.fanFault.handback != SERVICE_FAN_HANDBACK_DRIVER_AUTO) {
+            ctl.fanFault = ServiceFanFault{};
+        }
     } else {
         char faultDetail[SERVICE_FAN_FAULT_DETAIL_CHARS] = {};
         snprintf(faultDetail, sizeof(faultDetail), "%s; %s",
@@ -187,6 +191,10 @@ static void daemon_enter_uncertain_after_fan_lockout(LinuxGpuController& ctl, co
     if (!ctl.fanOwnershipMarkerCommitted) return;
     if (autoOk) {
         daemon_fan_ownership_retire(ctl, why);
+        if (ctl.fanFault.kind == SERVICE_FAN_FAULT_REPEATED_FAILURES &&
+            ctl.fanFault.handback != SERVICE_FAN_HANDBACK_DRIVER_AUTO) {
+            ctl.fanFault = ServiceFanFault{};
+        }
     } else {
         dlog("daemon fan ownership: marker retained (%s); the driver did not "
              "take the fan back\n", why);

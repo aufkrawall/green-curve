@@ -481,6 +481,34 @@ LinuxMutationResult linux_backend_apply(LinuxGpuState* g, LinuxApplyCeilingTrans
     }
     const int graphicsRouteOverride = d && d->applicationScope != DESIRED_SCOPE_LEGACY
         ? (scopedPlan.graphicsOffsetViaVf ? 2 : 1) : 0;
+    DesiredSettings combinedGraphics{};
+    const bool retainedCurveIntent =
+        d && !d->resetOcBeforeApply &&
+        d->applicationScope == DESIRED_SCOPE_LEGACY &&
+        d->hasGpuOffset && desired_named_graphics_surface(*d) == 0 &&
+        committedIntent &&
+        ((committedIntent->hasLock && committedIntent->lockMode != LOCK_MODE_NONE &&
+          committedIntent->lockMHz > 0) ||
+         service_desired_has_curve_point(committedIntent));
+    if (retainedCurveIntent) {
+        // A legacy GPU-offset request that keeps a retained FLATTEN/HARD lock
+        // or retained explicit curve edits must compose the scalar into the VF
+        // curve alongside those retained constraints; routing it through the
+        // dedicated NVML scalar erases positive edits/anchors and lets the
+        // scalar lift retained lock ceilings or absolute point targets.
+        combinedGraphics = *d;
+        combinedGraphics.hasGpuOffset = committedIntent->hasGpuOffset;
+        combinedGraphics.gpuOffsetMHz = committedIntent->gpuOffsetMHz;
+        combinedGraphics.gpuOffsetExcludeLowCount = committedIntent->gpuOffsetExcludeLowCount;
+        desired_graphics_precision_copy(&combinedGraphics, *committedIntent);
+        for (int ci = 0; ci < VF_NUM_POINTS; ++ci)
+            desired_curve_point_copy(&combinedGraphics, committedIntent, ci);
+        service_scoped_copy_lock(&combinedGraphics, *committedIntent);
+        combinedGraphics.lockTracksAnchor = false;
+        d = &combinedGraphics;
+        lb_log("apply: composing legacy %+d MHz GPU offset into VF curve to preserve retained lock/explicit points\n",
+               d->gpuOffsetMHz);
+    }
     if (!linux_bind_previous_graphics_snapshot(g, d, previousIntent, committedIntent,
             &snapshot, preflight, sizeof(preflight)) ||
         !linux_bind_graphics_snapshot(g, d, &snapshot, preflight, sizeof(preflight))) {
@@ -597,6 +625,41 @@ LinuxMutationResult linux_backend_apply(LinuxGpuState* g, LinuxApplyCeilingTrans
             "Cannot apply %+d MHz GPU offset over an active selective VF offset"
             " because the VF curve cannot be read and cleared safely. Nothing was changed.",
             d->gpuOffsetMHz);
+        return mutation;
+    }
+    // Pre-write refusal when trusted ownership is absent (e.g. after crash and
+    // restart) and a non-resetting uniform scalar conflicts with live residual
+    // VF offsets. Never silently wipe unknown edits or report success with a
+    // different effective clock offset than requested.
+    if (!d->resetOcBeforeApply && d->applicationScope != DESIRED_SCOPE_REPLACE_PROFILE &&
+        d->hasGpuOffset && d->gpuOffsetExcludeLowCount == 0 &&
+        !curveBuild.composedGpuOffset && desired_named_graphics_surface(*d) == 0 &&
+        (!previousIntent || !previousIntent->hasGpuOffset) &&
+        snapshot.curveValid && liveCurveShaped) {
+        LinuxMutationResult mutation = {};
+        if (result) gc_snprintf(result, resultSize,
+            "Cannot apply %+d MHz GPU offset over existing unowned VF curve offsets"
+            " without resetting the OC baseline first; reset OC or use reset-before-Apply."
+            " Nothing was changed.", d->gpuOffsetMHz);
+        lb_log("apply: refused non-resetting %+d MHz scalar over unowned live VF offsets\n",
+               d->gpuOffsetMHz);
+        return mutation;
+    }
+    // Pre-write refusal when trusted ownership is absent and a non-resetting
+    // selective VF offset would have to zero a live unowned NVML graphics
+    // scalar, silently changing excluded points.
+    if (!d->resetOcBeforeApply && d->applicationScope != DESIRED_SCOPE_REPLACE_PROFILE &&
+        d->hasGpuOffset && d->gpuOffsetExcludeLowCount > 0 &&
+        curveBuild.composedGpuOffset && clearStaleGpuOffset &&
+        (!previousIntent || !previousIntent->hasGpuOffset)) {
+        LinuxMutationResult mutation = {};
+        if (result) gc_snprintf(result, resultSize,
+            "Cannot apply selective %+d MHz GPU offset (excluding %d low point(s)) over an"
+            " unowned %+d MHz GPU offset without resetting the OC baseline first; reset OC"
+            " or use reset-before-Apply. Nothing was changed.",
+            d->gpuOffsetMHz, d->gpuOffsetExcludeLowCount, snapshot.gpuOffsetMHz);
+        lb_log("apply: refused non-resetting selective %+d MHz (excl=%d) over unowned scalar %+d MHz\n",
+               d->gpuOffsetMHz, d->gpuOffsetExcludeLowCount, snapshot.gpuOffsetMHz);
         return mutation;
     }
     if (cleanupPointCount > 0) {

@@ -14,6 +14,7 @@
 static bool service_release_owned_fan_on_write_failure(const char* origin) {
     const bool running = g_app.fanCurveRuntimeActive || g_app.fanFixedRuntimeActive;
     const bool ownedNonAuto = service_owned_fan_is_non_auto();
+    const bool rollbackAuto = g_app.lastRollbackFanHandbackAutoVerified;
     const bool rollbackIncomplete = g_app.lastRollbackFanHandbackIncomplete;
     const bool mutated = g_app.fanMutationAttempted;
     const char* where = (origin && origin[0]) ? origin : "failed apply";
@@ -28,25 +29,23 @@ static bool service_release_owned_fan_on_write_failure(const char* origin) {
         g_app.lastRollbackFanHandbackSummary[0] = 0;
         stop_fan_curve_runtime();
     } else {
-        if (!running && !ownedNonAuto && !mutated) return false;
-        if (g_app.deviceRemoved || nvml_crash_recovery_active()) {
+        if (!rollbackAuto && !running && !ownedNonAuto && !mutated) return false;
+        if (!rollbackAuto && (g_app.deviceRemoved || nvml_crash_recovery_active())) {
             debug_log("apply failure fan handback: skipping NVML release during %s (deviceRemoved=%d crashRecovery=%d)\n",
                 where, g_app.deviceRemoved ? 1 : 0, nvml_crash_recovery_active() ? 1 : 0);
             return false;
         }
         // Keep recovery NVML calls under the hardware wedge watchdog even with no worker.
-        ServiceHardwareWorkScope hardwareWork("failed-apply fan handback");
-        FanEmergencyHandbackReport report = {}; char fanDetail[192] = {};
-        const bool autoVerified = nvml_emergency_fan_handback(&report, fanDetail, sizeof(fanDetail));
+        FanEmergencyHandbackReport report = {}; char fanDetail[192] = {}; bool autoVerified = rollbackAuto;
+        if (rollbackAuto) { g_app.lastRollbackFanHandbackAutoVerified = false; }
+        else { ServiceHardwareWorkScope hardwareWork("failed-apply fan handback"); autoVerified = nvml_emergency_fan_handback(&report, fanDetail, sizeof(fanDetail)); }
         stop_fan_curve_runtime();
         if (autoVerified) {
             g_app.fanMutationAttempted = false;
-            EnterCriticalSection(&g_appLock);
-            g_app.activeFanMode = FAN_MODE_AUTO; g_app.activeFanFixedPercent = 0;
-            LeaveCriticalSection(&g_appLock);
+            service_fan_fault_clear_stale_handback(where);
+            EnterCriticalSection(&g_appLock); g_app.activeFanMode = FAN_MODE_AUTO; g_app.activeFanFixedPercent = 0; LeaveCriticalSection(&g_appLock);
             populate_control_state(&g_serviceControlState); g_serviceControlStateValid = true;
-            debug_log("apply failure fan handback: returned owned manual fan to driver Auto (%s; %s)\n",
-                where, fanDetail[0] ? fanDetail : "verified");
+            debug_log("apply failure fan handback: %s (%s; %s)\n", rollbackAuto ? "reused verified rollback Auto" : "returned owned manual fan to driver Auto", where, fanDetail[0] ? fanDetail : "verified");
             return false;
         }
         outcome = report.outcome;

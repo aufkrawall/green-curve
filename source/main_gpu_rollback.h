@@ -80,6 +80,7 @@ static ApplyRecoveryResult rollback_to_safe_defaults() {
             g_app.activeFanMode = FAN_MODE_AUTO;
             g_app.activeFanFixedPercent = 0;
             g_app.fanMutationAttempted = false;
+            g_app.lastRollbackFanHandbackAutoVerified = true;
             g_app.lastRollbackFanHandbackIncomplete = false;
             g_app.lastRollbackFanHandbackOutcome = 0;
             g_app.lastRollbackFanHandbackSummary[0] = 0;

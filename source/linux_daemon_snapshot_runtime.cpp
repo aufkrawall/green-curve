@@ -175,6 +175,13 @@ static void populate_snapshot(LinuxGpuController& ctl, ServiceSnapshot* s, Contr
         ctl.activeDesired.fanAuto != 0);
     const bool intentOwnsSelectedFan = intentMatchesSelected &&
         !ctl.stateUncertain && ctl.activeDesired.hasFan != 0;
+    const bool markerMatchesSelected = ctl.fanOwnershipMarkerCommitted &&
+        (!ctl.fanOwnershipRecord.targetGpu.valid ||
+         linux_gpu_identity_matches(&ctl.fanOwnershipRecord.targetGpu, &ctl.gpu.selectedGpu));
+    const bool emergencyMarkerActive = markerMatchesSelected &&
+        !intentOwnsSelectedFan &&
+        ctl.fanFault.kind != SERVICE_FAN_FAULT_NONE &&
+        ctl.fanFault.handback != SERVICE_FAN_HANDBACK_DRIVER_AUTO;
     if (ctl.hasActiveDesired) {
         s->hasLock = ctl.activeDesired.hasLock;
         s->lockCi = ctl.activeDesired.lockCi;
@@ -186,16 +193,30 @@ static void populate_snapshot(LinuxGpuController& ctl, ServiceSnapshot* s, Contr
             ctl.activeDesired.gpuOffsetExcludeLowCount;
         s->lastApplyUsedGpuOffset = ctl.activeDesired.hasGpuOffset;
         // An unclaimed, uncertain, or other-GPU fan is not driven by the
-        // worker (fan_intent_policy.h); the runtime flags agree with the worker.
+        // worker (fan_intent_policy.h); when emergency/unresolved manual
+        // ownership holds the fan, never report unqualified AUTO.
         s->activeFanMode = fan_owned_intent_mode(intentOwnsSelectedFan,
             ctl.activeDesired.fanMode, ctl.activeDesired.fanAuto != 0);
+        if (emergencyMarkerActive) s->activeFanMode = FAN_MODE_FIXED;
         s->activeFanFixedPercent = intentOwnsSelectedFan
-            ? ctl.activeDesired.fanPercent : 0;
+            ? ctl.activeDesired.fanPercent
+            : ((emergencyMarkerActive &&
+                ctl.fanFault.handback == SERVICE_FAN_HANDBACK_EMERGENCY_MAX)
+                ? (ctl.gpu.fanRangeKnown ? (int)ctl.gpu.fanMaxPct : FAN_RUNTIME_EMERGENCY_PERCENT)
+                : 0);
         s->activeFanCurve = ctl.activeDesired.fanCurve;
-        s->fanCurveRuntimeActive = fanRuntimeActive &&
+        s->fanCurveRuntimeActive = fanRuntimeActive && !emergencyMarkerActive &&
                                    s->activeFanMode == FAN_MODE_CURVE;
-        s->fanFixedRuntimeActive = fanRuntimeActive &&
+        s->fanFixedRuntimeActive = fanRuntimeActive && !emergencyMarkerActive &&
                                    s->activeFanMode == FAN_MODE_FIXED;
+    } else if (emergencyMarkerActive) {
+        s->activeFanMode = FAN_MODE_FIXED;
+        s->activeFanFixedPercent =
+            ctl.fanFault.handback == SERVICE_FAN_HANDBACK_EMERGENCY_MAX
+                ? (ctl.gpu.fanRangeKnown ? (int)ctl.gpu.fanMaxPct : FAN_RUNTIME_EMERGENCY_PERCENT)
+                : 0;
+        s->fanCurveRuntimeActive = false;
+        s->fanFixedRuntimeActive = false;
     }
 
     if (!control) return;

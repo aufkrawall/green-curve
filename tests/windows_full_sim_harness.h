@@ -277,6 +277,8 @@ struct SimServiceHost {
         g_serviceSelectedGpuRemoved = 0;
         g_serviceOperationTracker = ServiceOperationTracker{};
         g_serviceOperationTrackerLoaded = false;
+        g_serviceFanFault = ServiceFanFault{};
+        g_serviceFanFaultSerial = 0;
         g_sharedBankContentTrusted = 1;
         s_vfTailFloorLoadedFrom[0] = 0;
         gc_pipe_dispatch::service_admission_table().reset(world.monotonicMs);

@@ -19,7 +19,7 @@ int main() {
 #include "test_exit_status.h"
 
 int main() {
-    win_sim::SimServiceHost host{};
+    static win_sim::SimServiceHost host{};
     int rc = 0;
 
     if ((rc = win_sim::run_suite_1_generations(host)) != 0) goto done;

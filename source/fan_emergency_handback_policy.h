@@ -71,6 +71,8 @@ struct FanEmergencyHandbackReport {
     unsigned int emergencyPolicyFailCount;
     unsigned int recoveryAutoAttemptedCount;
     unsigned int recoveryAutoVerifiedCount;
+    unsigned int recoveryEmergencyAttemptedCount;
+    unsigned int recoveryEmergencyVerifiedCount;
     int emergencyPercent;
     bool autoAcceptedWithoutPolicyReadback;
     FanHandbackPerFanState perFan[MAX_GPU_FANS];
@@ -225,6 +227,43 @@ static inline FanEmergencyHandbackReport fan_emergency_handback_execute_ex(
                     }
                     recoveryUnverified[f] = true;
                 }
+            } else if (!autoWriteOk[f]) {
+                // Auto was refused and the first emergency write left neither
+                // verified Auto nor verified emergency cooling (e.g. one-shot
+                // silent no-op, transient write error, clamp, or missing
+                // readback). Perform one bounded emergency duty retry so a
+                // transient failure cannot strand the fan at low manual duty.
+                ++report.recoveryEmergencyAttemptedCount;
+                const FanHandbackEmergencyResult retryEmg =
+                    tryEmergencyEx(f, report.emergencyPercent);
+                if (retryEmg.policyWriteAttempted && !retryEmg.policyWriteOk) {
+                    ++report.emergencyPolicyFailCount;
+                }
+                emgRes[f] = retryEmg;
+                const FanHandbackReadResult recRd = readFan(f);
+                if (recRd.readOk && recRd.policyKnown && recRd.isAuto) {
+                    report.perFan[f] = FAN_HANDBACK_FAN_VERIFIED_AUTO;
+                    ++report.recoveryEmergencyVerifiedCount;
+                    continue;
+                }
+                if (recRd.readOk &&
+                    (!recRd.policyKnown || recRd.isManual) &&
+                    fan_manual_write_confirmed(
+                        report.emergencyPercent,
+                        recRd.measuredKnown ? recRd.measuredPct : 0,
+                        recRd.targetPct, recRd.targetKnown)) {
+                    report.perFan[f] = FAN_HANDBACK_FAN_VERIFIED_EMERGENCY;
+                    ++report.recoveryEmergencyVerifiedCount;
+                    continue;
+                }
+                const bool retryLowManual =
+                    recRd.readOk && recRd.isManual &&
+                    ((recRd.targetKnown && recRd.targetPct < report.emergencyPercent) ||
+                     (recRd.measuredKnown && recRd.measuredPct < report.emergencyPercent));
+                report.perFan[f] = (!emgRes[f].dutyWriteOk || retryLowManual)
+                    ? FAN_HANDBACK_FAN_FAILED
+                    : FAN_HANDBACK_FAN_UNKNOWN;
+                continue;
             }
             report.perFan[f] = (!emgRes[f].dutyWriteOk || confirmedLowManual)
                 ? FAN_HANDBACK_FAN_FAILED

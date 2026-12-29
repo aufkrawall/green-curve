@@ -608,7 +608,7 @@ static bool apply_desired_settings_service(const DesiredSettings* desired,
     const bool authoringCurveWrite = curve_authoring_needs_exact_targets(desired);
     const bool authoringComposed = desired->authoring.graphicsPrecise
         ? desired->authoring.graphicsSurface == DESIRED_GRAPHICS_VF_COMPONENT : gpuPolicyViaCurveBatch;
-    bool curveRequest = userCurveRequest || gpuPolicyViaCurveBatch || authoringCurveWrite || (outgoingOwnedFlatten && !desired->resetOcBeforeApply && desired->hasGpuOffset && !desired_named_graphics_surface(*desired));
+    bool curveRequest = userCurveRequest || gpuPolicyViaCurveBatch || authoringCurveWrite || (outgoingOwnedFlattenCi >= 0 && !desired->resetOcBeforeApply && desired->hasGpuOffset && !desired_named_graphics_surface(*desired));
     apply_format_curve_request_plan(desired, currentAppliedGpuOffsetMHz, gpuOffsetValid,
         shouldApplyGpuOffset, gpuPolicyViaCurveBatch, desiredActiveGpuOffsetExcludeLowCount,
         currentActiveGpuOffsetExcludeLowCount, shouldApplyMemOffset, userCurveRequest, curveRequest,

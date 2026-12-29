@@ -99,6 +99,19 @@ static void service_fan_fault_clear(const char* reason, bool clearStandbyStash =
             reason ? reason : "unspecified");
 }
 
+static void service_fan_fault_clear_stale_handback(const char* reason) {
+    EnterCriticalSection(&g_appLock);
+    const bool stale = g_serviceFanFault.kind == SERVICE_FAN_FAULT_REPEATED_FAILURES &&
+        g_serviceFanFault.handback != SERVICE_FAN_HANDBACK_DRIVER_AUTO;
+    const ServiceFanFault previous = g_serviceFanFault;
+    if (stale) g_serviceFanFault = ServiceFanFault{};
+    LeaveCriticalSection(&g_appLock);
+    if (stale)
+        debug_log("fan fault: stale handback kind=%s serial=%u cleared by %s\n",
+            gc_fan_fault_kind_name(previous.kind), (unsigned int)previous.serial,
+            reason ? reason : "verified Auto handback");
+}
+
 // Called by the runtime handback in the service process, WITHOUT g_appLock and
 // with the service runtime lock held (the fan worker's pulse, or the runtime
 // start inside an Apply), which is what serializes the owned intent.
