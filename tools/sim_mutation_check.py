@@ -36,9 +36,8 @@ MUTATIONS = (
     {
         "id": "M1_drop_failed_apply_handback",
         "file": "source/main_service_lifecycle_apply.cpp",
-        "old": "        const bool autoVerified = nvml_emergency_fan_handback(&report, fanDetail, sizeof(fanDetail));",
-        "new": "        report.outcome = FAN_HANDBACK_OUTCOME_VERIFIED_AUTO;\n"
-               "        const bool autoVerified = true;",
+        "old": '        else { ServiceHardwareWorkScope hardwareWork("failed-apply fan handback"); autoVerified = nvml_emergency_fan_handback(&report, fanDetail, sizeof(fanDetail)); }',
+        "new": "        else { report.outcome = FAN_HANDBACK_OUTCOME_VERIFIED_AUTO; autoVerified = true; }",
         "suite": "win_sim",
         "expect": ("15823", "15824", "15826", "15501", "15831"),
         "desc": "Suppress failed-Apply fan handback and falsely claim Auto",
@@ -62,8 +61,8 @@ MUTATIONS = (
     {
         "id": "M3_drop_failed_apply_watchdog_scope",
         "file": "source/main_service_lifecycle_apply.cpp",
-        "old": '    ServiceHardwareWorkScope hardwareWork("failed-apply fan handback");',
-        "new": '    /* mutated: watchdog scope omitted */',
+        "old": 'ServiceHardwareWorkScope hardwareWork("failed-apply fan handback");',
+        "new": '/* mutated: watchdog scope omitted */',
         "suite": "win_sim",
         "expect": ("15831", "15822"),
         "desc": "Run failed-Apply fan handback outside ServiceHardwareWorkScope",
@@ -238,6 +237,10 @@ MUTATIONS = (
         "file": "source/linux_fan_ownership.h",
         "old": "    if (autoOk) {\n"
                "        daemon_fan_ownership_retire(ctl, why);\n"
+               "        if (ctl.fanFault.kind == SERVICE_FAN_FAULT_REPEATED_FAILURES &&\n"
+               "            ctl.fanFault.handback != SERVICE_FAN_HANDBACK_DRIVER_AUTO) {\n"
+               "            ctl.fanFault = ServiceFanFault{};\n"
+               "        }\n"
                "    } else {\n"
                "        char faultDetail[SERVICE_FAN_FAULT_DETAIL_CHARS] = {};\n"
                "        snprintf(faultDetail, sizeof(faultDetail), \"%s; %s\",\n"
@@ -246,6 +249,10 @@ MUTATIONS = (
                "            fan_emergency_handback_to_wire(report.outcome), 0u, 0, 0ull, faultDetail);",
         "new": "    if (autoOk) {\n"
                "        daemon_fan_ownership_retire(ctl, why);\n"
+               "        if (ctl.fanFault.kind == SERVICE_FAN_FAULT_REPEATED_FAILURES &&\n"
+               "            ctl.fanFault.handback != SERVICE_FAN_HANDBACK_DRIVER_AUTO) {\n"
+               "            ctl.fanFault = ServiceFanFault{};\n"
+               "        }\n"
                "    } else {\n"
                "        char faultDetail[SERVICE_FAN_FAULT_DETAIL_CHARS] = {};\n"
                "        snprintf(faultDetail, sizeof(faultDetail), \"%s; %s\",\n"
@@ -301,8 +308,8 @@ MUTATIONS = (
              "            g_app.lastRollbackFanHandbackIncomplete = true;",
              "            g_app.lastRollbackFanHandbackIncomplete = false;"),
             ("source/main_service_lifecycle_apply.cpp",
-             "        if (!running && !ownedNonAuto && !mutated) return false;",
-             "        if (!running && !ownedNonAuto) return false;"),
+             "        if (!rollbackAuto && !running && !ownedNonAuto && !mutated) return false;",
+             "        if (!rollbackAuto && !running && !ownedNonAuto) return false;"),
         ),
         "suite": "win_sim",
         "expect": ("15981", "15501"),
@@ -311,10 +318,8 @@ MUTATIONS = (
     {
         "id": "M22_gate_recovery_auto_on_write_error",
         "file": "source/fan_emergency_handback_policy.h",
-        "old": "        } else {\n"
-               "            // Neither verified Auto nor verified emergency cooling (covers",
-        "new": "        } else if (!emgRes[f].dutyWriteOk) {\n"
-               "            // Neither verified Auto nor verified emergency cooling (covers",
+        "old": "            if (autoWriteOk[f] && emgRes[f].policyWriteAttempted) {",
+        "new": "            if (autoWriteOk[f] && emgRes[f].policyWriteAttempted && !emgRes[f].dutyWriteOk) {",
         "suite": "win_sim",
         "expect": ("15982",),
         "desc": "Third review B: skip bounded Auto recovery on SILENT_NOOP emergency write",
@@ -364,6 +369,107 @@ MUTATIONS = (
         "suite": "win_sim",
         "expect": ("15983", "15556"),
         "desc": "Third review E: let stock 0 match small stale selective offset (-10/-7 MHz) and disable sign guard",
+    },
+    # --- Fourth-review mutations (Windows + Linux) ---
+    {
+        "id": "M26_lnx_drop_retained_curve_composition",
+        "file": "source/linux_backend_mutation.cpp",
+        "old": "    if (retainedCurveIntent) {",
+        "new": "    if (false && retainedCurveIntent) {",
+        "suite": "linux_sim",
+        "expect": ("15556", "16011", "16012", "16015", "16016"),
+        "desc": "Fourth review A/B: route legacy scalar over retained FLATTEN/explicit points through NVML scalar",
+    },
+    {
+        "id": "M27_lnx_allow_unowned_vf_scalar",
+        "file": "source/linux_backend_mutation.cpp",
+        "old": "        snapshot.curveValid && liveCurveShaped) {",
+        "new": "        false && snapshot.curveValid && liveCurveShaped) {",
+        "suite": "linux_sim",
+        "expect": ("16017",),
+        "desc": "Fourth review C: allow non-resetting uniform scalar over unowned live VF offsets",
+    },
+    {
+        "id": "M28_win_drop_rollback_auto_dedup",
+        "file": "source/main_service_lifecycle_apply.cpp",
+        "old": "    const bool rollbackAuto = g_app.lastRollbackFanHandbackAutoVerified;",
+        "new": "    const bool rollbackAuto = false;",
+        "suite": "win_sim",
+        "expect": ("15981",),
+        "desc": "Fourth review E: run duplicate fan handback pass after verified rollback Auto",
+    },
+    {
+        "id": "M29_drop_emg_duty_retry",
+        "file": "source/fan_emergency_handback_policy.h",
+        "old": "            } else if (!autoWriteOk[f]) {",
+        "new": "            } else if (false && !autoWriteOk[f]) {",
+        "suite": "win_sim",
+        "expect": ("15981",),
+        "desc": "Fourth review E: skip bounded emergency duty retry on one-shot SILENT_NOOP",
+    },
+    {
+        "id": "M30_lnx_emg_snap_reports_auto",
+        "file": "source/linux_daemon_snapshot_runtime.cpp",
+        "old": "    const bool emergencyMarkerActive = markerMatchesSelected &&",
+        "new": "    const bool emergencyMarkerActive = false && markerMatchesSelected &&",
+        "suite": "linux_sim",
+        "expect": ("16021", "15501", "15506"),
+        "desc": "Fourth review F: report AUTO snapshot while emergency ownership marker holds manual fan",
+    },
+    {
+        "id": "M31_lnx_drop_unowned_scalar_excl_refusal",
+        "file": "source/linux_backend_mutation.cpp",
+        "old": "        curveBuild.composedGpuOffset && clearStaleGpuOffset &&",
+        "new": "        false && curveBuild.composedGpuOffset && clearStaleGpuOffset &&",
+        "suite": "linux_sim",
+        "expect": ("16018",),
+        "desc": "Fourth review D: silently clear unowned live scalar on selective non-resetting Apply",
+    },
+    {
+        "id": "M32_lnx_stale_emg_fault_after_auto",
+        "file": "source/linux_fan_ownership.h",
+        "old": "    dlog(\"daemon fan ownership: uncertain state (%s) outcome=%s %s\\n\",\n"
+               "         why, fan_emergency_handback_outcome_name(report.outcome),\n"
+               "         report.summary[0] ? report.summary : (emergencySafe ? \"emergency\" : \"failed\"));\n"
+               "    if (autoOk) {\n"
+               "        daemon_fan_ownership_retire(ctl, why);\n"
+               "        if (ctl.fanFault.kind == SERVICE_FAN_FAULT_REPEATED_FAILURES &&",
+        "new": "    dlog(\"daemon fan ownership: uncertain state (%s) outcome=%s %s\\n\",\n"
+               "         why, fan_emergency_handback_outcome_name(report.outcome),\n"
+               "         report.summary[0] ? report.summary : (emergencySafe ? \"emergency\" : \"failed\"));\n"
+               "    if (autoOk) {\n"
+               "        daemon_fan_ownership_retire(ctl, why);\n"
+               "        if (false && ctl.fanFault.kind == SERVICE_FAN_FAULT_REPEATED_FAILURES &&",
+        "suite": "linux_sim",
+        "expect": ("16022", "15506"),
+        "desc": "Fourth review fuzz rand 709: leave stale EMERGENCY_MAX fault after verified Auto handback",
+    },
+    {
+        "id": "M33_ref_model_miss_unsampled_vf",
+        "file": "tests/sim_reference_model.h",
+        "old": "        for (int ci = req.gpuOffsetExcludeLowCount; ci < upperBoundCi; ++ci) {",
+        "new": "        for (int ci = req.gpuOffsetExcludeLowCount; ci < upperBoundCi; ci += (ci == req.gpuOffsetExcludeLowCount ? 30 : 1000)) {",
+        "suite": "win_reg",
+        "expect": ("15588",),
+        "desc": "Fourth review I: verify ref model catches a single corrupted unsampled VF point",
+    },
+    {
+        "id": "M34_ref_model_miss_retained_flatten",
+        "file": "tests/sim_reference_model.h",
+        "old": "    if (effLockMode == LOCK_MODE_FLATTEN && effLockCi >= 0 && effLockMHz > 0 &&",
+        "new": "    if (req.hasLock && effLockMode == LOCK_MODE_FLATTEN && effLockCi >= 0 && effLockMHz > 0 &&",
+        "suite": "win_reg",
+        "expect": ("15589",),
+        "desc": "Fourth review I: verify ref model catches retained FLATTEN ceiling breach on scalar-only update",
+    },
+    {
+        "id": "M35_win_stale_emg_fault_after_auto",
+        "file": "source/main_service_lifecycle_apply.cpp",
+        "old": "            service_fan_fault_clear_stale_handback(where);",
+        "new": "            /* mutated: leave stale EMERGENCY_MAX fault after Auto rollback */",
+        "suite": "win_sim",
+        "expect": ("16026", "15506"),
+        "desc": "Windows fuzz rand 251: leave stale EMERGENCY_MAX fault after verified Auto rollback",
     },
 )
 

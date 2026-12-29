@@ -91,6 +91,63 @@ jobs:
       # successful check build. --test already enables UBSan by default.
       - name: Test with UndefinedBehaviorSanitizer
         run: python build.py --test
+      - name: Simulation comparator and mutation self-tests
+        run: |
+          python tools/sim_differential_compare.py --self-test
+          python tools/sim_mutation_check.py --self-test
+      - name: Run integrated production-path fuzzer corpus (Windows)
+        shell: pwsh
+        run: |
+          $ver = (Get-Content -Raw VERSION).Trim()
+          $out = "build-tmp/ci_ifuzz_win.exe"
+          New-Item -ItemType Directory -Force -Path build-tmp | Out-Null
+          $srcs = @(
+            "tests/integrated_sim_fuzz.cpp", "source/app_shared.cpp", "source/config_utils.cpp",
+            "source/config_text_utils.cpp", "source/fan_curve.cpp", "source/ssp_glue.cpp",
+            "source/process_hardening.cpp", "source/service_acl.cpp", "source/service_path_chain.cpp",
+            "source/service_acl_handle.cpp", "source/service_install_location.cpp",
+            "source/service_acl_claim.cpp", "source/platform_win32.cpp", "source/vf_backends.cpp"
+          )
+          $libs = @(
+            "-luser32","-lgdi32","-ladvapi32","-lshell32","-lole32","-lwtsapi32","-luserenv",
+            "-luuid","-ldbghelp","-lversion","-lcomctl32","-lsetupapi","-lcfgmgr32","-lbcrypt","-lwinhttp"
+          )
+          & llvm-mingw/bin/clang++.exe -std=c++17 -O1 -DNDEBUG -DGREEN_CURVE_SERVICE_BINARY=1 "-DAPP_VERSION=`"$ver`"" -DAPP_BUILD_NUMBER=1 -fno-exceptions -fno-rtti -Isource -Itests -o $out $srcs $libs
+          if ($LASTEXITCODE -ne 0) { throw "Windows integrated_sim_fuzz compile failed" }
+          $env:PATH = (Resolve-Path "llvm-mingw/bin").Path + ";" + $env:PATH
+          & $out --count 64
+          if ($LASTEXITCODE -ne 0) { throw "Windows integrated_sim_fuzz failed" }
+      - name: Capture Windows differential summary
+        shell: pwsh
+        run: |
+          $ver = (Get-Content -Raw VERSION).Trim()
+          $out = "build-tmp/ci_diff_win.exe"
+          $srcs = @(
+            "tests/windows_full_sim_fixture.cpp", "source/app_shared.cpp", "source/config_utils.cpp",
+            "source/config_text_utils.cpp", "source/fan_curve.cpp", "source/ssp_glue.cpp",
+            "source/process_hardening.cpp", "source/service_acl.cpp", "source/service_path_chain.cpp",
+            "source/service_acl_handle.cpp", "source/service_install_location.cpp",
+            "source/service_acl_claim.cpp", "source/platform_win32.cpp", "source/vf_backends.cpp"
+          )
+          $libs = @(
+            "-luser32","-lgdi32","-ladvapi32","-lshell32","-lole32","-lwtsapi32","-luserenv",
+            "-luuid","-ldbghelp","-lversion","-lcomctl32","-lsetupapi","-lcfgmgr32","-lbcrypt","-lwinhttp"
+          )
+          & llvm-mingw/bin/clang++.exe -std=c++17 -O1 -DNDEBUG -DGREEN_CURVE_SERVICE_BINARY=1 "-DAPP_VERSION=`"$ver`"" -DAPP_BUILD_NUMBER=1 -fno-exceptions -fno-rtti -Isource -Itests -o $out $srcs $libs
+          if ($LASTEXITCODE -ne 0) { throw "Windows diff compile failed" }
+          $env:PATH = (Resolve-Path "llvm-mingw/bin").Path + ";" + $env:PATH
+          $env:GC_SIM_DUMP_DIFF = "1"
+          & $out | Out-File -Encoding utf8 build-tmp/diff_win.txt
+          if ($LASTEXITCODE -ne 0) { throw "Windows diff run failed" }
+      - name: Upload Windows differential summary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: sim-diff-win
+          path: build-tmp/diff_win.txt
+          if-no-files-found: error
+          retention-days: 1
+      - name: Run fast critical Windows simulation mutations
+        run: python tools/sim_mutation_check.py --platform=win --only=M12,M28,M29,M33,M34
       - name: Check-build full target matrix
         run: python build.py --check --target all
       - name: Build with AddressSanitizer
@@ -170,6 +227,29 @@ jobs:
       # never ran in CI at all.
       - name: Test
         run: python build.py --test
+      - name: Run integrated production-path fuzzer corpus (Linux)
+        run: |
+          set -eu
+          mkdir -p build-tmp
+          ver="$(tr -d '\r\n' < VERSION)"
+          clang++ -std=c++17 -O1 -fno-exceptions -fno-rtti -DAPP_VERSION="\"${ver}\"" -DAPP_BUILD_NUMBER=1 -Isource -Itests -o build-tmp/ci_ifuzz_lnx tests/integrated_sim_fuzz.cpp source/fan_curve.cpp source/config_text_utils.cpp source/app_shared.cpp source/vf_backends.cpp source/platform_posix.cpp -pthread -ldl
+          ./build-tmp/ci_ifuzz_lnx --count 64
+      - name: Capture Linux differential summary
+        run: |
+          set -eu
+          mkdir -p build-tmp
+          ver="$(tr -d '\r\n' < VERSION)"
+          clang++ -std=c++17 -O1 -fno-exceptions -fno-rtti -DAPP_VERSION="\"${ver}\"" -DAPP_BUILD_NUMBER=1 -Isource -Itests -o build-tmp/ci_diff_lnx tests/linux_full_sim_fixture.cpp source/fan_curve.cpp source/config_text_utils.cpp source/app_shared.cpp source/vf_backends.cpp source/platform_posix.cpp -pthread -ldl
+          GC_SIM_DUMP_DIFF=1 ./build-tmp/ci_diff_lnx > build-tmp/diff_linux.txt
+      - name: Upload Linux differential summary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: sim-diff-linux
+          path: build-tmp/diff_linux.txt
+          if-no-files-found: error
+          retention-days: 1
+      - name: Run fast critical Linux simulation mutations
+        run: python tools/sim_mutation_check.py --platform=linux --only=M26,M27,M30,M31,M32
       - name: Test with AddressSanitizer
         run: python build.py --test --asan
       - name: Static analysis ratchet
@@ -241,6 +321,30 @@ jobs:
         run: >-
           python tools/linux_package_container_check.py --engine docker --arch arm64
           --packages dist/linux-arm64 --binary dist/linux-arm64/greencurve/greencurve
+
+  differential-compare:
+    needs: [windows, linux]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        with:
+          python-version: '3.12.10'
+      - name: Download Windows differential summary
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: sim-diff-win
+          path: build-tmp/diff-win
+      - name: Download Linux differential summary
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: sim-diff-linux
+          path: build-tmp/diff-linux
+      - name: Compare Windows and Linux differential summaries
+        run: python3 tools/sim_differential_compare.py --compare-files build-tmp/diff-win/diff_win.txt build-tmp/diff-linux/diff_linux.txt
 
   # The release workflow builds the Windows artifacts on a Linux runner, and
   # that combination -- cross-compiled PEs packaged by the pinned Linux 7-Zip --

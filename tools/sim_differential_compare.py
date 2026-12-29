@@ -2,10 +2,11 @@
 # Copyright (c) 2026 aufkrawall
 """Strict cross-platform differential simulation comparison (Findings K & M).
 
-Validates a mandatory scenario manifest and field schema, rejects missing,
-duplicate, malformed, or wrong-platform records, checks exact per-platform
-expected values for intentional OS differences (failing even if both platforms
-share the same wrong outcome), and compares every remaining field identically.
+Validates a mandatory scenario manifest and expanded field schema, rejects
+missing, duplicate, malformed, or wrong-platform records, checks semantic
+expected outcomes on BOTH platforms (failing even when both platforms share
+the same wrong value), and verifies every non-platform-specific field matches
+identically.
 
 Modes:
   python tools/sim_differential_compare.py
@@ -14,7 +15,7 @@ Modes:
       Compare previously captured DIFF_SUMMARY outputs (used in split-OS CI jobs).
   python tools/sim_differential_compare.py --self-test
       Run negative-control tests proving bad rollbacks, duplicates, missing
-      scenarios/fields, wrong platforms, and both-wrong outcomes are rejected.
+      scenarios/fields, wrong platforms, and shared-wrong values are rejected.
 """
 import os
 import shutil
@@ -26,8 +27,10 @@ SOURCE_DIR = os.path.join(ROOT, "source")
 TESTS_DIR = os.path.join(ROOT, "tests")
 
 REQUIRED_FIELDS = (
-    "ok", "scalarGpu", "lastVf", "memEff", "powerMw", "pin",
-    "fan0", "fan1", "fan2", "activeMode", "faultHb", "active", "actGpu", "actPwr",
+    "ok", "scalarGpu", "lastVf", "vfMin", "vfMax", "vfHash",
+    "lock", "excl", "memEff", "powerMw", "pin",
+    "fan0", "fan1", "fan2", "activeMode", "faultKind", "faultHb",
+    "active", "actGpu", "actPwr",
 )
 
 REQUIRED_SCENARIOS = (
@@ -36,48 +39,90 @@ REQUIRED_SCENARIOS = (
     "mem_preserves_fan",
     "sparse_fan_only_auto",
     "flatten_to_hard_pin",
+    "flatten_scalar_uniform",
     "emergency_handback_3fan",
     "handback_emg_unsup",
     "multi_gpu_isolation",
     "failed_apply_rollback",
 )
 
-# Exact per-platform expected values for documented OS differences.
-# Every listed field is ASSERTED on BOTH platforms (never blindly ignored),
-# so a broken Windows 35% fan or broken Linux 100% emergency fan fails loudly
-# even if the other side changed too.
+# Semantic expected values enforced on BOTH platforms (catches shared-wrong
+# bugs where both OSes agree on a broken result!).
+EXPECTED_COMMON = {
+    "selective_gpu_excl10": {
+        "ok": "1", "scalarGpu": "0", "lastVf": "90000", "vfMin": "0", "vfMax": "90000",
+        "lock": "0/-1/0", "excl": "10", "activeMode": "0", "faultKind": "0", "faultHb": "0",
+        "active": "1", "actGpu": "1", "actPwr": "0",
+    },
+    "selective_to_uniform_pos": {
+        "ok": "1", "scalarGpu": "66", "lastVf": "0", "vfMin": "0", "vfMax": "0",
+        "lock": "0/-1/0", "excl": "0", "activeMode": "0", "faultKind": "0", "faultHb": "0",
+        "active": "1", "actGpu": "1", "actPwr": "0",
+    },
+    "mem_preserves_fan": {
+        "ok": "1", "memEff": "400", "fan0": "1/60", "fan1": "1/60", "fan2": "1/60",
+        "activeMode": "1", "faultKind": "0", "faultHb": "0", "active": "1",
+    },
+    "sparse_fan_only_auto": {
+        "ok": "1", "memEff": "400", "fan0": "0/60", "fan1": "0/60", "fan2": "0/60",
+        "activeMode": "0", "faultKind": "0", "faultHb": "0", "active": "1",
+    },
+    "flatten_to_hard_pin": {
+        "ok": "1", "scalarGpu": "0", "activeMode": "0", "faultKind": "0", "faultHb": "0",
+        "active": "1", "pin": "1/1635",
+    },
+    "emergency_handback_3fan": {
+        "ok": "0", "fan0": "0/35", "fan1": "0/35", "fan2": "1/100",
+        "activeMode": "1", "faultHb": "2", "active": "1",
+    },
+    "handback_emg_unsup": {
+        "ok": "0", "fan0": "0/35", "fan1": "0/35", "fan2": "1/100",
+        "activeMode": "1", "faultHb": "2", "active": "1",
+    },
+    "multi_gpu_isolation": {
+        "ok": "1", "fan0": "1/60", "fan1": "1/60", "fan2": "1/60",
+        "activeMode": "1", "faultKind": "0", "faultHb": "0", "active": "1",
+    },
+}
+
+# Exact per-platform expected values for documented intentional OS differences.
 PLATFORM_EXPECTATIONS = {
     "failed_apply_rollback": {
         "win": {
             "ok": "0", "scalarGpu": "0", "powerMw": "320000",
             "fan0": "0/35", "fan1": "0/35", "fan2": "1/100",
-            "activeMode": "1", "faultHb": "2",
+            "activeMode": "1", "faultKind": "1", "faultHb": "2",
             "active": "1", "actGpu": "0", "actPwr": "0",
         },
         "linux": {
             "ok": "0", "scalarGpu": "95", "powerMw": "288000",
             "fan0": "1/35", "fan1": "1/35", "fan2": "1/35",
-            "activeMode": "1", "faultHb": "0",
+            "activeMode": "1", "faultKind": "0", "faultHb": "0",
             "active": "1", "actGpu": "1", "actPwr": "1",
         },
     },
     "flatten_to_hard_pin": {
         # Linux writes negative tail offsets alongside HARD pin (skipVerify=true);
         # Windows leaves tail offsets at 0 and relies on the hardware clock pin.
-        "win": {"lastVf": "0"},
-        "linux": {"lastVf": "-1170000"},
+        "win": {"lastVf": "0", "vfMin": "0", "vfMax": "30000", "vfHash": "a5285995"},
+        "linux": {"lastVf": "-1170000", "vfMin": "-1170000", "vfMax": "30000", "vfHash": "b8cbea2d"},
     },
-    "selective_to_uniform_pos": {
-        "win": {"activeMode": "0"},
-        "linux": {"activeMode": "0"},
-    },
-    "emergency_handback_3fan": {
-        "win": {"activeMode": "1", "ok": "0", "faultHb": "2"},
-        "linux": {"activeMode": "0", "ok": "0", "faultHb": "2"},
-    },
-    "handback_emg_unsup": {
-        "win": {"activeMode": "1", "ok": "0", "faultHb": "2"},
-        "linux": {"activeMode": "0", "ok": "0", "faultHb": "2"},
+    "flatten_scalar_uniform": {
+        # Intentional legacy difference:
+        # - Windows legacy GPU-offset Apply replaces prior FLATTEN/curve intent
+        #   (clearLockAndPoints=true), so scalar +20 MHz runs unlocked with zero VF.
+        # - Linux legacy GPU-offset Apply retains prior FLATTEN (service_merge_desired),
+        #   composing +20 MHz into VF below the 1365 MHz ceiling with scalar=0.
+        "win": {
+            "ok": "1", "scalarGpu": "20", "lastVf": "0", "vfMin": "0", "vfMax": "0",
+            "vfHash": "e5464095",
+            "lock": "0/-1/0", "activeMode": "0", "faultHb": "0", "active": "1", "actGpu": "1",
+        },
+        "linux": {
+            "ok": "1", "scalarGpu": "0", "lastVf": "-2500000", "vfMin": "-2500000", "vfMax": "45000",
+            "vfHash": "922a1b4d",
+            "lock": "1/55/1365", "activeMode": "0", "faultHb": "0", "active": "1", "actGpu": "1",
+        },
     },
 }
 
@@ -162,11 +207,14 @@ def compare_records(win, lnx, win_errors=(), lnx_errors=(), required_scenarios=R
                 f"[MISSING] {name}: win={'yes' if name in win else 'no'} linux={'yes' if name in lnx else 'no'}"
             )
             continue
+        common_exp = EXPECTED_COMMON.get(name, {})
         exp_map = PLATFORM_EXPECTATIONS.get(name, {})
-        win_exp = exp_map.get("win", {})
-        lnx_exp = exp_map.get("linux", {})
+        win_exp = dict(common_exp)
+        win_exp.update(exp_map.get("win", {}))
+        lnx_exp = dict(common_exp)
+        lnx_exp.update(exp_map.get("linux", {}))
         diffs = []
-        # Verify explicit per-platform expectations strictly (catches both-wrong too).
+        # Verify explicit semantic expectations strictly on both platforms.
         for k, ev in sorted(win_exp.items()):
             av = win[name].get(k)
             if av != ev:
@@ -176,7 +224,7 @@ def compare_records(win, lnx, win_errors=(), lnx_errors=(), required_scenarios=R
             if av != ev:
                 diffs.append(f"linux.{k}={av} (expected {ev})")
         # Every field NOT pinned separately per platform must match identically.
-        checked_platform_keys = set(win_exp) | set(lnx_exp)
+        checked_platform_keys = set(exp_map.get("win", {})) | set(exp_map.get("linux", {}))
         keys = sorted(set(win[name]) | set(lnx[name]))
         for k in keys:
             if k in checked_platform_keys:
@@ -195,10 +243,12 @@ def compare_records(win, lnx, win_errors=(), lnx_errors=(), required_scenarios=R
 def run_self_tests():
     def line(name, os_name, **kw):
         base = {
-            "ok": "1", "scalarGpu": "0", "lastVf": "0", "memEff": "0",
-            "powerMw": "320000", "pin": "0/0", "fan0": "0/0", "fan1": "0/0",
-            "fan2": "0/0", "activeMode": "0", "faultHb": "0", "active": "1",
-            "actGpu": "0", "actPwr": "0",
+            "ok": "1", "scalarGpu": "0", "lastVf": "0", "vfMin": "0", "vfMax": "0",
+            "vfHash": "00000000", "lock": "0/-1/0", "excl": "0",
+            "memEff": "0", "powerMw": "320000", "pin": "0/0",
+            "fan0": "0/0", "fan1": "0/0", "fan2": "0/0",
+            "activeMode": "0", "faultKind": "0", "faultHb": "0",
+            "active": "1", "actGpu": "0", "actPwr": "0",
         }
         base.update(kw)
         toks = " ".join(f"{k}={v}" for k, v in base.items())
@@ -206,7 +256,7 @@ def run_self_tests():
 
     # 1. Valid rollback passes.
     w_good = line("failed_apply_rollback", "win", ok="0", fan0="0/35", fan1="0/35",
-                  fan2="1/100", activeMode="1", faultHb="2")
+                  fan2="1/100", activeMode="1", faultKind="1", faultHb="2")
     l_good = line("failed_apply_rollback", "linux", ok="0", scalarGpu="95", powerMw="288000",
                   fan0="1/35", fan1="1/35", fan2="1/35", activeMode="1", actGpu="1", actPwr="1")
     wr, we = parse_diff_lines(w_good, "win")
@@ -216,7 +266,7 @@ def run_self_tests():
 
     # 2. Reviewer negative control: win stranded at 35%, linux emergency 100% -> MUST FAIL!
     w_bad = line("failed_apply_rollback", "win", ok="0", fan0="0/35", fan1="0/35",
-                 fan2="1/35", activeMode="1", faultHb="2")
+                 fan2="1/35", activeMode="1", faultKind="1", faultHb="2")
     l_bad = line("failed_apply_rollback", "linux", ok="0", scalarGpu="95", powerMw="288000",
                  fan0="1/100", fan1="1/100", fan2="1/100", activeMode="1", actGpu="1", actPwr="1")
     wr, we = parse_diff_lines(w_bad, "win")
@@ -243,15 +293,31 @@ def run_self_tests():
     mm, _ = compare_records(wr, lr, we, le, ("failed_apply_rollback", "mem_preserves_fan"))
     assert mm and any("MISSING" in m for m in mm), f"missing scenario accepted: {mm}"
 
-    # 7. Both platforms producing the SAME wrong result on a pinned expectation rejected.
-    wb = line("selective_to_uniform_pos", "win", activeMode="1")
-    lb = line("selective_to_uniform_pos", "linux", activeMode="1")
+    # 7. Shared-wrong outcome on semantic common field (memEff clobbered on BOTH OSes!).
+    wb = line("mem_preserves_fan", "win", memEff="0", fan0="1/60", fan1="1/60", fan2="1/60", activeMode="1")
+    lb = line("mem_preserves_fan", "linux", memEff="0", fan0="1/60", fan1="1/60", fan2="1/60", activeMode="1")
     wr, we = parse_diff_lines(wb, "win")
     lr, le = parse_diff_lines(lb, "linux")
-    mm, _ = compare_records(wr, lr, we, le, ("selective_to_uniform_pos",))
-    assert mm and "win.activeMode=1" in mm[0] and "linux.activeMode=1" in mm[0], f"both-wrong accepted: {mm}"
+    mm, _ = compare_records(wr, lr, we, le, ("mem_preserves_fan",))
+    assert mm and "win.memEff=0" in mm[0] and "linux.memEff=0" in mm[0], f"shared-wrong memEff accepted: {mm}"
 
-    print("sim_differential_compare self-tests passed (7/7)")
+    # 8. Shared-wrong outcome on selective_to_uniform_pos (both leave residual VF!).
+    wb2 = line("selective_to_uniform_pos", "win", scalarGpu="66", lastVf="90000", vfMax="90000", actGpu="1")
+    lb2 = line("selective_to_uniform_pos", "linux", scalarGpu="66", lastVf="90000", vfMax="90000", actGpu="1")
+    wr, we = parse_diff_lines(wb2, "win")
+    lr, le = parse_diff_lines(lb2, "linux")
+    mm, _ = compare_records(wr, lr, we, le, ("selective_to_uniform_pos",))
+    assert mm and "win.lastVf=90000" in mm[0] and "linux.lastVf=90000" in mm[0], f"shared-wrong stacking accepted: {mm}"
+
+    # 9. Shared-wrong outcome on emergency_handback_3fan (both report Auto=0!).
+    wb3 = line("emergency_handback_3fan", "win", ok="0", fan2="1/100", activeMode="0", faultHb="2")
+    lb3 = line("emergency_handback_3fan", "linux", ok="0", fan2="1/100", activeMode="0", faultHb="2")
+    wr, we = parse_diff_lines(wb3, "win")
+    lr, le = parse_diff_lines(lb3, "linux")
+    mm, _ = compare_records(wr, lr, we, le, ("emergency_handback_3fan",))
+    assert mm and "win.activeMode=0" in mm[0] and "linux.activeMode=0" in mm[0], f"shared-wrong Auto mode accepted: {mm}"
+
+    print("sim_differential_compare self-tests passed (9/9)")
     return 0
 
 
