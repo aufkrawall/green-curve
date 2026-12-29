@@ -30,12 +30,13 @@ jobs:
           ver="$(tr -d '\r\n' < VERSION)"
           clang++ -std=c++17 -O1 -fno-exceptions -fno-rtti -DAPP_VERSION="\"${ver}\"" -DAPP_BUILD_NUMBER=1 -Isource -Itests -o /tmp/gc_lnx_ext tests/linux_full_sim_fixture.cpp source/fan_curve.cpp source/config_text_utils.cpp source/app_shared.cpp source/vf_backends.cpp source/platform_posix.cpp -pthread -ldl
           GC_SIM_EXTENDED=1 GC_SIM_STEPS=400 GC_SIM_PROGRESS=1 /tmp/gc_lnx_ext
-      - name: Run Linux integrated production-path fuzzer (5,000 sequences)
+      - name: Run Linux integrated production-path fuzzer (multi-seed 25,000 sequences)
         run: |
           set -eu
           ver="$(tr -d '\r\n' < VERSION)"
           clang++ -std=c++17 -O1 -fno-exceptions -fno-rtti -DAPP_VERSION="\"${ver}\"" -DAPP_BUILD_NUMBER=1 -Isource -Itests -o /tmp/gc_lnx_ifuzz tests/integrated_sim_fuzz.cpp source/fan_curve.cpp source/config_text_utils.cpp source/app_shared.cpp source/vf_backends.cpp source/platform_posix.cpp -pthread -ldl
-          /tmp/gc_lnx_ifuzz --count 5000
+          /tmp/gc_lnx_ifuzz --seed 0xC0FFEE42 --count 15000
+          /tmp/gc_lnx_ifuzz --seed 0x5EEDCAFE --count 10000
       - name: Run Linux integrated sim under ASan+UBSan
         run: |
           set -eu
@@ -107,6 +108,7 @@ jobs:
         shard:
           - {name: part1, only: "M1,M2,M3,M4,M5,M6,M7,M8,M9,M10,M11,M12"}
           - {name: part2, only: "M13,M14,M18,M21,M22,M25,M28,M29,M33,M34,M35"}
+          - {name: part3, only: "M40,M41,M42,M43"}
     runs-on: windows-2025-vs2026
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1

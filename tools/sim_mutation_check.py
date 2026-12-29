@@ -235,26 +235,12 @@ MUTATIONS = (
     {
         "id": "M17_lnx_fault_publish_omitted",
         "file": "source/linux_fan_ownership.h",
-        "old": "    if (autoOk) {\n"
-               "        daemon_fan_ownership_retire(ctl, why);\n"
-               "        if (ctl.fanFault.kind == SERVICE_FAN_FAULT_REPEATED_FAILURES &&\n"
-               "            ctl.fanFault.handback != SERVICE_FAN_HANDBACK_DRIVER_AUTO) {\n"
-               "            ctl.fanFault = ServiceFanFault{};\n"
-               "        }\n"
-               "    } else {\n"
-               "        char faultDetail[SERVICE_FAN_FAULT_DETAIL_CHARS] = {};\n"
+        "old": "        char faultDetail[SERVICE_FAN_FAULT_DETAIL_CHARS] = {};\n"
                "        snprintf(faultDetail, sizeof(faultDetail), \"%s; %s\",\n"
                "                 report.summary[0] ? report.summary : \"emergency handback incomplete\", why);\n"
                "        linux_daemon_fan_fault_set(ctl, SERVICE_FAN_FAULT_REPEATED_FAILURES,\n"
                "            fan_emergency_handback_to_wire(report.outcome), 0u, 0, 0ull, faultDetail);",
-        "new": "    if (autoOk) {\n"
-               "        daemon_fan_ownership_retire(ctl, why);\n"
-               "        if (ctl.fanFault.kind == SERVICE_FAN_FAULT_REPEATED_FAILURES &&\n"
-               "            ctl.fanFault.handback != SERVICE_FAN_HANDBACK_DRIVER_AUTO) {\n"
-               "            ctl.fanFault = ServiceFanFault{};\n"
-               "        }\n"
-               "    } else {\n"
-               "        char faultDetail[SERVICE_FAN_FAULT_DETAIL_CHARS] = {};\n"
+        "new": "        char faultDetail[SERVICE_FAN_FAULT_DETAIL_CHARS] = {};\n"
                "        snprintf(faultDetail, sizeof(faultDetail), \"%s; %s\",\n"
                "                 report.summary[0] ? report.summary : \"emergency handback incomplete\", why);\n"
                "        /* mutated: omit client-visible fan fault publication */",
@@ -433,13 +419,15 @@ MUTATIONS = (
                "         report.summary[0] ? report.summary : (emergencySafe ? \"emergency\" : \"failed\"));\n"
                "    if (autoOk) {\n"
                "        daemon_fan_ownership_retire(ctl, why);\n"
-               "        if (ctl.fanFault.kind == SERVICE_FAN_FAULT_REPEATED_FAILURES &&",
+               "        linux_daemon_clear_stale_handback_fault(ctl);\n"
+               "        ctl.fanRecoveryHold = false;",
         "new": "    dlog(\"daemon fan ownership: uncertain state (%s) outcome=%s %s\\n\",\n"
                "         why, fan_emergency_handback_outcome_name(report.outcome),\n"
                "         report.summary[0] ? report.summary : (emergencySafe ? \"emergency\" : \"failed\"));\n"
                "    if (autoOk) {\n"
                "        daemon_fan_ownership_retire(ctl, why);\n"
-               "        if (false && ctl.fanFault.kind == SERVICE_FAN_FAULT_REPEATED_FAILURES &&",
+               "        /* mutated: leave stale EMERGENCY_MAX fault after verified Auto handback */\n"
+               "        ctl.fanRecoveryHold = false;",
         "suite": "linux_sim",
         "expect": ("16022", "15506"),
         "desc": "Fourth review fuzz rand 709: leave stale EMERGENCY_MAX fault after verified Auto handback",
@@ -470,6 +458,97 @@ MUTATIONS = (
         "suite": "win_sim",
         "expect": ("16026", "15506"),
         "desc": "Windows fuzz rand 251: leave stale EMERGENCY_MAX fault after verified Auto rollback",
+    },
+    # --- Fifth-review mutations (Windows + Linux) ---
+    {
+        "id": "M36_lnx_emg_hold_wakes_fan",
+        "file": "source/linux_daemon.cpp",
+        "old": "            if (!d.hasFan && fanHoldBefore) {",
+        "new": "            if (false && !d.hasFan && fanHoldBefore) {",
+        "suite": "linux_sim",
+        "expect": ("16031", "16032", "15501"),
+        "desc": "Fifth review F1: allow unrelated Apply to keep dormant manual fan intent during emergency hold",
+    },
+    {
+        "id": "M37_lnx_drop_prewrite_target_conflict",
+        "file": "source/linux_backend_mutation.cpp",
+        "old": "        if (curveBuild.pointCount > 0 && !d->resetOcBeforeApply &&\n"
+               "            linux_curve_targets_conflict_with_absolute_intent(",
+        "new": "        if (false && curveBuild.pointCount > 0 && !d->resetOcBeforeApply &&\n"
+               "            linux_curve_targets_conflict_with_absolute_intent(",
+        "suite": "linux_sim",
+        "expect": ("16011", "16016"),
+        "desc": "Fifth review F2: skip pre-write target conflict refusal (causes writes and uncertain rollback)",
+    },
+    {
+        "id": "M38_lnx_fan_auto_clears_uncertain",
+        "file": "source/linux_gpu_controller.h",
+        "old": "    gc_u32 rem = priorUncertain & ~committed;",
+        "new": "    gc_u32 rem = 0;",
+        "suite": "linux_sim",
+        "expect": ("16037", "16038", "16039"),
+        "desc": "Fifth review F3: let fan-only Auto Apply clear uncertainty on untouched domains",
+    },
+    {
+        "id": "M39_lnx_drop_unowned_prefix_scalar_guard",
+        "file": "source/linux_backend_mutation.cpp",
+        "old": "        const int unownedCi = linux_find_unowned_vf_scalar_conflict(",
+        "new": "        const int unownedCi = -1; if (false) (void)linux_find_unowned_vf_scalar_conflict(",
+        "suite": "linux_sim",
+        "expect": ("16017", "16042"),
+        "desc": "Fifth review F4: allow non-resetting uniform scalar over unowned excluded VF prefix",
+    },
+    {
+        "id": "M40_drop_second_excursion_bound_check",
+        "file": "tests/sim_virtual_world.h",
+        "old": "        if (overdriveExcursionCount > 8) return false;\n"
+               "        if (maxExcursion.occurred && maxExcursion.livePeakMHz > boundMHz) return false;\n"
+               "        for (int i = 0; i < overdriveExcursionCount; ++i) {\n"
+               "            if (excursions[i].livePeakMHz > boundMHz) return false;\n"
+               "        }",
+        "new": "        if (firstExcursion.livePeakMHz > boundMHz) return false;",
+        "suite": "win_reg",
+        "expect": ("15592", "15594"),
+        "desc": "Fifth review F7: clear all excursions using only firstExcursion bound",
+    },
+    {
+        "id": "M41_drop_auto_setter_conflict_guard",
+        "file": "source/fan_emergency_handback_policy.h",
+        "old": "            if (autoRes[f].policyWriteAttempted && !autoRes[f].policyWriteOk) {",
+        "new": "            if (false && autoRes[f].policyWriteAttempted && !autoRes[f].policyWriteOk) {",
+        "suite": "win_reg",
+        "expect": ("15590",),
+        "desc": "Fifth review F8A: assume Auto on unsupported readback despite conflicting setter error",
+    },
+    {
+        "id": "M42_drop_final_emergency_retry_after_auto_fail",
+        "file": "source/fan_emergency_handback_policy.h",
+        "old": "                ++report.recoveryEmergencyAttemptedCount;\n"
+               "                const FanHandbackEmergencyResult finalEmg =",
+        "new": "                report.perFan[f] = FAN_HANDBACK_FAN_FAILED; continue;\n"
+               "                ++report.recoveryEmergencyAttemptedCount;\n"
+               "                const FanHandbackEmergencyResult finalEmg =",
+        "suite": "win_reg",
+        "expect": ("15591",),
+        "desc": "Fifth review F8B: skip final bounded emergency retry after Auto recovery fails",
+    },
+    {
+        "id": "M43_win_standby_stale_power_cache",
+        "edits": (
+            (
+                "source/gpu_backend_reset_baseline.cpp",
+                "    if (desired && desired->hasPowerLimit) (void)nvml_read_power_limit();",
+                "    /* mutated: trust stale cached g_app.powerLimitPct across standby */",
+            ),
+            (
+                "source/gpu_backend_apply_power.h",
+                "        (void)nvml_read_power_limit();",
+                "        /* mutated: trust stale cached g_app.powerLimitPct across standby */",
+            ),
+        ),
+        "suite": "win_sim",
+        "expect": ("16052",),
+        "desc": "Round 5 fuzz seq 62: skip fresh power readback before reset/apply across standby",
     },
 )
 

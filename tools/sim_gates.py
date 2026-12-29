@@ -138,8 +138,12 @@ def check_all(ctx, require_text, forbid_text):
                      f"{lnx_src} uses shared linux_backend_emergency_fan_handback()")
     require_text(security_gates_py, '"integrated_sim_fuzz"',
                  "integrated production-path fuzz replay stays wired in LINUX_FIXTURES")
+    require_text(security_gates_py, '"linux_tui_session_sim_fixture"',
+                 "persistent Linux TUI session simulator stays wired in LINUX_FIXTURES")
     require_text(security_gates_py, "integrated_sim_fuzz.cpp",
                  "integrated production-path fuzz replay stays wired in Windows --test")
+    require_text(security_gates_py, "windows_gui_session_sim_fixture.cpp",
+                 "persistent Windows GUI session simulator stays wired in Windows --test")
     require_text(os.path.join(tools_dir, "sim_mutation_check.py"), "MUTATIONS",
                  "simulation mutation testing runner exists")
 
