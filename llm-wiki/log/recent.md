@@ -5,6 +5,34 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2026-12-29: Sixth-review fixes, production clients under simulation (PR #25)
+
+- **Fan hold (`fan_recovery_policy.h`, shared):** a manual fan setting from before a
+  failure is dormant. Clients leave it out of unrelated requests; the service and
+  the daemon refuse one that is not marked as a deliberate choice
+  (`SERVICE_REQUEST_FLAG_FAN_RECOVERY`, protocol v42). An Apply without a fan, in
+  any scope, keeps the hold (`ServiceFanHoldCarryScope`, Windows) and the ownership
+  marker (`linux_apply_settlement.h`) until the driver confirmed Auto.
+- **Linux unconfirmed settings:** kept per domain with their reason (failed write or
+  lost in a suspend). Only a write of that domain, a complete restore or Reset ends
+  it. `expectedControlRevision` refuses a request built on an outdated state.
+  Repeating an operation id answers from the journal.
+- **Windows defects found by running the real window or the extended fuzzer:**
+  - a scoped Apply compared an offset with a cached reading, so a uniform offset
+    lost in a suspend was reported as restored; it is read again now;
+  - a lock-only baseline reset dropped an offset that lives in the VF table while
+    the service still reported it (`service_legacy_reset_keeps_offset()`). The
+    Linux daemon releases it and says so; that difference is intended;
+  - recovery to defaults kept the lock marker, and a GPU without clock-pin support
+    then refused every memory write;
+  - the service dropped the connection before the client had read the answer;
+  - profile Save, newer drafts, lock moves and 1-2 % fan steps (see the changelog).
+- **Known limit:** Pascal cannot restore a uniform offset together with a FLATTEN
+  after a suspend although two separate Applies can create that state; the service
+  reports the restore as refused. An impossible lock on top of applied settings is
+  decided after the baseline reset and ends at verified defaults.
+- Test structure, models and mutations: `testing.md`, "Client session simulations".
+
 ## 2026-12-29: Fifth-review fixes, client-session sims, and extended fuzz discoveries (PR #25)
 
 - **Production fixes:**
