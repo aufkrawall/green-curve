@@ -37,9 +37,14 @@ Source anchors: `source/fan_emergency_handback_policy.h`,
   pass-2 manual policy attempt** when policy readback returns unsupported.
   When an emergency attempt achieves neither verified Auto nor verified
   emergency cooling (including explicit write failure, `SILENT_NOOP`, clamping
-  below target, or contradictory/missing readback), one bounded Auto-restore
-  attempt runs when `autoWriteOk[f] && emgRes[f].policyWriteAttempted` and
-  counts as Auto only when live policy readback explicitly confirms Auto.
+  below target, or contradictory/missing readback), one bounded recovery runs:
+  if `autoWriteOk[f] && emgRes[f].policyWriteAttempted`, one Auto-restore
+  attempt runs and counts as Auto only when live policy readback explicitly
+  confirms Auto; if `!autoWriteOk[f]`, one bounded emergency duty retry
+  (`recoveryEmergencyAttemptedCount` / `recoveryEmergencyVerifiedCount`) runs
+  so a transient error or one-shot `SILENT_NOOP` recovers to protective duty
+  when the manual emergency path works (`15587`, `15980-15981`, `16020`,
+  `M29`).
   Mixed-fan `unsupportedAutoCount` is tracked explicitly, and compact summary
   tags (`rec-auto-unverified`, `auto+emg-fail`, `emg-pol+duty-fail`,
   `emg-duty-fail`, `unverified`) distinguish unresolved states. Outcomes
@@ -49,19 +54,30 @@ Source anchors: `source/fan_emergency_handback_policy.h`,
   verified Auto or Reset, and put the compact per-fan summary
   (`auto=... emg=... fail=... [f3:...]`) first in the 104-byte
   `ServiceFanFault::detail` buffer so per-fan fault tags are not truncated.
-- **First-Apply fan mutation tracking (Windows):** `AppData` tracks
-  `fanMutationAttempted`, `lastRollbackFanHandbackIncomplete`,
+  On verified Auto handback, stale `SERVICE_FAN_FAULT_REPEATED_FAILURES`
+  records with `handback != SERVICE_FAN_HANDBACK_DRIVER_AUTO` are cleared
+  (preserving confirmed stalls and standby stashes): Windows via
+  `service_fan_fault_clear_stale_handback()` (`source/main_service_fan_fault.cpp`,
+  `16025-16026`, `M35`) and Linux in `source/linux_fan_ownership.h` (`16022`,
+  `M32`).
+- **First-Apply fan mutation tracking & rollback Auto dedup (Windows):**
+  `AppData` tracks `fanMutationAttempted`,
+  `lastRollbackFanHandbackAutoVerified`, `lastRollbackFanHandbackIncomplete`,
   `lastRollbackFanHandbackOutcome`, and `lastRollbackFanHandbackSummary`
   (`source/app_shared.h`, `source/main_runtime_nvml.cpp`,
   `source/main_gpu_rollback.h`, `source/main_service_apply_runtime.cpp`,
   `source/main_service_lifecycle_apply.cpp`). Rollback runs
   `nvml_emergency_fan_handback()` whenever `!fanIsAuto || activeFanMode !=
-  AUTO || fanMutationAttempted` and persists any incomplete outcome instead of
-  discarding it; `service_release_owned_fan_on_write_failure()` consumes that
-  record directly without a duplicate handback pass and publishes the
-  non-Auto `ServiceFanFault` even when no prior manual fan intent existed.
-  Verified by Suite 10F-1 (`15980-15981`, both 100% emergency and 35%
-  `SILENT_NOOP`) and `M21`.
+  AUTO || fanMutationAttempted` and records both verified Auto and incomplete
+  outcomes instead of discarding them;
+  `service_release_owned_fan_on_write_failure()` skips a duplicate second
+  handback pass when rollback already verified Auto (`M28`, `15981`), or
+  consumes an incomplete rollback record directly and publishes the non-Auto
+  `ServiceFanFault` even when no prior manual fan intent existed.
+  Verified by Suite 10F-1 (`15980-15981`, fail-after-mutation, 1-shot
+  `SILENT_NOOP` recovery to 100%, persistent `SILENT_NOOP` at 35% with fault
+  and ownership, and `defaultFanCalls == 3` dedup), `10F-1c` (`16025-16026`),
+  and `M21`/`M28`/`M29`/`M35`.
 - **Emergency ownership separation (Windows):** both
   `service_fan_runtime_handback_publish(..., retireNonFanIntent = true)`
   (`source/main_service_fan_fault.cpp`) and
@@ -87,8 +103,13 @@ Source anchors: `source/fan_emergency_handback_policy.h`,
   emergency handback falls back only when `lastKnownFanCount > 0` and
   `linux_gpu_identity_matches(&lastKnownFanCountGpu, &selectedGpu)`.
   `daemon_release_fan_to_driver()` also publishes `ctl.fanFault` when shutdown
-  handback is incomplete. Covered by Linux Suite 8b (`15986`), 8c (`15987`),
-  and `M23`.
+  handback is incomplete. In `source/linux_daemon_snapshot_runtime.cpp`,
+  `populate_snapshot()` reports `FAN_MODE_FIXED` (with emergency duty and
+  dormant worker flags) whenever the ownership marker matches the selected GPU
+  and `fanFault` holds non-Auto emergency/unresolved ownership (`16021`,
+  `M30`), so snapshots never claim `AUTO` while manual emergency cooling holds
+  a fan. Covered by Linux Suite 8b (`15986`), 8c (`15987`), 8j (`16020-16022`),
+  and `M23`/`M30`/`M32`.
 - **Watchdog coverage:** `service_release_owned_fan_on_write_failure()`,
   `service_shutdown_owned_fan()`, `escalate_fan_runtime_handback()`, and the
   post-lock bodies of `SERVICE_CMD_APPLY` and `SERVICE_CMD_RESET` execute under

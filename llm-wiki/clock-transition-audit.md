@@ -111,6 +111,51 @@
      (`source/gpu_backend_apply_scalar_shift_runtime.h`) now clears positive
      live VF offsets before **any** uniform scalar sign (`+`, `0`, `-`).
      Covered by Suites 10F-7 (`15999`) and 10F-8 (`16000`).
+  7. **Linux retained lock/explicit-point composition & post-crash unowned
+     refusals (fourth review, A–D, H, M):**
+     - When a non-resetting legacy GPU-offset request arrives while Linux
+       `committedIntent` retains a `FLATTEN`/`HARD` lock or explicit curve
+       edits (`source/linux_backend_mutation.cpp`, `retainedCurveIntent`),
+       retained graphics constraints are composed into `combinedGraphics` and
+       written through the VF curve (`scalar=0`, leaving non-graphics domains
+       untouched). Feasible `+20`/`0`/`-30` preserve the ceiling/explicit
+       edits; conflicting `+105` over `FLATTEN@55` (Turing/Lovelace/Blackwell)
+       and `+180` over explicit `ci=32` refuse before mutation with zero
+       ceiling breach. (Windows legacy GPU-offset Apply replaces prior curve
+       points/locks per `main_service_apply_runtime.cpp`, captured explicitly
+       in differential scenario `flatten_scalar_uniform` and
+       `RefDomainState::legacyGpuOffsetReplacesLockAndPoints`.) Covered by
+       Linux Suite 8g (`16010-16016`), updated `15929`, and `M26`.
+     - When `applicationScope != DESIRED_SCOPE_REPLACE_PROFILE`,
+       `!resetOcBeforeApply`, and `!previousIntent || !previousIntent->hasGpuOffset`,
+       Linux refuses before mutation both a uniform scalar over live shaped VF
+       offsets (`seq=260`, `16017`, `M27`) and a selective VF offset over a
+       live unowned NVML scalar (`seq=3810`, `16018-16019`, `M31`).
+     - **Platform CT-01 difference on Pascal negative VF + MEM Apply (`seq=71`,
+       Finding H):** `source/linux_apply_ceiling.h` sets `memoryMayDropFlatten`
+       on any live negative VF offset (refusing before mutation with zero
+       writes on Pascal), whereas Windows `source/gpu_backend_apply.cpp` only
+       flags `outgoingOwnedFlatten` / `LOCK_MODE_FLATTEN`. Modeled explicitly
+       per platform in `tests/integrated_sim_fuzz.cpp` (`r4_h_seq71_pascal_neg_mem`).
+     - **Physical vs observable post-SIGKILL pin (Finding M):** Linux random
+       walks keep `safeTransitionCeilingMHz` at the true physical ceiling while
+       recording unpersisted lost-pin events separately via
+       `hiddenPostCrashPin` (`16023-16024`).
+  8. **Windows `HARD`-lock transition anchor fixes (caught by full-curve
+     `160×120` reference model):**
+     - `source/gpu_backend_apply.cpp:611`: `curveRequest` previously checked
+       `outgoingOwnedFlatten` (`FLATTEN` only) instead of
+       `outgoingOwnedFlattenCi >= 0` (`FLATTEN` or `HARD`), so releasing an
+       owned `HARD` pin via a non-resetting uniform GPU offset skipped
+       `apply_build_curve_targets()` and left the `HARD` anchor point stale or
+       shifted (`s122-st3`, `s55-st85`, `s95-st13`, `s12-st84`).
+     - `source/gpu_backend_apply_targets.h:234`: transitioning `FLATTEN -> HARD`
+       computed `lockMhz - (originalCurveFreqkHz - originalCurveOffsets)` on a
+       hardware-clamped `-2500 MHz` plateau point, writing bogus `-2181/-2182 MHz`
+       anchor deltas; now resets that point to the incoming batch offset and
+       lets the NVML `HARD` pin enforce `lockMhz`.
+     - Covered by strengthened `10F-7b` and new `10F-7c` (`15999`) plus all 4
+       shards of Windows `160×120`.
 - **NVML operational-error non-fallback (2026-12-28):** cross-OS differential
   testing (`tools/sim_differential_compare.py`) surfaced that
   `source/linux_backend_clock_offsets.h` and `source/main_runtime_nvml.cpp`

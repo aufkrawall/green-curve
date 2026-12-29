@@ -5,6 +5,99 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2026-12-29: Fourth-review production fixes, fuzz/ref-model/diff/CI hardening (PR #25)
+
+- **Fourth-review production fixes (A–F + fuzz discoveries):**
+  - **Linux retained lock/explicit-point composition (A & B):** in
+    `source/linux_backend_mutation.cpp`, non-resetting legacy GPU-offset
+    requests when `committedIntent` retains a `FLATTEN`/`HARD` lock or explicit
+    curve edits now compose into the VF curve (`retainedCurveIntent` copies
+    retained graphics constraints into `combinedGraphics` while keeping
+    non-graphics domains untouched). Feasible `+20`/`0`/`-30` preserve the
+    retained ceiling/edits with `scalar=0`; conflicting `+105` over `FLATTEN@55`
+    (Turing/Lovelace/Blackwell) and `+180` over explicit `ci=32` fail safely
+    with zero ceiling breach (`16010-16016`, `15929`, `M26`).
+  - **Linux post-crash unowned VF/scalar refusals (C & D):** refuse non-resetting
+    uniform scalar over unowned live VF offsets (`seq=260`, `16017`, `M27`) and
+    non-resetting selective VF offset over an unowned live NVML scalar
+    (`seq=3810`, `16018-16019`, `M31`) before mutation unless `resetOcBeforeApply`
+    or `DESIRED_SCOPE_REPLACE_PROFILE` is requested.
+  - **Windows & shared emergency handback retry + dedup (E):**
+    `fan_emergency_handback_execute_ex()` performs one bounded emergency duty
+    retry when `!autoWriteOk[f]` and attempt 1 leaves neither verified Auto nor
+    verified emergency cooling (`recoveryEmergencyAttemptedCount`, `15587`,
+    `15980-15981`, `16020`, `M29`). Added
+    `AppData::lastRollbackFanHandbackAutoVerified` so verified rollback Auto
+    skips a duplicate `nvml_emergency_fan_handback()` pass (`15981`, `M28`),
+    keeping `source/main_service_lifecycle_apply.cpp` at 796 lines.
+  - **Linux emergency ownership snapshot & stale fault cleanup (F, rand 709,
+    Windows rand 251):** `populate_snapshot()` reports `FAN_MODE_FIXED` (with
+    emergency duty and dormant worker flags) whenever the ownership marker
+    matches the selected GPU and `fanFault` holds non-Auto emergency/unresolved
+    ownership (`16021`, `M30`); both `daemon_fan_ownership_release_for_uncertain()`
+    (`source/linux_fan_ownership.h`) and `service_fan_fault_clear_stale_handback()`
+    (`source/main_service_fan_fault.cpp`) clear stale `REPEATED_FAILURES`
+    non-Auto handback faults after verified Auto handback (`16022`, `16025-16026`,
+    `M32`, `M35`). Fixed `tests/windows_full_sim_harness.h::reset_in_process_globals()`
+    to clear `g_serviceFanFault` and `g_serviceFanFaultSerial`.
+- **Verification & infrastructure (G–M):**
+  - **Pascal `seq=71` reachability (H):** confirmed Linux CT-01 legitimately
+    refuses non-resetting MEM Apply over live negative VF offsets on Pascal
+    (`memoryMayDropFlatten` in `linux_apply_ceiling.h`), whereas Windows only
+    flags `outgoingOwnedFlatten` (`gpu_backend_apply.cpp`); modeled per-platform
+    reachability explicitly in `tests/integrated_sim_fuzz.cpp` and verified
+    zero-write refusal on Linux (`r4_h_seq71_pascal_neg_mem`).
+  - **Reference model & retired-intent guard (I & J):** upgraded
+    `tests/sim_reference_model.h` to check every populated editable VF point,
+    retained `FLATTEN` ceilings (with exact zero allowance on graphics writes
+    and quantized thermal-boost shift on sparse non-graphics updates), retained
+    explicit absolute edits, `HARD` pin (`expectedPinActive`),
+    `expectedFlattenActive`, and untouched mem/power; separated Windows vs
+    Linux legacy replacement semantics (`legacyGpuOffsetReplacesLockAndPoints`);
+    added `M33`/`M34` negative controls (`15588-15589`); added independent
+    `RetiredNonFanGuard` across fan-only Auto and resume in
+    `tests/integrated_sim_fuzz.cpp`.
+  - **Fuzzer & CI (G & L):** added `--count`/`--seed`/`--start`/`--seq`/
+    `--continue`/`--max-failures`, decoded trace dumps, C byte dumps, and 14
+    named seeds (all Round 3 & Round 4 reviewer byte sequences) to
+    `tests/integrated_sim_fuzz.cpp`; added `GC_SIM_SEED_START`/`GC_SIM_SEED_END`/
+    `GC_SIM_PROGRESS` sharding; updated `.github/workflows/ci.yml` with
+    self-tests, fuzz corpus, fast critical mutations, and split-OS
+    `differential-compare` job, plus `.github/workflows/sim-extended.yml` for
+    scheduled `160x400` Linux walks, 5,000-sequence fuzzing, ASan+UBSan sim,
+    sharded 4x40x120 Windows walks, and full mutation suites.
+  - **Differential compare & `hiddenPostCrashPin` (K & M):** fixed stale `r` in
+    `tests/linux_full_sim_scenarios_ext.h`, expanded `DIFF_SUMMARY` to 20 fields
+    (incl. `vfMin`, `vfMax`, `vfHash`, `lock`, `excl`, `faultKind`) and 10
+    scenarios (incl. `flatten_scalar_uniform`), enforced `EXPECTED_COMMON`
+    across both OSes (`--self-test` 9/9, live `10/10 matched`), and separated
+    physical `safeTransitionCeilingMHz` from observable post-SIGKILL peak in
+    `tests/linux_full_sim_scenarios.h` (`16023-16024`).
+- **Open note:** `linux_daemon.cpp` clears `ctl.stateUncertain` on a successful
+  sparse fan-only Apply even if suspend reset hardware to stock while a retained
+  `FLATTEN`/power intent remained in `ctl.activeDesired` (noted for future
+  scoping; `linux_daemon_commit_rollback_tests.cpp` was kept unchanged).
+- **Additional Windows `HARD`-lock defects caught by the upgraded `160x120`
+  full-curve reference model:**
+  - `source/gpu_backend_apply.cpp:611` checked `outgoingOwnedFlatten`
+    (`FLATTEN` only) instead of `outgoingOwnedFlattenCi >= 0`, so releasing an
+    owned `HARD` pin via a non-resetting uniform GPU offset skipped
+    `apply_build_curve_targets()` and left the `HARD` anchor stale/shifted
+    (reproduced across all 4 shards: `s12-st84`, `s55-st85`, `s95-st13`,
+    `s122-st3`).
+  - `source/gpu_backend_apply_targets.h:234` computed `FLATTEN -> HARD` anchor
+    deltas against hardware-clamped flattened plateau points (`-2181/-2182 MHz`);
+    now resets that point to the incoming batch offset and lets the NVML `HARD`
+    pin enforce `lockMhz`.
+  - Covered by strengthened `10F-7b` and new `10F-7c` (`15999`), verified by
+    4-shard Windows `160x120` (`507.0s` wall-clock, 0 failures).
+  - Fixed Windows ASan stack overflow in `windows_full_sim_fixture.exe` by
+    making `SimServiceHost host{}` `static` and splitting `run_suite_10f_*`
+    into `GC_NOINLINE` siblings (was 641 KB in one frame under ASan).
+- **Ratchets preserved:** `source/main.cpp` = 796,
+  `source/gpu_backend_apply.cpp` = 1476,
+  `source/main_service_lifecycle_apply.cpp` = 796.
+
 ## 2026-12-29: Third-review production fixes and extended-walk discoveries (PR #25)
 
 - **Third-review production fixes (A–E):**
