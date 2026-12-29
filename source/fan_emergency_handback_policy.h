@@ -54,6 +54,14 @@ struct FanHandbackReadResult {
     int measuredPct;
 };
 
+struct FanHandbackAutoResult {
+    bool accepted;
+    bool defaultWriteAttempted;
+    bool defaultWriteOk;
+    bool policyWriteAttempted;
+    bool policyWriteOk;
+};
+
 struct FanHandbackEmergencyResult {
     bool policyWriteAttempted;
     bool policyWriteOk;
@@ -64,6 +72,7 @@ struct FanEmergencyHandbackReport {
     FanEmergencyHandbackOutcome outcome;
     unsigned int fanCount;
     unsigned int autoVerifiedCount;
+    unsigned int assumedAutoCount;
     unsigned int emergencyVerifiedCount;
     unsigned int failedCount;
     unsigned int unknownCount;
@@ -143,13 +152,13 @@ static inline gc_u8 fan_emergency_handback_to_wire(
 //   tryAuto(unsigned int fan) -> bool (true if driver accepted Auto write)
 //   tryEmergencyEx(unsigned int fan, int pct) -> FanHandbackEmergencyResult
 //   readFan(unsigned int fan) -> FanHandbackReadResult
-template <typename TryAuto, typename TryEmergencyEx, typename ReadFan>
-static inline FanEmergencyHandbackReport fan_emergency_handback_execute_ex(
+template <typename TryAutoEx, typename TryEmergencyEx, typename ReadFan>
+static inline FanEmergencyHandbackReport fan_emergency_handback_execute_ex2(
     unsigned int fanCount,
     int minPct,
     int maxPct,
     bool rangeKnown,
-    TryAuto&& tryAuto,
+    TryAutoEx&& tryAutoEx,
     TryEmergencyEx&& tryEmergencyEx,
     ReadFan&& readFan) {
     FanEmergencyHandbackReport report = {};
@@ -163,14 +172,17 @@ static inline FanEmergencyHandbackReport fan_emergency_handback_execute_ex(
     if (fanCount > MAX_GPU_FANS) fanCount = MAX_GPU_FANS;
     report.fanCount = fanCount;
 
+    FanHandbackAutoResult autoRes[MAX_GPU_FANS] = {};
     bool autoWriteOk[MAX_GPU_FANS] = {};
     bool emergencyWriteAttempted[MAX_GPU_FANS] = {};
     FanHandbackEmergencyResult emgRes[MAX_GPU_FANS] = {};
     bool acceptedUnsupportedAuto[MAX_GPU_FANS] = {};
+    bool setterConflictAuto[MAX_GPU_FANS] = {};
     bool recoveryUnverified[MAX_GPU_FANS] = {};
 
     for (unsigned int f = 0; f < fanCount; ++f) {
-        autoWriteOk[f] = tryAuto(f);
+        autoRes[f] = tryAutoEx(f);
+        autoWriteOk[f] = autoRes[f].accepted;
     }
 
     for (unsigned int f = 0; f < fanCount; ++f) {
@@ -178,8 +190,15 @@ static inline FanEmergencyHandbackReport fan_emergency_handback_execute_ex(
         if (rd.readOk && rd.policyKnown && rd.isAuto) {
             report.perFan[f] = FAN_HANDBACK_FAN_VERIFIED_AUTO;
         } else if (rd.readOk && rd.policyUnsupported && autoWriteOk[f]) {
-            acceptedUnsupportedAuto[f] = true;
-            report.perFan[f] = FAN_HANDBACK_FAN_VERIFIED_AUTO;
+            // When policy readback is unsupported, an explicit failure from
+            // setFanControlPolicy(AUTO) contradicts a silent OK from
+            // setDefaultFanSpeed(); never assume Auto on conflicting setters.
+            if (autoRes[f].policyWriteAttempted && !autoRes[f].policyWriteOk) {
+                setterConflictAuto[f] = true;
+            } else {
+                acceptedUnsupportedAuto[f] = true;
+                report.perFan[f] = FAN_HANDBACK_FAN_VERIFIED_AUTO;
+            }
         }
     }
 
@@ -218,7 +237,8 @@ static inline FanEmergencyHandbackReport fan_emergency_handback_execute_ex(
                  (rd.measuredKnown && rd.measuredPct < report.emergencyPercent));
             if (autoWriteOk[f] && emgRes[f].policyWriteAttempted) {
                 ++report.recoveryAutoAttemptedCount;
-                if (tryAuto(f)) {
+                const FanHandbackAutoResult recAuto = tryAutoEx(f);
+                if (recAuto.accepted) {
                     const FanHandbackReadResult recRd = readFan(f);
                     if (recRd.readOk && recRd.policyKnown && recRd.isAuto) {
                         report.perFan[f] = FAN_HANDBACK_FAN_VERIFIED_AUTO;
@@ -227,6 +247,40 @@ static inline FanEmergencyHandbackReport fan_emergency_handback_execute_ex(
                     }
                     recoveryUnverified[f] = true;
                 }
+                // Auto recovery failed or stayed unverified after an initial
+                // emergency attempt that did not secure cooling. Make one
+                // bounded final emergency duty attempt and verify live state.
+                ++report.recoveryEmergencyAttemptedCount;
+                const FanHandbackEmergencyResult finalEmg =
+                    tryEmergencyEx(f, report.emergencyPercent);
+                if (finalEmg.policyWriteAttempted && !finalEmg.policyWriteOk) {
+                    ++report.emergencyPolicyFailCount;
+                }
+                emgRes[f] = finalEmg;
+                const FanHandbackReadResult finRd = readFan(f);
+                if (finRd.readOk && finRd.policyKnown && finRd.isAuto) {
+                    report.perFan[f] = FAN_HANDBACK_FAN_VERIFIED_AUTO;
+                    ++report.recoveryEmergencyVerifiedCount;
+                    continue;
+                }
+                if (finRd.readOk &&
+                    (!finRd.policyKnown || finRd.isManual) &&
+                    fan_manual_write_confirmed(
+                        report.emergencyPercent,
+                        finRd.measuredKnown ? finRd.measuredPct : 0,
+                        finRd.targetPct, finRd.targetKnown)) {
+                    report.perFan[f] = FAN_HANDBACK_FAN_VERIFIED_EMERGENCY;
+                    ++report.recoveryEmergencyVerifiedCount;
+                    continue;
+                }
+                const bool finLowManual =
+                    finRd.readOk && finRd.isManual &&
+                    ((finRd.targetKnown && finRd.targetPct < report.emergencyPercent) ||
+                     (finRd.measuredKnown && finRd.measuredPct < report.emergencyPercent));
+                report.perFan[f] = (!emgRes[f].dutyWriteOk || finLowManual)
+                    ? FAN_HANDBACK_FAN_FAILED
+                    : FAN_HANDBACK_FAN_UNKNOWN;
+                continue;
             } else if (!autoWriteOk[f]) {
                 // Auto was refused and the first emergency write left neither
                 // verified Auto nor verified emergency cooling (e.g. one-shot
@@ -272,7 +326,10 @@ static inline FanEmergencyHandbackReport fan_emergency_handback_execute_ex(
     }
 
     for (unsigned int f = 0; f < fanCount; ++f) {
-        if (acceptedUnsupportedAuto[f]) ++report.unsupportedAutoCount;
+        if (acceptedUnsupportedAuto[f]) {
+            ++report.unsupportedAutoCount;
+            ++report.assumedAutoCount;
+        }
         switch (report.perFan[f]) {
             case FAN_HANDBACK_FAN_VERIFIED_AUTO:
                 ++report.autoVerifiedCount;
@@ -324,7 +381,9 @@ static inline FanEmergencyHandbackReport fan_emergency_handback_execute_ex(
             break;
         }
         const char* tag = "unverified";
-        if (recoveryUnverified[f]) {
+        if (setterConflictAuto[f]) {
+            tag = "auto-setter-conflict";
+        } else if (recoveryUnverified[f]) {
             tag = "rec-auto-unverified";
         } else if (report.perFan[f] == FAN_HANDBACK_FAN_FAILED) {
             if (!autoWriteOk[f]) tag = "auto+emg-fail";
@@ -345,6 +404,25 @@ static inline FanEmergencyHandbackReport fan_emergency_handback_execute_ex(
         report.summary[pos] = '\0';
     }
     return report;
+}
+
+// Compatibility wrapper for callers whose auto callback returns bool.
+template <typename TryAuto, typename TryEmergencyEx, typename ReadFan>
+static inline FanEmergencyHandbackReport fan_emergency_handback_execute_ex(
+    unsigned int fanCount,
+    int minPct,
+    int maxPct,
+    bool rangeKnown,
+    TryAuto&& tryAuto,
+    TryEmergencyEx&& tryEmergencyEx,
+    ReadFan&& readFan) {
+    auto wrapAuto = [&](unsigned int f) -> FanHandbackAutoResult {
+        FanHandbackAutoResult r = {};
+        r.accepted = tryAuto(f);
+        return r;
+    };
+    return fan_emergency_handback_execute_ex2(
+        fanCount, minPct, maxPct, rangeKnown, wrapAuto, tryEmergencyEx, readFan);
 }
 
 // Compatibility wrapper for callers whose emergency callback returns bool.

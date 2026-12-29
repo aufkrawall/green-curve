@@ -522,7 +522,9 @@ static LinuxAutoRestoreOutcome daemon_automatic_restore_write(LinuxGpuController
         char stateErr[256] = {};
         store_daemon_record(ctl, LINUX_DAEMON_RECORD_UNCERTAIN, target, &committed,
                             stateErr, sizeof(stateErr), 0, SERVICE_OPERATION_NONE, role, &binding);
-        daemon_enter_uncertain_state(ctl, "automatic restore write failed");
+        daemon_enter_uncertain_state(ctl, "automatic restore write failed",
+            service_desired_mutation_domains(&committed) |
+            (committed.hasGpuOffset ? (gc_u32)SERVICE_MUTATION_DOMAIN_GPU_OFFSET : 0u));
         auto_restore_note_automatic_failure(ctl, trigger, outcome.message,
                                             mutation.rollbackSucceeded);
         dlog("daemon auto-restore: %s failed -> %s (rollback=%d anyWrite=%d)\n",
@@ -549,7 +551,9 @@ static LinuxAutoRestoreOutcome daemon_automatic_restore_write(LinuxGpuController
         bool uncertaintyRecorded = store_daemon_record(ctl,
             LINUX_DAEMON_RECORD_UNCERTAIN, &committedTarget, &committed,
             uncertainErr, sizeof(uncertainErr), 0, SERVICE_OPERATION_NONE, role, &binding);
-        daemon_enter_uncertain_state(ctl, "automatic restore persistence failed");
+        daemon_enter_uncertain_state(ctl, "automatic restore persistence failed",
+            service_desired_mutation_domains(&committed) |
+            (committed.hasGpuOffset ? (gc_u32)SERVICE_MUTATION_DOMAIN_GPU_OFFSET : 0u));
         gc_snprintf(outcome.message, sizeof(outcome.message),
                     "automatic restore persistence failed after hardware "
                     "write; hardware rollback %s: %s",
@@ -576,6 +580,11 @@ static LinuxAutoRestoreOutcome daemon_automatic_restore_write(LinuxGpuController
     ctl.activeTargetUuid = binding;
     ctl.hasActiveDesired = true;
     ctl.stateUncertain = false;
+    ctl.uncertainDomains = 0;
+    if (committed.hasFan) {
+        ctl.fanRecoveryHold = false;
+        linux_daemon_clear_stale_handback_fault(ctl);
+    }
     ctl.fanFailureCount = 0;
     if (ctl.fanOwnershipMarkerCommitted &&
         ((committed.hasFan && committed.fanMode == FAN_MODE_AUTO) ||

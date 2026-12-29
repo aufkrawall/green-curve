@@ -63,20 +63,30 @@ bool linux_backend_emergency_fan_handback(LinuxGpuState* g,
     }
     (void)countFromCache;
     if (numFans > MAX_GPU_FANS) numFans = MAX_GPU_FANS;
-    auto tryAuto = [&](unsigned int fan) -> bool {
+    auto tryAutoEx = [&](unsigned int fan) -> FanHandbackAutoResult {
+        FanHandbackAutoResult res = {};
         nvmlReturn_t defRc = NVML_ERROR_NOT_SUPPORTED;
         nvmlReturn_t polRc = NVML_ERROR_NOT_SUPPORTED;
-        if (a->setDefaultFanSpeed)
+        if (a->setDefaultFanSpeed) {
+            res.defaultWriteAttempted = true;
             defRc = a->setDefaultFanSpeed(g->nvmlDevice, fan);
-        if (a->setFanControlPolicy)
+            res.defaultWriteOk = (defRc == NVML_SUCCESS);
+        }
+        if (a->setFanControlPolicy) {
+            res.policyWriteAttempted = true;
             polRc = a->setFanControlPolicy(g->nvmlDevice, fan,
                 NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW);
-        const bool ok = defRc == NVML_SUCCESS || polRc == NVML_SUCCESS;
-        if (!ok) {
+            res.policyWriteOk = (polRc == NVML_SUCCESS);
+        }
+        res.accepted = res.defaultWriteOk || res.policyWriteOk;
+        if (!res.accepted) {
             lb_log("fan emergency handback: fan %u auto failed (default=%d policy=%d)\n",
                    fan, (int)defRc, (int)polRc);
+        } else if (res.policyWriteAttempted && !res.policyWriteOk) {
+            lb_log("fan emergency handback: fan %u auto setter conflict (default=%d policy=%d)\n",
+                   fan, (int)defRc, (int)polRc);
         }
-        return ok;
+        return res;
     };
     auto tryEmergency = [&](unsigned int fan, int pct) -> FanHandbackEmergencyResult {
         FanHandbackEmergencyResult res = {};
@@ -134,9 +144,9 @@ bool linux_backend_emergency_fan_handback(LinuxGpuState* g,
         }
         return rd;
     };
-    const FanEmergencyHandbackReport report = fan_emergency_handback_execute_ex(
+    const FanEmergencyHandbackReport report = fan_emergency_handback_execute_ex2(
         numFans, g->fanMinPct, g->fanMaxPct, g->fanRangeKnown,
-        tryAuto, tryEmergency, readFan);
+        tryAutoEx, tryEmergency, readFan);
     const bool autoVerified = fan_emergency_handback_is_fully_auto(report.outcome);
     if (autoVerified) g->fanWriteLogged = false;
     if (reportOut) *reportOut = report;

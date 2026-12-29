@@ -248,28 +248,36 @@ static bool nvml_emergency_fan_handback(FanEmergencyHandbackReport* reportOut,
             g_app.fanRangeKnown = true;
         }
     }
-    auto tryAuto = [&](unsigned int fan) -> bool {
+    auto tryAutoEx = [&](unsigned int fan) -> FanHandbackAutoResult {
+        FanHandbackAutoResult res = {};
         nvmlReturn_t defaultResult = NVML_ERROR_NOT_SUPPORTED;
         nvmlReturn_t policyResult = NVML_ERROR_NOT_SUPPORTED;
         if (g_nvml_api.setDefaultFanSpeed) {
             char phase[128] = {};
             StringCchPrintfA(phase, ARRAY_COUNT(phase), "Emergency handback auto default: fan=%u", fan);
             set_last_apply_phase(phase);
+            res.defaultWriteAttempted = true;
             defaultResult = g_nvml_api.setDefaultFanSpeed(g_app.nvmlDevice, fan);
+            res.defaultWriteOk = (defaultResult == NVML_SUCCESS);
         }
         if (g_nvml_api.setFanControlPolicy) {
             char phase[128] = {};
             StringCchPrintfA(phase, ARRAY_COUNT(phase), "Emergency handback auto policy: fan=%u", fan);
             set_last_apply_phase(phase);
+            res.policyWriteAttempted = true;
             policyResult = g_nvml_api.setFanControlPolicy(g_app.nvmlDevice, fan,
                 NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW);
+            res.policyWriteOk = (policyResult == NVML_SUCCESS);
         }
-        const bool ok = defaultResult == NVML_SUCCESS || policyResult == NVML_SUCCESS;
-        if (!ok) {
+        res.accepted = res.defaultWriteOk || res.policyWriteOk;
+        if (!res.accepted) {
             debug_log("nvml_emergency_fan_handback: fan=%u auto failed (default=%d policy=%d)\n",
                 fan, (int)defaultResult, (int)policyResult);
+        } else if (res.policyWriteAttempted && !res.policyWriteOk) {
+            debug_log("nvml_emergency_fan_handback: fan=%u auto setter conflict (default=%d policy=%d)\n",
+                fan, (int)defaultResult, (int)policyResult);
         }
-        return ok;
+        return res;
     };
     auto tryEmergency = [&](unsigned int fan, int pct) -> FanHandbackEmergencyResult {
         FanHandbackEmergencyResult res = {};
@@ -351,9 +359,9 @@ static bool nvml_emergency_fan_handback(FanEmergencyHandbackReport* reportOut,
         }
         return rd;
     };
-    const FanEmergencyHandbackReport report = fan_emergency_handback_execute_ex(
+    const FanEmergencyHandbackReport report = fan_emergency_handback_execute_ex2(
         count, (int)g_app.fanMinPct, (int)g_app.fanMaxPct, g_app.fanRangeKnown,
-        tryAuto, tryEmergency, readFan);
+        tryAutoEx, tryEmergency, readFan);
     const bool fullyAuto = fan_emergency_handback_is_fully_auto(report.outcome);
     g_app.fanIsAuto = fullyAuto;
     if (fullyAuto) g_app.fanMutationAttempted = false;

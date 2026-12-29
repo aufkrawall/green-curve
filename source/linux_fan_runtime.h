@@ -232,7 +232,7 @@ static pl_thread_ret fan_reassert_thread(void* arg) {
         }
         observedGeneration = fan_runtime_generation(ctl);
         bool active = linux_daemon_fan_runtime_active(ctl.gpuReady,
-            ctl.hasActiveDesired, ctl.stateUncertain,
+            ctl.hasActiveDesired, ctl.stateUncertain || linux_daemon_fan_in_emergency_hold(ctl),
             linux_gpu_identity_matches(&ctl.activeTarget, &ctl.gpu.selectedGpu),
             ctl.activeDesired.hasFan != 0, ctl.activeDesired.fanMode,
             ctl.activeDesired.fanAuto != 0);
@@ -307,7 +307,7 @@ static pl_thread_ret fan_reassert_thread(void* arg) {
             continue;
         }
         active = linux_daemon_fan_runtime_active(ctl.gpuReady,
-            ctl.hasActiveDesired, ctl.stateUncertain,
+            ctl.hasActiveDesired, ctl.stateUncertain || linux_daemon_fan_in_emergency_hold(ctl),
             linux_gpu_identity_matches(&ctl.activeTarget, &ctl.gpu.selectedGpu),
             ctl.activeDesired.hasFan != 0, ctl.activeDesired.fanMode,
             ctl.activeDesired.fanAuto != 0);

@@ -75,4 +75,19 @@ static bool apply_clear_positive_vf_before_scalar(
     return true;
 }
 
+// True when a non-resetting legacy uniform NVML scalar offset replaces the
+// prior curve/points and must zero any remaining outgoing negative VF offsets
+// (e.g. a protective explicit point or selective underclock) after the scalar
+// write completes, so clocks never rise before the scalar lands and no stale
+// negative VF delta remains afterwards.
+static inline bool apply_legacy_scalar_replaces_curve_offsets(
+    const DesiredSettings* desired, bool hasCurveEdits, bool hasLock,
+    bool haveNonZeroCurveOffsets) {
+    return desired && !desired->resetOcBeforeApply &&
+        desired->applicationScope == DESIRED_SCOPE_LEGACY &&
+        desired->hasGpuOffset && desired->gpuOffsetExcludeLowCount == 0 &&
+        !hasCurveEdits && !hasLock && haveNonZeroCurveOffsets &&
+        desired_named_graphics_surface(*desired) == 0;
+}
+
 #endif

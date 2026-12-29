@@ -121,6 +121,7 @@ static void daemon_fan_ownership_retire(LinuxGpuController& ctl, const char* rea
     if (ok) {
         ctl.fanOwnershipMarkerCommitted = false;
         ctl.fanOwnershipHandbackPending = false;
+        ctl.fanRecoveryHold = false;
         ctl.fanOwnershipRecord = {};
     }
     dlog("daemon fan ownership: marker %s (%s)%s%s\n",
@@ -153,11 +154,10 @@ static void daemon_fan_ownership_release_for_uncertain(LinuxGpuController& ctl, 
          report.summary[0] ? report.summary : (emergencySafe ? "emergency" : "failed"));
     if (autoOk) {
         daemon_fan_ownership_retire(ctl, why);
-        if (ctl.fanFault.kind == SERVICE_FAN_FAULT_REPEATED_FAILURES &&
-            ctl.fanFault.handback != SERVICE_FAN_HANDBACK_DRIVER_AUTO) {
-            ctl.fanFault = ServiceFanFault{};
-        }
+        linux_daemon_clear_stale_handback_fault(ctl);
+        ctl.fanRecoveryHold = false;
     } else {
+        ctl.fanRecoveryHold = true;
         char faultDetail[SERVICE_FAN_FAULT_DETAIL_CHARS] = {};
         snprintf(faultDetail, sizeof(faultDetail), "%s; %s",
                  report.summary[0] ? report.summary : "emergency handback incomplete", why);
@@ -167,10 +167,12 @@ static void daemon_fan_ownership_release_for_uncertain(LinuxGpuController& ctl, 
 }
 
 // Every transition into uncertainty after a hardware write goes through here.
-static void daemon_enter_uncertain_state(LinuxGpuController& ctl, const char* reason) {
+static void daemon_enter_uncertain_state(LinuxGpuController& ctl, const char* reason,
+                                         gc_u32 domains = 0) {
     if (!ctl.stateUncertain)
         dlog("daemon state: entering uncertain state (%s)\n",
              reason && reason[0] ? reason : "unspecified");
+    ctl.uncertainDomains |= (domains != 0 ? domains : linux_daemon_owned_domains_mask(ctl));
     ctl.stateUncertain = true;
     ++ctl.uncertainSerial;
     daemon_fan_ownership_release_for_uncertain(ctl, reason);
@@ -186,16 +188,17 @@ static void daemon_enter_uncertain_after_fan_lockout(LinuxGpuController& ctl, co
     const char* why = reason && reason[0] ? reason : "unspecified";
     if (!ctl.stateUncertain)
         dlog("daemon state: entering uncertain state (%s)\n", why);
+    ctl.uncertainDomains |= linux_daemon_owned_domains_mask(ctl) |
+                            (gc_u32)SERVICE_MUTATION_DOMAIN_FAN;
     ctl.stateUncertain = true;
     ++ctl.uncertainSerial;
     if (!ctl.fanOwnershipMarkerCommitted) return;
     if (autoOk) {
         daemon_fan_ownership_retire(ctl, why);
-        if (ctl.fanFault.kind == SERVICE_FAN_FAULT_REPEATED_FAILURES &&
-            ctl.fanFault.handback != SERVICE_FAN_HANDBACK_DRIVER_AUTO) {
-            ctl.fanFault = ServiceFanFault{};
-        }
+        linux_daemon_clear_stale_handback_fault(ctl);
+        ctl.fanRecoveryHold = false;
     } else {
+        ctl.fanRecoveryHold = true;
         dlog("daemon fan ownership: marker retained (%s); the driver did not "
              "take the fan back\n", why);
     }
@@ -320,7 +323,10 @@ static void daemon_fan_ownership_run_handback(LinuxGpuController& ctl, LinuxFanO
          report.summary[0] ? report.summary : "none");
     if (autoOk) {
         daemon_fan_ownership_retire(ctl, "startup handback returned the fan");
+        linux_daemon_clear_stale_handback_fault(ctl);
+        ctl.fanRecoveryHold = false;
     } else {
+        ctl.fanRecoveryHold = true;
         // Survived but refused: this attempt returned, so it does not count as
         // one that died; the next start may try again.  Tell clients now.
         char faultDetail[SERVICE_FAN_FAULT_DETAIL_CHARS] = {};

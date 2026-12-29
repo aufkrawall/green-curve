@@ -180,13 +180,13 @@ static bool apply_build_curve_targets(
                    desired->hasGpuOffset && !desired->resetOcBeforeApply &&
                    !desired_curve_point_present(desired, ci)) {
             // Non-resetting uniform scalar or lock replacement over an outgoing
-            // owned FLATTEN tail: replace the superseded tail floor with the
-            // incoming batch offset (0 on split backends, uniform MHz on global
-            // VF backends) so points never stay crushed at -2500 MHz or break
-            // uniform offset detection on global VF backends.
+            // owned FLATTEN tail or outgoing negative VF offsets: replace the
+            // superseded delta with the incoming batch offset (0 on split
+            // backends, uniform MHz on global VF backends) so points never stay
+            // crushed or retain stale negative deltas.
             offset = (long long)gpu_offset_component_mhz_for_point(ci,
                 batchOffsetMHz, desiredActiveGpuOffsetExcludeLowCount) * 1000;
-            write = true;
+            write = (outgoingOwnedFlattenCi > 0 || originalCurveOffsets[ci] != offset);
         }
         const bool tail = hasLock && lockMhz > 0 && lockedTailMask[ci];
         // A projected point must NOT be re-derived from the live base.  Its

@@ -47,6 +47,7 @@ static bool reset_oc_before_gui_apply(const DesiredSettings* desired,
     // percentage, has never had its power target moved by Green Curve, and
     // cannot accept a write; issuing one anyway aborted the whole Apply before
     // the VF curve was touched.  See power_reset_before_apply_required().
+    if (desired && desired->hasPowerLimit) (void)nvml_read_power_limit();
     bool powerSurfaceAvailable = power_limit_surface_available(
         g_app.readback.powerLimit, g_app.powerLimitDefaultmW, g_app.powerLimitCurrentmW);
     const bool forcePowerWrite = g_app.powerLimitWriteUncertain &&

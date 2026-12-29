@@ -169,19 +169,21 @@ static void populate_snapshot(LinuxGpuController& ctl, ServiceSnapshot* s, Contr
 
     const bool intentMatchesSelected = ctl.hasActiveDesired &&
         linux_gpu_identity_matches(&ctl.activeTarget, &ctl.gpu.selectedGpu);
+    const bool fanHold = linux_daemon_fan_in_emergency_hold(ctl);
     const bool fanRuntimeActive = linux_daemon_fan_runtime_active(ctl.gpuReady,
-        ctl.hasActiveDesired, ctl.stateUncertain, intentMatchesSelected,
+        ctl.hasActiveDesired, ctl.stateUncertain || fanHold, intentMatchesSelected,
         ctl.activeDesired.hasFan != 0, ctl.activeDesired.fanMode,
         ctl.activeDesired.fanAuto != 0);
     const bool intentOwnsSelectedFan = intentMatchesSelected &&
-        !ctl.stateUncertain && ctl.activeDesired.hasFan != 0;
+        !ctl.stateUncertain && !fanHold && ctl.activeDesired.hasFan != 0;
     const bool markerMatchesSelected = ctl.fanOwnershipMarkerCommitted &&
         (!ctl.fanOwnershipRecord.targetGpu.valid ||
          linux_gpu_identity_matches(&ctl.fanOwnershipRecord.targetGpu, &ctl.gpu.selectedGpu));
     const bool emergencyMarkerActive = markerMatchesSelected &&
         !intentOwnsSelectedFan &&
-        ctl.fanFault.kind != SERVICE_FAN_FAULT_NONE &&
-        ctl.fanFault.handback != SERVICE_FAN_HANDBACK_DRIVER_AUTO;
+        (ctl.fanRecoveryHold ||
+         (ctl.fanFault.kind != SERVICE_FAN_FAULT_NONE &&
+          ctl.fanFault.handback != SERVICE_FAN_HANDBACK_DRIVER_AUTO));
     if (ctl.hasActiveDesired) {
         s->hasLock = ctl.activeDesired.hasLock;
         s->lockCi = ctl.activeDesired.lockCi;

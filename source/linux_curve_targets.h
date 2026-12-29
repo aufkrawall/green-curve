@@ -253,6 +253,93 @@ static inline bool linux_curve_rebuild_keeps_shape(const LinuxCurveTargetBuildRe
         linux_curve_rebuild_first_changed_point(planned, rebuilt) < 0;
 }
 
+// Pre-write feasibility check on composed VF targets: refuses before any
+// hardware write when a proposed point offset falls outside the reported range
+// or pushes a lower populated point above an absolute-intent ceiling (e.g. a
+// retained FLATTEN anchor or explicit absolute curve point).
+static inline bool linux_curve_targets_conflict_with_absolute_intent(
+    const VFCurvePoint* curve, const int* currentOffsets,
+    const int* targetOffsets, const bool* mask,
+    const LinuxCurveTargetBuildResult& build,
+    int rangeMinKHz, int rangeMaxKHz, bool rangeKnown,
+    char* errOut, size_t errSize) {
+    if (!curve || !currentOffsets || !targetOffsets || !mask) return false;
+    auto targetFreqKHzAt = [&](int idx) -> unsigned int {
+        if (curve[idx].freq_kHz == 0) return 0u;
+        const long long base = (long long)curve[idx].freq_kHz - (long long)currentOffsets[idx];
+        const long long off = mask[idx] ? (long long)targetOffsets[idx] : (long long)currentOffsets[idx];
+        const long long f = base + off;
+        return f > 0 ? (unsigned int)(f > (long long)UINT_MAX ? UINT_MAX : f) : 0u;
+    };
+    long long runningMaxKHz = 0;
+    int runningMaxCi = -1;
+    for (int ci = 0; ci < VF_NUM_POINTS; ++ci) {
+        if (curve[ci].freq_kHz == 0) continue;
+        if (mask[ci] && rangeKnown && rangeMinKHz <= rangeMaxKHz &&
+            (targetOffsets[ci] < rangeMinKHz || targetOffsets[ci] > rangeMaxKHz)) {
+            if (errOut && errSize)
+                gc_snprintf(errOut, errSize,
+                    "VF point %d target offset %+d kHz is outside reported range %d..%d kHz. Nothing was changed.",
+                    ci, targetOffsets[ci], rangeMinKHz, rangeMaxKHz);
+            return true;
+        }
+        const long long baseKHz = (long long)curve[ci].freq_kHz - (long long)currentOffsets[ci];
+        const long long curTargetKHz = baseKHz +
+            (mask[ci] ? (long long)targetOffsets[ci] : (long long)currentOffsets[ci]);
+        if (build.pointMask[ci] && build.pointAbsoluteIntent[ci] && build.pointTargetMHz[ci] > 0) {
+            const long long targetKHz = (long long)build.pointTargetMHz[ci] * 1000LL;
+            const long long tolKHz = (long long)curve_point_verify_tolerance_mhz_over(
+                targetFreqKHzAt, ci, VF_NUM_POINTS) * 1000LL;
+            if (runningMaxCi >= 0 && runningMaxKHz > targetKHz + tolKHz) {
+                if (errOut && errSize)
+                    gc_snprintf(errOut, errSize,
+                        "Cannot satisfy point %d target %u MHz: lower point %d would reach %lld MHz. Nothing was changed.",
+                        ci, build.pointTargetMHz[ci], runningMaxCi, runningMaxKHz / 1000LL);
+                return true;
+            }
+            if (mask[ci] && !build.pointExactOffset[ci] && targetOffsets[ci] != rangeMinKHz &&
+                curTargetKHz > targetKHz + tolKHz) {
+                if (errOut && errSize)
+                    gc_snprintf(errOut, errSize,
+                        "Point %d target %lld MHz exceeds retained limit %u MHz. Nothing was changed.",
+                        ci, curTargetKHz / 1000LL, build.pointTargetMHz[ci]);
+                return true;
+            }
+        }
+        if (curTargetKHz > runningMaxKHz) {
+            runningMaxKHz = curTargetKHz;
+            runningMaxCi = ci;
+        }
+    }
+    return false;
+}
+
+static inline int linux_find_unowned_vf_scalar_conflict(
+    const VFCurvePoint* curve, const int* currentOffsets,
+    const unsigned char* vfMask, const DesiredSettings* d,
+    const DesiredSettings* prev, int activeLockCi, int* offKHzOut) {
+    if (!curve || !currentOffsets || !vfMask || !d) return -1;
+    const bool prevHasGpu = prev && prev->hasGpuOffset;
+    const int prevExcl = (prevHasGpu && prev->gpuOffsetExcludeLowCount > 0)
+        ? prev->gpuOffsetExcludeLowCount : 0;
+    int ord = 0;
+    for (int ci = 0; ci < VF_NUM_POINTS; ++ci) {
+        if (!curve[ci].freq_kHz) continue;
+        const int curOrd = ord++;
+        if (currentOffsets[ci] == 0) continue;
+        if ((vfMask[ci / 8] & (1u << (ci % 8))) == 0) continue;
+        if (activeLockCi >= 0 && ci >= activeLockCi) continue;
+        if (desired_curve_point_has_target(d, ci)) continue;
+        if (prev && desired_curve_point_has_target(prev, ci)) continue;
+        const bool unowned = !prevHasGpu || (prevExcl > 0 && curOrd < prevExcl);
+        if (unowned) {
+            if (offKHzOut) *offKHzOut = currentOffsets[ci];
+            return ci;
+        }
+    }
+    return -1;
+}
+
 // A successful VF-domain Apply replaces that domain's durable intent.  Build
 // the complete committed target, then explicitly release points that the
 // previous curve intent owned but the replacement no longer owns.  Without

@@ -50,6 +50,13 @@ struct LinuxGpuController {
     LinuxGpuUuid activeTargetUuid = {};
     GpuLocationRole activeTargetRole = GPU_LOCATION_ROLE_REQUIRED;
     bool stateUncertain = false;
+    // Bitmask of domains whose hardware/intent agreement is uncertain.
+    // Partial Applies clear only the domains they explicitly wrote and verified;
+    // stateUncertain stays true while any domain remains uncertain.
+    gc_u32 uncertainDomains = 0;
+    // True when an emergency/unresolved fan handback holds manual control;
+    // unrelated non-fan Applies must never clear this or wake the old fan intent.
+    bool fanRecoveryHold = false;
     // Bumped by every entry into the uncertain state, so a later cause is
     // never mistaken for the fan lockout a standby stash waives.
     unsigned long long uncertainSerial = 0;
@@ -144,6 +151,60 @@ static inline void linux_daemon_fan_fault_set(LinuxGpuController& ctl, gc_u32 ki
     }
     record.serial = linux_daemon_fan_fault_next_serial();
     ctl.fanFault = record;
+}
+
+static inline gc_u32 linux_daemon_owned_domains_mask(const LinuxGpuController& ctl) {
+    if (!ctl.hasActiveDesired) {
+        return (gc_u32)(SERVICE_MUTATION_DOMAIN_GPU_OFFSET |
+                        SERVICE_MUTATION_DOMAIN_MEM_OFFSET |
+                        SERVICE_MUTATION_DOMAIN_POWER |
+                        SERVICE_MUTATION_DOMAIN_VF_CURVE |
+                        SERVICE_MUTATION_DOMAIN_LOCK |
+                        SERVICE_MUTATION_DOMAIN_FAN);
+    }
+    return service_desired_mutation_domains(&ctl.activeDesired) |
+           (ctl.activeDesired.hasGpuOffset ? (gc_u32)SERVICE_MUTATION_DOMAIN_GPU_OFFSET : 0u);
+}
+
+static inline bool linux_daemon_fan_in_emergency_hold(const LinuxGpuController& ctl) {
+    return ctl.fanRecoveryHold ||
+           (ctl.fanOwnershipMarkerCommitted &&
+            ctl.fanFault.kind != SERVICE_FAN_FAULT_NONE &&
+            ctl.fanFault.handback != SERVICE_FAN_HANDBACK_DRIVER_AUTO);
+}
+
+static inline gc_u32 linux_daemon_remaining_uncertain_after_apply(
+    gc_u32 priorUncertain, const DesiredSettings& d, bool fanHoldBefore) {
+    if (d.applicationScope == DESIRED_SCOPE_REPLACE_PROFILE)
+        return (fanHoldBefore && !d.hasFan) ? (gc_u32)SERVICE_MUTATION_DOMAIN_FAN : 0u;
+    const gc_u32 committed = service_desired_mutation_domains(&d) |
+        (d.hasGpuOffset ? (gc_u32)SERVICE_MUTATION_DOMAIN_GPU_OFFSET : 0u);
+    gc_u32 rem = priorUncertain & ~committed;
+    if (d.resetOcBeforeApply) {
+        rem &= ~(gc_u32)(SERVICE_MUTATION_DOMAIN_GPU_OFFSET |
+                         SERVICE_MUTATION_DOMAIN_VF_CURVE |
+                         SERVICE_MUTATION_DOMAIN_LOCK |
+                         SERVICE_MUTATION_DOMAIN_MEM_OFFSET |
+                         SERVICE_MUTATION_DOMAIN_RESET_BASELINE);
+    }
+    if (fanHoldBefore && !d.hasFan) rem |= (gc_u32)SERVICE_MUTATION_DOMAIN_FAN;
+    rem &= ~(gc_u32)SERVICE_MUTATION_DOMAIN_RESET_BASELINE;
+    return rem;
+}
+
+static inline LinuxDaemonRecordState linux_daemon_commit_record_state(
+    bool wasUncertain, gc_u32 priorUncertain, const DesiredSettings& d, bool fanHoldBefore) {
+    if (!wasUncertain) return LINUX_DAEMON_RECORD_ACTIVE;
+    return linux_daemon_remaining_uncertain_after_apply(priorUncertain, d, fanHoldBefore) != 0
+        ? LINUX_DAEMON_RECORD_UNCERTAIN
+        : LINUX_DAEMON_RECORD_ACTIVE;
+}
+
+static inline void linux_daemon_clear_stale_handback_fault(LinuxGpuController& ctl) {
+    if (ctl.fanFault.kind == SERVICE_FAN_FAULT_REPEATED_FAILURES &&
+        ctl.fanFault.handback != SERVICE_FAN_HANDBACK_DRIVER_AUTO) {
+        ctl.fanFault = ServiceFanFault{};
+    }
 }
 
 #endif
