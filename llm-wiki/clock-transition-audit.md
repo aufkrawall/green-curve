@@ -1,6 +1,6 @@
 # Clock transition hardening
 
-## Headless multi-generation overdrive verification (2026-12-28)
+## Headless multi-generation overdrive verification (2026-12-29)
 
 - The unified virtual GPU world (`tests/sim_virtual_world.h`,
   `VirtualGpuDevice::check_overdrive()`) now enforces an instantaneous
@@ -64,6 +64,53 @@
     `source/linux_backend_reset.h`), eliminating the unlocked-over-raised-curve
     spike caught on Ampere `seed=97 step=55` (`15507`). Covered by `15938-15939`
     and mutation `M20`.
+- **Third-review and extended-walk clock fixes (2026-12-29):**
+  1. **Linux 6-way selective→uniform cleanup (Finding D):**
+     `linux_clear_positive_vf_before_scalar()` now clears positive VF offsets
+     before **any** incoming scalar sign (`+`, `0`, `-`), and
+     `linux_clear_superseded_vf_after_scalar()`
+     (`source/linux_apply_graphics_submission.h`) clears superseded outgoing VF
+     offsets after the scalar write while preserving lock tails and unrelated
+     explicit points on legacy updates (`!replaceProfile && prevExplicit`).
+     `source/linux_backend_mutation.cpp` extends pre-write refusal on missing
+     curve snapshots to all incoming scalar signs. Covered by Linux Suite 8d
+     (`15988-15993`, Turing + Pascal) and `M24`.
+  2. **Windows zero-gap & sign-mismatch guard (Finding E):**
+     `vf_live_selective_gpu_offset_matches_shape()`
+     (`source/vf_live_offset_policy.h`) treats `actualOffsetKHz == 0` as a gap
+     whenever `targetOffsetKHz != 0` and clamps tolerance to `absTargetKHz / 2`
+     when `absTargetKHz <= toleranceKHz` so stock `0` can never match `-7 MHz`
+     or `-10 MHz` after reset/resume; `source/gpu_backend_apply_targets.h`
+     additionally clamps opposite-sign remembered `oldComponent` to `0`.
+     Covered by `seed=23, 63`, Suite 10F-3 (`15983`), and `M25`.
+  3. **Linux post-crash exclusion contract (Finding F):** after crash+restart
+     loses `activeDesired` while offsets stay live, non-resetting selective
+     Apply preserves unowned points below the outgoing owned `excludeLow`
+     cutoff (while `resetOc=true` or active ownership clears them). Covered by
+     Linux Suite 8e (`15994-15995`).
+  4. **Windows CT-01 pre-write refusal ownership preservation (Seed 1):**
+     `source/gpu_backend_apply.cpp` now sets `*hardwareWriteAttemptedOut = true`
+     **after** `clockCeiling.must_refuse_transition()` passes at both arm sites
+     so an unprotectable transition refusal no longer clears active `FLATTEN`
+     ownership or stops fan maintenance. Covered by Suite 10F-5 (`15997`).
+  5. **Blackwell `zeroPriorScalarBeforeCurveBatch` exclusion reset (Seed 8):**
+     `source/gpu_backend_apply.cpp` now resets
+     `currentActiveGpuOffsetExcludeLowCount = 0` alongside
+     `currentAppliedGpuOffsetMHz = 0` after zeroing the coupled scalar so
+     excluded low points never absorb the shifted delta. Covered by Suite 10F-6
+     (`15998`).
+  6. **Non-resetting owned `FLATTEN` / `HARD` anchor replacement & verification
+     (Seeds 20, 12, 41):** `source/main_service_apply_runtime.cpp` passes
+     `outgoingOwnedFlattenCi` for owned `FLATTEN` and `HARD` locks into
+     `apply_build_curve_targets()` (`source/gpu_backend_apply_targets.h`),
+     which replaces superseded tail/anchor points with the incoming batch
+     offset (`0` on split backends, uniform MHz on global-VF backends), and
+     `apply_verify_curve_targets()` (`source/gpu_backend_apply_verify.h`)
+     verifies `cleanupMask` points return within ±12 MHz of target.
+     `apply_clear_positive_vf_before_scalar()`
+     (`source/gpu_backend_apply_scalar_shift_runtime.h`) now clears positive
+     live VF offsets before **any** uniform scalar sign (`+`, `0`, `-`).
+     Covered by Suites 10F-7 (`15999`) and 10F-8 (`16000`).
 - **NVML operational-error non-fallback (2026-12-28):** cross-OS differential
   testing (`tools/sim_differential_compare.py`) surfaced that
   `source/linux_backend_clock_offsets.h` and `source/main_runtime_nvml.cpp`

@@ -5,6 +5,61 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2026-12-29: Third-review production fixes and extended-walk discoveries (PR #25)
+
+- **Third-review production fixes (A–E):**
+  - **First-Apply manual fan ownership (A):** tracked `fanMutationAttempted` and
+    incomplete rollback handback outcomes on `AppData`; rollback runs
+    `nvml_emergency_fan_handback()` on attempted mutations and
+    `service_release_owned_fan_on_write_failure()` publishes the fault without
+    a duplicate pass (`15980-15981`, `M21`).
+  - **Silent ineffective emergency speed write (B):** removed the
+    `!emgRes[f].dutyWriteOk` gate in `fan_emergency_handback_execute_ex()` so
+    `SILENT_NOOP`, clamping, or contradictory/missing readbacks all trigger one
+    bounded Auto recovery attempt (`15982`, `15986`, `M22`).
+  - **Linux transient `getNumFans` failure (C):** cached identity-verified
+    `lastKnownFanCount` across `linux_backend_nvml_write.cpp` and
+    `linux_backend_fan_control.h`; `daemon_release_fan_to_driver()` publishes
+    `ctl.fanFault` when shutdown handback is incomplete (`15987`, `M23`).
+  - **Linux 6-way selective→uniform cleanup (D):** cleared positive VF offsets
+    before any incoming scalar sign and added
+    `linux_clear_superseded_vf_after_scalar()` in
+    `source/linux_apply_graphics_submission.h` (`15988-15993`, `M24`).
+  - **Windows zero-gap & sign-mismatch guard (E):** clamped tolerance and
+    counted zero gaps in `vf_live_selective_gpu_offset_matches_shape()` and
+    clamped opposite-sign `oldComponent` in `gpu_backend_apply_targets.h`
+    (`seed=23, 63`, `15983`, `M25`).
+- **Four additional real Windows bugs caught by upgraded `RefDomainState`:**
+  - `seed=1 step=32` (Pascal): CT-01 clamp-unavailable refusal set
+    `*hardwareWriteAttemptedOut = true`, wiping active `FLATTEN` ownership; moved
+    assignment after `clockCeiling.must_refuse_transition()` (`15997`).
+  - `seed=8 steps 27/30` (Blackwell): `zeroPriorScalarBeforeCurveBatch` forgot
+    `currentActiveGpuOffsetExcludeLowCount = 0`, leaking shifted deltas onto
+    excluded low points (`15998`).
+  - `seed=20 step=32` (Lovelace) & `seed=12 steps 79->84` (Future Arch):
+    non-resetting replacements over owned `FLATTEN` tails left `-2500 MHz`
+    crushed tails or broke `uniform_curve_offset_khz()`; wired
+    `outgoingOwnedFlattenCi` (for owned `FLATTEN` and `HARD` locks), batch
+    offset replacement, and `cleanupMask` verification (`15999`).
+  - `seed=41 steps 91->97` (Turing): negative uniform scalar skipped
+    `apply_clear_positive_vf_before_scalar()`, leaving `+53 MHz` residual from
+    a replaced `HARD` anchor bump (`16000`).
+- **Simulation & tooling hardening (F–N):** ownership-aware exclusion checks
+  (`seed=8`, `15994-15995`), `RefWalkStats` independent of `ref_model_reset()`,
+  `oracle_check_no_orphaned_manual_fan_ex()` across all fans & PCI-matched
+  GPUs, live curve-runtime frozen-sensor tests (`15984`, `15996`),
+  `g_serviceLifecycleInbox` / `g_serviceLifecycleState` assertions (`15971`),
+  hardened `integrated_sim_fuzz.cpp` (10 ops, 7 seeds incl. reviewer bytes,
+  `--replay`, `GC_INT_FUZZ_TRACE=1`, wired into CI), strict
+  `sim_differential_compare.py` (manifest/schema/`--compare-files`/
+  `--self-test` 7/7, live `9/9 matched`), exact `sim_mutation_check.py`
+  (`M1`-`M25`, `--self-test` 6/6, Linux `7/7 killed`), and Linux
+  `160×120` + `160×400` passing (with `hiddenPostCrashPin` tracking for
+  unpersisted SIGKILL-lost clamps lacking an NVML getter).
+- **Trims & gates:** deduplicated `service_release_owned_fan_on_write_failure()`
+  so `source/main_service_lifecycle_apply.cpp` stays under 800 lines (797);
+  kept `source/gpu_backend_apply.cpp` at 1476 and `source/main.cpp` at 796.
+
 ## 2026-12-28: Second-review production fixes and simulation hardening (PR #25)
 
 - Fixed CI failures: isolated `linux_backend_emergency_fan_handback` in
