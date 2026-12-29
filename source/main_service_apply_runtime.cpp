@@ -155,12 +155,21 @@ static bool service_apply_desired_settings(const DesiredSettings* desired, bool 
         requestedCurvePoints);
     set_last_apply_phase("service apply: apply desired settings");
     bool hardwareWriteAttempted = false;
+    g_app.fanMutationAttempted = false;
+    g_app.lastRollbackFanHandbackIncomplete = false;
+    g_app.lastRollbackFanHandbackOutcome = 0;
+    g_app.lastRollbackFanHandbackSummary[0] = 0;
     gc_u32 backendSeverity = (gc_u32)SERVICE_OUTCOME_SEVERITY_ERROR;
     const bool outgoingOwnedFlatten = g_serviceHasActiveDesired &&
         g_serviceActiveDesired.hasLock && g_serviceActiveDesired.lockMode == LOCK_MODE_FLATTEN;
+    const bool outgoingOwnedLock = g_serviceHasActiveDesired &&
+        g_serviceActiveDesired.hasLock &&
+        (g_serviceActiveDesired.lockMode == LOCK_MODE_FLATTEN ||
+         g_serviceActiveDesired.lockMode == LOCK_MODE_HARD);
+    const int outgoingOwnedFlattenCi = outgoingOwnedLock ? g_serviceActiveDesired.lockCi : -1;
     bool ok = apply_desired_settings_service(desired, interactive,
         result, resultSize, &hardwareWriteAttempted, &backendSeverity,
-        scopedPlan.releasesCurveCeiling, outgoingOwnedFlatten);
+        scopedPlan.releasesCurveCeiling, outgoingOwnedFlatten, outgoingOwnedFlattenCi);
     if (writeAttemptedOut) *writeAttemptedOut = hardwareWriteAttempted;
     if (outcomeSeverityOut) *outcomeSeverityOut = backendSeverity;
     if (ok) {

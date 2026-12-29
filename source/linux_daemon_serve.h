@@ -326,6 +326,11 @@ static void daemon_release_fan_to_driver(LinuxGpuController& ctl) {
     if (autoOk) {
         daemon_fan_ownership_retire(ctl, "shutdown fan handback");
     } else {
+        char faultDetail[SERVICE_FAN_FAULT_DETAIL_CHARS] = {};
+        snprintf(faultDetail, sizeof(faultDetail), "%s; shutdown fan handback",
+                 report.summary[0] ? report.summary : "emergency handback incomplete");
+        linux_daemon_fan_fault_set(ctl, SERVICE_FAN_FAULT_REPEATED_FAILURES,
+            fan_emergency_handback_to_wire(report.outcome), 0u, 0, 0ull, faultDetail);
         dlog("daemon: shutdown fan handback incomplete; retaining ownership marker\n");
     }
 }

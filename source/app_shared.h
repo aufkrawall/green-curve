@@ -736,6 +736,10 @@ struct AppData {
     FanCurveConfig activeFanCurve;
     bool fanCurveRuntimeActive;
     bool fanFixedRuntimeActive;
+    bool fanMutationAttempted;
+    bool lastRollbackFanHandbackIncomplete;
+    gc_u8 lastRollbackFanHandbackOutcome;
+    char lastRollbackFanHandbackSummary[128];
     // Curve intent may temporarily hand the hardware to driver automatic mode
     // for native zero-RPM.  Keep that runtime sub-state separate from
     // activeFanMode, which remains FAN_MODE_CURVE throughout.

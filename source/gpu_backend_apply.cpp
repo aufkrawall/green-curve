@@ -32,7 +32,7 @@
 
 static bool apply_desired_settings_service(const DesiredSettings* desired,
     bool interactive, char* result, size_t resultSize,
-    bool* hardwareWriteAttemptedOut, gc_u32* outcomeSeverityOut, bool releasesCurveCeiling, bool outgoingOwnedFlatten) {
+    bool* hardwareWriteAttemptedOut, gc_u32* outcomeSeverityOut, bool releasesCurveCeiling, bool outgoingOwnedFlatten, int outgoingOwnedFlattenCi) {
     if (hardwareWriteAttemptedOut) *hardwareWriteAttemptedOut = false;
     // Any early return below is a refusal or a failure, so ERROR is the correct
     // starting value: a caller that forgets to look at the bool still cannot
@@ -167,7 +167,6 @@ static bool apply_desired_settings_service(const DesiredSettings* desired,
         }
         proofInvalidatedForWrite = true;
 #endif
-        if (hardwareWriteAttemptedOut) *hardwareWriteAttemptedOut = true;
         // BEFORE the reset drops whatever was capping the clocks (a flatten
         // tail floor, an old pin) and before the settle runs the stock curve.
         clockCeiling.arm();
@@ -184,6 +183,7 @@ static bool apply_desired_settings_service(const DesiredSettings* desired,
             set_last_apply_phase("apply: refused (transition clamp unavailable)");
             return false;
         }
+        if (hardwareWriteAttemptedOut) *hardwareWriteAttemptedOut = true;
         if (!apply_release_graphics_handoff(*desired, scalarReview, clockCeiling, result, resultSize, hardwareWriteAttemptedOut)) return false;
         if (!reset_oc_before_gui_apply(desired, result, resultSize,
                                        &powerTargetWrittenByReset, scalarReview.outgoingSurface) ||
@@ -509,7 +509,6 @@ static bool apply_desired_settings_service(const DesiredSettings* desired,
         return false;
     }
 #endif
-    if (hardwareWriteAttemptedOut) *hardwareWriteAttemptedOut = true;
     // Second arm site: a request without reset-to-stock reaches its first
     // clock-affecting write here.  Idempotent when the reset path already armed.
     clockCeiling.arm();
@@ -524,6 +523,7 @@ static bool apply_desired_settings_service(const DesiredSettings* desired,
         set_last_apply_phase("apply: refused (transition clamp unavailable)");
         return false;
     }
+    if (hardwareWriteAttemptedOut) *hardwareWriteAttemptedOut = true;
     if (!apply_release_graphics_handoff(*desired, scalarReview, clockCeiling, result, resultSize, hardwareWriteAttemptedOut)) return false;
     if (!apply_handoff_curve_snapshot(scalarReview))
         return apply_recover_clock_failure(clockCeiling, "Fresh curve readback after graphics handoff failed", result, resultSize);
@@ -586,7 +586,7 @@ static bool apply_desired_settings_service(const DesiredSettings* desired,
         set_last_apply_phase("apply: zero prior GPU offset");
         debug_log("selective offset: zeroing prior offset %d MHz before transition\n", currentAppliedGpuOffsetMHz);
         if (nvapi_set_gpu_offset(0)) {
-            currentAppliedGpuOffsetMHz = 0;
+            currentAppliedGpuOffsetMHz = 0; currentActiveGpuOffsetExcludeLowCount = 0;
             g_app.appliedGpuOffsetMHz = 0;
             g_app.appliedGpuOffsetExcludeLowCount = 0;
             for (int ci = 0; ci < VF_NUM_POINTS; ci++) {
@@ -608,7 +608,7 @@ static bool apply_desired_settings_service(const DesiredSettings* desired,
     const bool authoringCurveWrite = curve_authoring_needs_exact_targets(desired);
     const bool authoringComposed = desired->authoring.graphicsPrecise
         ? desired->authoring.graphicsSurface == DESIRED_GRAPHICS_VF_COMPONENT : gpuPolicyViaCurveBatch;
-    bool curveRequest = userCurveRequest || gpuPolicyViaCurveBatch || authoringCurveWrite;
+    bool curveRequest = userCurveRequest || gpuPolicyViaCurveBatch || authoringCurveWrite || (outgoingOwnedFlatten && !desired->resetOcBeforeApply && desired->hasGpuOffset && !desired_named_graphics_surface(*desired));
     apply_format_curve_request_plan(desired, currentAppliedGpuOffsetMHz, gpuOffsetValid,
         shouldApplyGpuOffset, gpuPolicyViaCurveBatch, desiredActiveGpuOffsetExcludeLowCount,
         currentActiveGpuOffsetExcludeLowCount, shouldApplyMemOffset, userCurveRequest, curveRequest,
@@ -663,7 +663,7 @@ static bool apply_desired_settings_service(const DesiredSettings* desired,
             originalCurveOffsets, originalCurveFreqkHz, lockedTailMask,
             targetCurveOffsets, targetCurveMask, offsetRouting.curveBatchGpuOffsetMHz,
             provenanceShiftMeasured ? provenanceScalarShiftKHz : nullptr,
-            &targetBuildFailure)) {
+            &targetBuildFailure, outgoingOwnedFlattenCi)) {
             char targetDetail[512] = {};
             apply_format_curve_target_build_failure(targetBuildFailure, originalCurveVoltUv,
                 targetDetail, sizeof(targetDetail));
@@ -915,7 +915,7 @@ static bool apply_desired_settings_service(const DesiredSettings* desired,
                     lockMode, lockCi, detailOut, detailOutSize);
                 return apply_verify_curve_targets(&verifyDesired, explicitCurveMask, targetCurveOffsets,
                     curveRequest, gpuPolicyViaCurveBatch, hasLock, lockMode, lockedTailMask, lockMhz,
-                    detailOut, detailOutSize, (desired->resetOcBeforeApply && !wroteIncomingGpuScalar) ? originalCurveFreqkHz : nullptr);
+                    detailOut, detailOutSize, (desired->resetOcBeforeApply && !wroteIncomingGpuScalar) ? originalCurveFreqkHz : nullptr, (!userCurveRequest && !gpuPolicyViaCurveBatch && curveRequest) ? targetCurveMask : nullptr);
             };
             // The correction loop, the post-correction monotonic check and the
             // boost tallies all read the request through this one struct.

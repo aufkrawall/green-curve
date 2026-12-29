@@ -202,11 +202,18 @@ static inline FanEmergencyHandbackReport fan_emergency_handback_execute_ex(
                        rd.measuredKnown ? rd.measuredPct : 0,
                        rd.targetPct, rd.targetKnown)) {
             report.perFan[f] = FAN_HANDBACK_FAN_VERIFIED_EMERGENCY;
-        } else if (!emgRes[f].dutyWriteOk) {
-            // Never reuse pass-1 autoWriteOk[f] after an emergency attempt.
-            // If pass 1 accepted Auto and pass 2 may have flipped policy to
-            // MANUAL before failing the speed write, try one bounded Auto
-            // restore so we do not strand the fan at low manual duty.
+        } else {
+            // Neither verified Auto nor verified emergency cooling (covers
+            // explicit duty error, silent no-op returning NVML_SUCCESS, driver
+            // clamping below emergency target, contradictory or missing
+            // readback). Never reuse pass-1 autoWriteOk[f] as final evidence:
+            // if pass 1 accepted Auto and pass 2 may have switched policy to
+            // MANUAL without achieving safe duty, attempt one bounded Auto
+            // restore and accept Auto only on explicit live Auto readback.
+            const bool confirmedLowManual =
+                rd.readOk && rd.isManual &&
+                ((rd.targetKnown && rd.targetPct < report.emergencyPercent) ||
+                 (rd.measuredKnown && rd.measuredPct < report.emergencyPercent));
             if (autoWriteOk[f] && emgRes[f].policyWriteAttempted) {
                 ++report.recoveryAutoAttemptedCount;
                 if (tryAuto(f)) {
@@ -219,9 +226,9 @@ static inline FanEmergencyHandbackReport fan_emergency_handback_execute_ex(
                     recoveryUnverified[f] = true;
                 }
             }
-            report.perFan[f] = FAN_HANDBACK_FAN_FAILED;
-        } else {
-            report.perFan[f] = FAN_HANDBACK_FAN_UNKNOWN;
+            report.perFan[f] = (!emgRes[f].dutyWriteOk || confirmedLowManual)
+                ? FAN_HANDBACK_FAN_FAILED
+                : FAN_HANDBACK_FAN_UNKNOWN;
         }
     }
 

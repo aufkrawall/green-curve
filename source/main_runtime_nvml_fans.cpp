@@ -354,10 +354,12 @@ static bool nvml_emergency_fan_handback(FanEmergencyHandbackReport* reportOut,
     const FanEmergencyHandbackReport report = fan_emergency_handback_execute_ex(
         count, (int)g_app.fanMinPct, (int)g_app.fanMaxPct, g_app.fanRangeKnown,
         tryAuto, tryEmergency, readFan);
-    g_app.fanIsAuto = fan_emergency_handback_is_fully_auto(report.outcome);
+    const bool fullyAuto = fan_emergency_handback_is_fully_auto(report.outcome);
+    g_app.fanIsAuto = fullyAuto;
+    if (fullyAuto) g_app.fanMutationAttempted = false;
     if (reportOut) *reportOut = report;
     set_message(detail, detailSize, "%s", report.summary);
     debug_log("nvml_emergency_fan_handback: outcome=%s %s\n",
         fan_emergency_handback_outcome_name(report.outcome), report.summary);
-    return fan_emergency_handback_is_fully_auto(report.outcome);
+    return fullyAuto;
 }

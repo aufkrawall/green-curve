@@ -70,14 +70,25 @@ static ApplyRecoveryResult rollback_to_safe_defaults() {
     }
     // Return manual fans to driver Auto (or per-fan emergency duty) before
     // retiring the runtime worker so one failing fan cannot strand others.
-    if (!g_app.fanIsAuto || g_app.activeFanMode != FAN_MODE_AUTO) {
+    // Check fanMutationAttempted too so a first-ever failed manual fan Apply
+    // cannot escape handback/fault publication when activeFanMode reverted.
+    if (!g_app.fanIsAuto || g_app.activeFanMode != FAN_MODE_AUTO || g_app.fanMutationAttempted) {
         FanEmergencyHandbackReport fanReport = {};
         char fanDetail[192] = {};
         if (nvml_emergency_fan_handback(&fanReport, fanDetail, sizeof(fanDetail))) {
             g_app.fanIsAuto = true;
             g_app.activeFanMode = FAN_MODE_AUTO;
             g_app.activeFanFixedPercent = 0;
+            g_app.fanMutationAttempted = false;
+            g_app.lastRollbackFanHandbackIncomplete = false;
+            g_app.lastRollbackFanHandbackOutcome = 0;
+            g_app.lastRollbackFanHandbackSummary[0] = 0;
         } else {
+            g_app.lastRollbackFanHandbackIncomplete = true;
+            g_app.lastRollbackFanHandbackOutcome = (gc_u8)fanReport.outcome;
+            StringCchCopyA(g_app.lastRollbackFanHandbackSummary,
+                ARRAY_COUNT(g_app.lastRollbackFanHandbackSummary),
+                fanReport.summary[0] ? fanReport.summary : fanDetail);
             debug_log("rollback: Fan control did not fully return to driver auto (outcome=%s): %s\n",
                 fan_emergency_handback_outcome_name(fanReport.outcome),
                 fanDetail[0] ? fanDetail : "");

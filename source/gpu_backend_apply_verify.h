@@ -15,7 +15,8 @@ static bool apply_verify_curve_targets(const DesiredSettings* desired,
     const bool* explicitMask, const int* targetOffsets,
     bool curveRequest, bool selective, bool hasLock,
     LockMode mode, const bool* tailMask, unsigned int lockMHz,
-    char* detail, size_t detailSize, const int* stockBaseKHz = nullptr) {
+    char* detail, size_t detailSize, const int* stockBaseKHz = nullptr,
+    const bool* cleanupMask = nullptr) {
     if (!curveRequest) return true;
     // A point the request marks offset-derived carries offset intent, not
     // absolute intent, whatever routing this apply uses for the offset itself.
@@ -80,6 +81,25 @@ static bool apply_verify_curve_targets(const DesiredSettings* desired,
                 ci, actual, target, explicitMask[ci] ? 1 : 0, tail ? 1 : 0,
                 fromOffset ? 1 : 0, selective ? 1 : 0, delta, tolerance);
             return false;
+        }
+    }
+    if (!sawPoint && cleanupMask) {
+        for (int ci = 0; ci < VF_NUM_POINTS; ++ci) {
+            if (!cleanupMask[ci]) continue;
+            if (g_app.curve[ci].freq_kHz == 0) {
+                set_message(detail, detailSize, "Cleared VF point %d has no fresh readback", ci);
+                return false;
+            }
+            const int expected = targetOffsets[ci];
+            const int actual = g_app.freqOffsets[ci];
+            if ((long long)actual > (long long)expected + 12000 ||
+                (long long)actual < (long long)expected - 12000) {
+                set_message(detail, detailSize,
+                    "Cleared VF point %d verified at %d kHz (expected %d kHz)",
+                    ci, actual, expected);
+                return false;
+            }
+            sawPoint = true;
         }
     }
     if (!sawPoint) set_message(detail, detailSize, "No requested VF points could be verified");

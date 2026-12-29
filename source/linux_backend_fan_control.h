@@ -27,9 +27,30 @@ bool linux_backend_emergency_fan_handback(LinuxGpuState* g,
     }
     NvmlApi* a = &g->nvml;
     unsigned int numFans = 0;
-    if (!a->getNumFans || a->getNumFans(g->nvmlDevice, &numFans) != NVML_SUCCESS) {
+    bool countFromCache = false;
+    if (!a->getNumFans) {
         empty.outcome = FAN_HANDBACK_OUTCOME_FAILED;
-        snprintf(empty.summary, sizeof(empty.summary), "fan count unavailable for emergency handback");
+        snprintf(empty.summary, sizeof(empty.summary), "fan count API missing for emergency handback");
+        if (reportOut) *reportOut = empty;
+        return false;
+    }
+    const nvmlReturn_t countRc = a->getNumFans(g->nvmlDevice, &numFans);
+    if (countRc == NVML_SUCCESS) {
+        g->lastKnownFanCount = numFans;
+        g->lastKnownFanCountValid = true;
+        g->lastKnownFanCountGpu = g->selectedGpu;
+    } else if (g->lastKnownFanCountValid && g->lastKnownFanCount > 0 &&
+               g->selectedGpu.valid && g->lastKnownFanCountGpu.valid &&
+               linux_gpu_identity_matches(&g->lastKnownFanCountGpu, &g->selectedGpu)) {
+        numFans = g->lastKnownFanCount;
+        countFromCache = true;
+        lb_log("fan emergency handback: getNumFans failed (%d); using last-known count=%u for verified GPU\n",
+               (int)countRc, numFans);
+    } else {
+        empty.outcome = FAN_HANDBACK_OUTCOME_FAILED;
+        snprintf(empty.summary, sizeof(empty.summary),
+                 "fan count unavailable for emergency handback (nvml=%d cached=%u)",
+                 (int)countRc, g->lastKnownFanCountValid ? g->lastKnownFanCount : 0u);
         if (reportOut) *reportOut = empty;
         return false;
     }
@@ -40,6 +61,7 @@ bool linux_backend_emergency_fan_handback(LinuxGpuState* g,
         g->fanWriteLogged = false;
         return true;
     }
+    (void)countFromCache;
     if (numFans > MAX_GPU_FANS) numFans = MAX_GPU_FANS;
     auto tryAuto = [&](unsigned int fan) -> bool {
         nvmlReturn_t defRc = NVML_ERROR_NOT_SUPPORTED;

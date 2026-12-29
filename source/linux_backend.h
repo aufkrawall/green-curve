@@ -162,6 +162,9 @@ struct LinuxGpuState {
     // can advertise a percentage it cannot deliver.
     int fanMinPct, fanMaxPct;
     bool fanRangeKnown;
+    unsigned int lastKnownFanCount;
+    bool lastKnownFanCountValid;
+    GpuAdapterInfo lastKnownFanCountGpu;
     // Curve mode re-asserts the duty every poll interval, so the manual-write
     // outcome is logged only on a transition (F-15-011).  A line per poll would
     // push several thousand identical entries an hour into the journal and bury

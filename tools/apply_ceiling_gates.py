@@ -582,7 +582,7 @@ def check_all(ctx, require_text, forbid_text, require_order_in_operation):
     require_text(apply_cpp, "const bool scalarBeforeKnownZero = desired->resetOcBeforeApply && desired->hasGpuOffset &&",
                  "the NVML-free sample is trusted only after a reset that owned the GPU-offset domain")
     require_text(apply_cpp, "provenanceShiftMeasured ? provenanceScalarShiftKHz : nullptr,\n"
-                 "            &targetBuildFailure)) {",
+                 "            &targetBuildFailure, outgoingOwnedFlattenCi)) {",
                  "the target build receives the measured shift only when it was measurable")
     require_text(targets_h, "if (projected && provenanceScalarShiftKHz)",
                  "only provenance points are compensated by the measured shift")
@@ -824,7 +824,7 @@ def check_all(ctx, require_text, forbid_text, require_order_in_operation):
     # same transaction, and targets are rebuilt after any such clear.
     require_text(linux_mutation_cpp, "|| clearStaleGpuOffset || scalarReview.outgoingSurface)",
                  "a no-reset composed Linux apply schedules the stale NVML offset clear")
-    require_text(submission_h, "context->composedGpuOffset ? 0 : d->gpuOffsetMHz);",
+    require_text(submission_h, "context->composedGpuOffset ? 0 : d->gpuOffsetMHz)",
                  "the Linux GPU_OFFSET phase writes 0 for a composed offset")
     require_text(linux_mutation_cpp, "return linux_apply_graphics_submission(context);",
                  "the real scalar phase uses the tested named submission helper")

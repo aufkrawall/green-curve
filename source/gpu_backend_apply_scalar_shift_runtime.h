@@ -23,13 +23,14 @@ static bool apply_scalar_shift_precheck_before_writes(const DesiredSettings* des
         g_app.gpuClockOffsetkHz, g_app.curve, result, resultSize);
 }
 
-// Before writing a positive dedicated NVML scalar offset on a non-resetting
-// transition (including selective VF -> uniform scalar and mixed-sign curves
-// on split backends), clear every positive live VF curve offset while leaving
-// negative offsets (protective UV points and FLATTEN tails) untouched. A
-// negative point elsewhere on the curve must never suppress cleanup of
-// positive offsets, because clearing positive offsets only lowers clocks and
-// leaving them in place lets the incoming positive scalar stack uncapped.
+// Before writing a dedicated NVML scalar offset of ANY sign (+, 0, or -) on a
+// non-resetting transition (including selective VF -> uniform scalar and
+// mixed-sign curves on split backends), clear every positive live VF curve
+// offset while leaving negative offsets (protective UV points and FLATTEN
+// tails) untouched. A negative point elsewhere on the curve must never
+// suppress cleanup of positive offsets, because clearing positive offsets only
+// lowers clocks and leaving them in place lets the incoming scalar stack or
+// turn a requested underclock into a net overclock.
 static bool apply_clear_positive_vf_before_scalar(
     const DesiredSettings* desired, bool shouldApplyGpuOffset,
     int targetGpuOffsetkHz,
@@ -38,7 +39,6 @@ static bool apply_clear_positive_vf_before_scalar(
     bool* hardwareWriteAttemptedOut, bool* gpuAppliedOut,
     char* result, size_t resultSize) {
     if (!desired || desired->resetOcBeforeApply || !shouldApplyGpuOffset ||
-        targetGpuOffsetkHz <= 0 ||
         desired_named_graphics_surface(*desired) != 0) {
         return true;
     }

@@ -64,6 +64,9 @@ static bool nvml_set_fan(LinuxGpuState* g, int fanMode, bool fanAuto, int fanPer
     if (!a->getNumFans || a->getNumFans(g->nvmlDevice, &numFans) != NVML_SUCCESS ||
         numFans == 0)
         return false;
+    g->lastKnownFanCount = numFans;
+    g->lastKnownFanCountValid = true;
+    g->lastKnownFanCountGpu = g->selectedGpu;
     if (numFans > MAX_GPU_FANS) numFans = MAX_GPU_FANS;
     bool ok = true;
     if (fanAuto || fanMode == FAN_MODE_AUTO) {
