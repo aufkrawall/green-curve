@@ -2,7 +2,8 @@ name: Extended Simulation Campaign
 
 # Heavyweight scheduled and manual simulation campaigns kept outside normal PR
 # latency budgets: sharded 160x120 Windows random walks, 160x400 Linux walks,
-# 5,000+ integrated production-path fuzz sequences, ASan+UBSan integrated sim,
+# 45,000 Linux and 9,600 Windows integrated production-path fuzz sequences over
+# several seeds, ASan+UBSan integrated sim,
 # and the complete Windows + Linux mutation suites.
 permissions:
   contents: read
@@ -37,6 +38,9 @@ jobs:
           clang++ -std=c++17 -O1 -fno-exceptions -fno-rtti -DAPP_VERSION="\"${ver}\"" -DAPP_BUILD_NUMBER=1 -Isource -Itests -o /tmp/gc_lnx_ifuzz tests/integrated_sim_fuzz.cpp source/fan_curve.cpp source/config_text_utils.cpp source/app_shared.cpp source/vf_backends.cpp source/platform_posix.cpp -pthread -ldl
           /tmp/gc_lnx_ifuzz --seed 0xC0FFEE42 --count 15000
           /tmp/gc_lnx_ifuzz --seed 0x5EEDCAFE --count 10000
+          /tmp/gc_lnx_ifuzz --seed 0x0D15EA5E --count 5000
+          /tmp/gc_lnx_ifuzz --seed 0xC0FFEE42 --count 10000 --extended
+          /tmp/gc_lnx_ifuzz --seed 0x5EEDCAFE --count 5000 --extended
       - name: Run Linux integrated sim under ASan+UBSan
         run: |
           set -eu
@@ -44,7 +48,7 @@ jobs:
           clang++ -std=c++17 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -fno-exceptions -fno-rtti -DAPP_VERSION="\"${ver}\"" -DAPP_BUILD_NUMBER=1 -Isource -Itests -o /tmp/gc_lnx_san tests/linux_full_sim_fixture.cpp source/fan_curve.cpp source/config_text_utils.cpp source/app_shared.cpp source/vf_backends.cpp source/platform_posix.cpp -pthread -ldl
           /tmp/gc_lnx_san
       - name: Run full Linux mutation campaign
-        run: python3 tools/sim_mutation_check.py --platform=linux
+        run: python3 tools/sim_mutation_check.py --platform=linux --timeout=600
 
   windows-extended:
     strategy:
@@ -101,6 +105,64 @@ jobs:
           & $out
           if ($LASTEXITCODE -ne 0) { throw "Windows sharded walk failed" }
 
+  # Bounded: every shard has a fixed number of sequences.
+  windows-fuzz:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+          - {seed: "0xC0FFEE42", start: 0, format: ""}
+          - {seed: "0x5EEDCAFE", start: 0, format: ""}
+          - {seed: "0x0D15EA5E", start: 0, format: ""}
+          - {seed: "0x0D15EA5E", start: 1200, format: ""}
+          - {seed: "0xC0FFEE42", start: 0, format: "--extended"}
+          - {seed: "0x5EEDCAFE", start: 0, format: "--extended"}
+          - {seed: "0x0D15EA5E", start: 0, format: "--extended"}
+          - {seed: "0x00060BAD", start: 0, format: "--extended"}
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        with:
+          python-version: '3.12.10'
+      - name: Cache toolchains
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            llvm-mingw
+            zig
+            seven-zip
+          key: toolchain-windows-${{ hashFiles('build.py', 'compilers/*/manifest.json', '.github/workflows/ci.yml') }}
+          restore-keys: toolchain-windows-
+      - name: Fetch pinned toolchain if absent
+        run: python build.py --fetch-toolchain
+      - name: Run Windows integrated production-path fuzzer (1,200 sequences)
+        shell: pwsh
+        run: |
+          $ver = (Get-Content -Raw VERSION).Trim()
+          $out = "build-tmp/ext_ifuzz_win.exe"
+          New-Item -ItemType Directory -Force -Path build-tmp | Out-Null
+          $srcs = @(
+            "tests/integrated_sim_fuzz.cpp", "source/app_shared.cpp", "source/config_utils.cpp",
+            "source/config_text_utils.cpp", "source/fan_curve.cpp", "source/ssp_glue.cpp",
+            "source/process_hardening.cpp", "source/service_acl.cpp", "source/service_path_chain.cpp",
+            "source/service_acl_handle.cpp", "source/service_install_location.cpp",
+            "source/service_acl_claim.cpp", "source/platform_win32.cpp", "source/vf_backends.cpp"
+          )
+          $libs = @(
+            "-luser32","-lgdi32","-ladvapi32","-lshell32","-lole32","-lwtsapi32","-luserenv",
+            "-luuid","-ldbghelp","-lversion","-lcomctl32","-lsetupapi","-lcfgmgr32","-lbcrypt","-lwinhttp"
+          )
+          & llvm-mingw/bin/clang++.exe -std=c++17 -O1 -DNDEBUG -DGREEN_CURVE_SERVICE_BINARY=1 "-DAPP_VERSION=`"$ver`"" -DAPP_BUILD_NUMBER=1 -fno-exceptions -fno-rtti -Isource -Itests -o $out $srcs $libs
+          if ($LASTEXITCODE -ne 0) { throw "Windows integrated_sim_fuzz compile failed" }
+          $env:PATH = (Resolve-Path "llvm-mingw/bin").Path + ";" + $env:PATH
+          $fuzzArgs = @("--seed", "${{ matrix.shard.seed }}", "--start", "${{ matrix.shard.start }}", "--count", "1200", "--continue")
+          if ("${{ matrix.shard.format }}") { $fuzzArgs += "${{ matrix.shard.format }}" }
+          & $out @fuzzArgs
+          if ($LASTEXITCODE -ne 0) { throw "Windows fuzz shard failed" }
+
   windows-mutations:
     strategy:
       fail-fast: false
@@ -109,6 +171,8 @@ jobs:
           - {name: part1, only: "M1,M2,M3,M4,M5,M6,M7,M8,M9,M10,M11,M12"}
           - {name: part2, only: "M13,M14,M18,M21,M22,M25,M28,M29,M33,M34,M35"}
           - {name: part3, only: "M40,M41,M42,M43"}
+          - {name: gui, only: "M44,M45,M46,M47,M48"}
+          - {name: recovery, only: "M49,M50,M51,M52,M60"}
     runs-on: windows-2025-vs2026
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -128,4 +192,4 @@ jobs:
       - name: Fetch pinned toolchain if absent
         run: python build.py --fetch-toolchain
       - name: Run full Windows mutation campaign (${{ matrix.shard.name }})
-        run: python tools/sim_mutation_check.py --platform=win --timeout=300 --only=${{ matrix.shard.only }}
+        run: python tools/sim_mutation_check.py --platform=win --timeout=600 --only=${{ matrix.shard.only }}

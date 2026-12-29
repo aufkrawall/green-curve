@@ -117,6 +117,8 @@ jobs:
           $env:PATH = (Resolve-Path "llvm-mingw/bin").Path + ";" + $env:PATH
           & $out --count 64
           if ($LASTEXITCODE -ne 0) { throw "Windows integrated_sim_fuzz failed" }
+          & $out --count 96 --extended
+          if ($LASTEXITCODE -ne 0) { throw "Windows integrated_sim_fuzz (extended operations) failed" }
       - name: Capture Windows differential summary
         shell: pwsh
         run: |
@@ -147,7 +149,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
       - name: Run fast critical Windows simulation mutations
-        run: python tools/sim_mutation_check.py --platform=win --timeout=300 --only=M12,M28,M29,M33,M34
+        run: python tools/sim_mutation_check.py --platform=win --timeout=300 --only=M12,M28,M29,M33,M34,M44,M49
       - name: Check-build full target matrix
         run: python build.py --check --target all
       - name: Build with AddressSanitizer
@@ -234,6 +236,7 @@ jobs:
           ver="$(tr -d '\r\n' < VERSION)"
           clang++ -std=c++17 -O1 -fno-exceptions -fno-rtti -DAPP_VERSION="\"${ver}\"" -DAPP_BUILD_NUMBER=1 -Isource -Itests -o build-tmp/ci_ifuzz_lnx tests/integrated_sim_fuzz.cpp source/fan_curve.cpp source/config_text_utils.cpp source/app_shared.cpp source/vf_backends.cpp source/platform_posix.cpp -pthread -ldl
           ./build-tmp/ci_ifuzz_lnx --count 64
+          ./build-tmp/ci_ifuzz_lnx --count 512 --extended
       - name: Capture Linux differential summary
         run: |
           set -eu
@@ -249,7 +252,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
       - name: Run fast critical Linux simulation mutations
-        run: python tools/sim_mutation_check.py --platform=linux --only=M26,M27,M30,M31,M32
+        run: python tools/sim_mutation_check.py --platform=linux --timeout=300 --only=M26,M27,M30,M31,M32,M53,M57
       - name: Test with AddressSanitizer
         run: python build.py --test --asan
       - name: Static analysis ratchet

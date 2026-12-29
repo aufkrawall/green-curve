@@ -26,6 +26,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
+
+from sim_client_mutations import CLIENT_MUTATIONS, part_index
 
 SCRIPT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SOURCE_DIR = os.path.join(SCRIPT_DIR, "source")
@@ -462,9 +465,15 @@ MUTATIONS = (
     # --- Fifth-review mutations (Windows + Linux) ---
     {
         "id": "M36_lnx_emg_hold_wakes_fan",
-        "file": "source/linux_daemon.cpp",
-        "old": "            if (!d.hasFan && fanHoldBefore) {",
-        "new": "            if (false && !d.hasFan && fanHoldBefore) {",
+        # Both places that make the old manual fan dormant.
+        "edits": [
+            ("source/linux_apply_settlement.h",
+             "    if ((fanHold || ctl.stateUncertain) && daemon_desired_takes_manual_fan(&basis)) {",
+             "    if (false && (fanHold || ctl.stateUncertain) && daemon_desired_takes_manual_fan(&basis)) {"),
+            ("source/linux_fan_ownership.h",
+             "    if (ctl.hasActiveDesired && daemon_desired_takes_manual_fan(&ctl.activeDesired)) {",
+             "    if (false && ctl.hasActiveDesired && daemon_desired_takes_manual_fan(&ctl.activeDesired)) {"),
+        ],
         "suite": "linux_sim",
         "expect": ("16031", "16032", "15501"),
         "desc": "Fifth review F1: allow unrelated Apply to keep dormant manual fan intent during emergency hold",
@@ -483,7 +492,7 @@ MUTATIONS = (
     {
         "id": "M38_lnx_fan_auto_clears_uncertain",
         "file": "source/linux_gpu_controller.h",
-        "old": "    gc_u32 rem = priorUncertain & ~committed;",
+        "old": "    gc_u32 rem = unverified & ~written;",
         "new": "    gc_u32 rem = 0;",
         "suite": "linux_sim",
         "expect": ("16037", "16038", "16039"),
@@ -550,7 +559,7 @@ MUTATIONS = (
         "expect": ("16052",),
         "desc": "Round 5 fuzz seq 62: skip fresh power readback before reset/apply across standby",
     },
-)
+) + CLIENT_MUTATIONS
 
 
 def find_pinned_win_clang():
@@ -601,6 +610,9 @@ def classify_run(rc, stdout, stderr, expect_tokens):
         if tok.startswith("exit="):
             if tok == exact_exit:
                 return "KILLED", f"{exact_exit} matched={tok}"
+        elif tok.startswith("part:"):
+            if f"session part '{tok[5:]}' failed" in combined:
+                return "KILLED", f"{exact_exit} matched={tok}"
         elif tok in found_codes:
             return "KILLED", f"{exact_exit} matched={tok}"
     seen = sorted(found_codes)[0] if found_codes else (
@@ -642,7 +654,28 @@ def run_self_tests():
     # Sanitizer failure classified as CRASH, not KILLED.
     st, _ = classify_run(1, "", "ERROR: AddressSanitizer: stack-overflow", ("15981",))
     assert st == "CRASH", f"asan not CRASH: {st}"
-    print("sim_mutation_check self-tests passed (6/6)")
+    # A session part counts only when that very part reports the failure.
+    st, _ = classify_run(1, "", "GUI session part 'setting chains' failed (359)", ("part:setting chains",))
+    assert st == "KILLED", f"named part failed: {st}"
+    st, _ = classify_run(1, "", "GUI session part 'edit orders' failed (12)", ("part:setting chains",))
+    assert st != "KILLED", "another part falsely matched"
+    for header in ("windows_gui_session_scenarios.h", "linux_tui_session_scenarios.h"):
+        known = part_index(os.path.join(TESTS_DIR, header))
+        suite = "win_gui" if header.startswith("windows") else "linux_tui"
+        for mut in CLIENT_MUTATIONS:
+            if mut["suite"] == suite:
+                assert all(name in known for name in mut["parts"]), (mut["id"], header)
+    ids = [m["id"].split("_")[0] for m in MUTATIONS]
+    assert len(ids) == len(set(ids)), "duplicate mutation number"
+    # Moved code must not quietly retire a mutation: every anchor exists once.
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for mut in MUTATIONS:
+        for edit in mut.get("edits") or ((mut["old"], mut["new"]),):
+            path, old = (edit[0], edit[1]) if len(edit) == 3 else (mut["file"], edit[0])
+            with open(os.path.join(root, path), encoding="utf-8") as fh:
+                found = fh.read().count(old)
+            assert found == 1, f"{mut['id']}: anchor matched {found} times in {path}"
+    print("sim_mutation_check self-tests passed (9/9)")
     return 0
 
 
@@ -654,12 +687,30 @@ def run_bounded(cmd, cwd, env, timeout_s):
         return 0, "", f"timed out after {timeout_s}s", True
 
 
-def run_suite_win(suite, work_root, clang, ver, out_exe, expect, timeout_s):
+def run_parts_until_failure(command, cwd, env, numbers, expect, timeout_s):
+    for number in numbers:
+        rc, out, err, timed = run_bounded([*command, str(number)], cwd, env, timeout_s)
+        if timed:
+            return "TIMEOUT", f"part {number} timeout ({timeout_s}s)"
+        if rc != 0:
+            return classify_run(rc, out, err, expect)
+    return "SURVIVED", "passed"
+
+
+def run_suite_win(suite, work_root, clang, ver, out_exe, expect, timeout_s, parts=()):
     src = os.path.join(work_root, "source")
     tst = os.path.join(work_root, "tests")
     env = os.environ.copy()
     env["PATH"] = os.path.dirname(clang) + os.pathsep + env.get("PATH", "")
 
+    if suite == "win_gui":
+        import windows_gui_sim
+        known = part_index(os.path.join(tst, "windows_gui_session_scenarios.h"))
+        try:
+            fixture = windows_gui_sim.build(clang, src, tst, os.path.splitext(out_exe)[0], ver, cwd=work_root)
+        except RuntimeError as exc:
+            return "COMPILE_FAIL", str(exc)[-300:]
+        return run_parts_until_failure([fixture], work_root, env, [known[p] for p in parts], expect, timeout_s)
     if suite == "win_sim":
         service_sources = [
             os.path.join(src, name) for name in (
@@ -725,7 +776,7 @@ def run_suite_win(suite, work_root, clang, ver, out_exe, expect, timeout_s):
     return classify_run(rc, out, err, expect)
 
 
-def run_suite_linux(suite, work_root, clang, ver, out_exe, expect, timeout_s):
+def run_suite_linux(suite, work_root, clang, ver, out_exe, expect, timeout_s, parts=()):
     src = os.path.join(work_root, "source")
     tst = os.path.join(work_root, "tests")
     env = os.environ.copy()
@@ -735,6 +786,28 @@ def run_suite_linux(suite, work_root, clang, ver, out_exe, expect, timeout_s):
             "vf_backends.cpp", "platform_posix.cpp",
         )
     ]
+    if suite == "linux_tui":
+        from security_gates import LINUX_FIXTURE_EXTRA_SOURCES
+        fixture = "linux_tui_session_sim_fixture"
+        sources = [os.path.join(tst, fixture + ".cpp")]
+        for name in LINUX_FIXTURE_EXTRA_SOURCES[fixture]:
+            sources.append(os.path.join(work_root, name) if name.startswith("tests/") else os.path.join(src, name))
+        base = [clang, "-std=c++17", "-O1", "-fno-exceptions", "-fno-rtti",
+                f'-DAPP_VERSION="{ver}"', "-DAPP_BUILD_NUMBER=1", f"-I{src}", f"-I{tst}"]
+        objects = [f"{out_exe}-{index}.o" for index in range(len(sources))]
+        with ThreadPoolExecutor(max_workers=os.cpu_count() or 2) as pool:
+            built = list(pool.map(lambda pair: run_bounded(
+                [*base, "-c", pair[0], "-o", pair[1]], work_root, env, timeout_s), zip(sources, objects)))
+        for rc, _, err, timed in built:
+            if timed:
+                return "TIMEOUT", "compile timeout"
+            if rc != 0:
+                return "COMPILE_FAIL", err[-300:]
+        rc, _, err, _ = run_bounded([clang, "-o", out_exe, *objects, "-pthread", "-ldl"], work_root, env, timeout_s)
+        if rc != 0:
+            return "COMPILE_FAIL", err[-300:]
+        known = part_index(os.path.join(tst, "linux_tui_session_scenarios.h"))
+        return run_parts_until_failure([out_exe], work_root, env, [known[p] for p in parts], expect, timeout_s)
     if suite == "linux_sim":
         cmd = [
             clang, "-std=c++17", "-O1", "-fno-exceptions", "-fno-rtti",
@@ -799,7 +872,7 @@ def main():
         if not clang:
             print("ERROR: pinned llvm-mingw/bin/clang++.exe not found (refusing global fallback)", file=sys.stderr)
             return 2
-        allowed_suites = {"win_sim", "win_reg", "exit_test"}
+        allowed_suites = {"win_sim", "win_reg", "exit_test", "win_gui"}
         runner = run_suite_win
     elif plat == "linux":
         if not sys.platform.startswith("linux"):
@@ -809,7 +882,7 @@ def main():
         if not clang:
             print("ERROR: clang++ not found on Linux host", file=sys.stderr)
             return 2
-        allowed_suites = {"linux_sim", "linux_commit_rb"}
+        allowed_suites = {"linux_sim", "linux_commit_rb", "linux_tui"}
         runner = run_suite_linux
     else:
         print(f"UNSUPPORTED: platform '{plat}' is not supported by sim_mutation_check", file=sys.stderr)
@@ -838,7 +911,8 @@ def main():
         # MANDATORY passing unmodified baseline for EVERY suite we will score (even with --only!).
         for suite in needed_suites:
             base_exe = os.path.join(work, f"base_{suite}" + (".exe" if plat == "win" else ""))
-            st, info = runner(suite, work, clang, ver, base_exe, (), timeout_s)
+            st, info = runner(suite, work, clang, ver, base_exe, (), timeout_s, sorted(
+                {name for m in selected if m["suite"] == suite for name in m.get("parts", ())}))
             if st != "SURVIVED":
                 print(f"BASELINE FAILED [{suite}] ({st}): {info}", file=sys.stderr)
                 return 2
@@ -873,7 +947,8 @@ def main():
                     fh.write(content)
             try:
                 exe = os.path.join(work, mut["id"] + (".exe" if plat == "win" else ""))
-                status, detail = runner(mut["suite"], work, clang, ver, exe, mut["expect"], timeout_s)
+                status, detail = runner(mut["suite"], work, clang, ver, exe, mut["expect"], timeout_s,
+                                        mut.get("parts", ()))
             finally:
                 for target, content in originals.items():
                     with open(target, "w", encoding="utf-8") as fh:
