@@ -181,17 +181,30 @@ Source anchors: `tests/sim_gpu_profiles.h`, `tests/sim_virtual_world.h`,
     talk through `tests/windows_gui_link.h` (shared memory; the driver is
     `windows_gui_client_driver.h`). `tools/windows_gui_sim.py` builds both with
     separate objects, because the service sources depend on
-    `GREEN_CURVE_SERVICE_BINARY`, and runs the 19 parts two at a time.
+    `GREEN_CURVE_SERVICE_BINARY`, and runs the 23 parts two at a time. A part number that does not exist fails.
   - *Linux:* `tests/linux_tui_session_sim_fixture.cpp` links the production TUI
     units and talks to the production daemon accept loop over a real `AF_UNIX`
-    socket (`linux_sim_transport.h`, `linux_tui_client_driver.h`).
+    socket (`linux_sim_transport.h`, `linux_tui_client_driver.h`). The driver only
+    uses controls the renderer drew: it scrolls, clicks, checks that the right field
+    opened and that the field shows what was typed, and fails otherwise. What an
+    action does without a screen is checked apart (`controls_on_screen()`).
+  - *After a failure (seventh review), both editors:*
+    `tests/client_recovery_scenarios.h` keeps a failed draft in the same editor
+    (refused write, refused rollback, foreign change, no connection; then retry,
+    correct, edit something else, discard) and runs generated sequences of two
+    editors with failures, fan choices, suspends, lock and temperature changes. The
+    expected GPU state is what the screen showed before the click. Own cases:
+    `windows_gui_recovery_scenarios.h` (two windows, one change each, every setting
+    compared; fan choice for an earlier failure; failed restore) and
+    `linux_tui_recovery_scenarios.h` (valid retry, infeasible retry and Reset after a
+    failed resume are three separate outcomes; driver takes the fan back).
   - *Shared:* `tests/client_session_scenarios.h` asserts, after EVERY edit and
     Apply, the staged value, the request on the wire, the accepted intent and the
     GPU against `tests/client_settings_model.h`; then compares chained with fresh
     sessions. `GC_SIM_TRACE=1` prints the steps, and both fixtures take
     `[part]` (the Windows one also `[seed]`).
   - *Windows only:* request shapes, edits while a write is running, half requests,
-    lost, cut and silent answers, two windows, users and sessions, suspend and
+    lost, cut and silent answers, users and sessions, suspend and
     service restart, fanless and unknown GPUs, two cards (nothing is written before one
     is chosen, and never to the neighbour), and a driver that goes away under an open
     draft and returns with another card in front.
@@ -206,25 +219,35 @@ Source anchors: `tests/sim_gpu_profiles.h`, `tests/sim_virtual_world.h`,
   temperature, power states, registry, service manager, session list. Physical
   cards, real suspend and driver updates are not covered by any of them.
 - **Recovery matrices:** `tests/linux_recovery_scenarios.h` (`16300-16499`) and
-  `tests/windows_recovery_scenarios.h` (suite 11, `17400-17432`) send every scope
+  `tests/windows_recovery_scenarios.h` (suite 11, `17400-17493`) send every scope
   with and without a fan during an emergency hold and restart the service with a
   driver that still refuses Auto, then accepts it. Suite 11 also pins that an
   owned GPU offset survives a suspend, an outside reset and a lock-only baseline
-  reset, for all five generations and all scopes.
+  reset, for all five generations and all scopes; that a fan choice answers one
+  failure only (`17440-17443`, Linux `16450-16453`); that a request built on
+  changed settings writes nothing (`17450-17454`); offset, curve and lock in every
+  order with a warmer or colder wake and what may follow a refused restore
+  (`17460-17472`); a driver that takes a held fan back (`17480-17485`, Linux
+  `16440-16449`); and two overlapping requests with different hold decisions
+  (`17490-17493`).
 - **Fuzz model (`tests/integrated_fuzz_model.h`):** what may be unconfirmed is
   derived from what the fuzzer did (a fault that fired, a crash, a suspend), never
   from the service's own opinion. After every operation `check_reported_state()`
-  requires that a value reported as applied is on the GPU (`15568-15571`). A
+  requires, setting by setting, that a value the service does not call missing is
+  on the GPU, clock pin included, and that it calls nothing missing that was not
+  disturbed (`15568-15571`). There is no blanket exemption for an uncertain state. A
   baseline-reset control runs before every campaign, with a deliberately wrong
   model and a deliberately stale GPU. `--extended` adds scoped, whole-profile,
   impossible and (Windows) crash operations; the default byte format is unchanged
   so recorded sequences replay. A campaign fails when a GPU generation, operation,
   offset sign or shape, lock kind, fan mode, scope, fault, hold or partial repair
   was not reached often enough. Pinned: nine exact sequences of `0xC0FFEE42`,
-  `0x5EEDCAFE` and `0x0D15EA5E`, plus the minimized `r6_turing_lock_keeps_offset`.
-- **Client mutations (`tools/sim_client_mutations.py`, `M44`-`M60`):** small errors
+  `0x5EEDCAFE` and `0x0D15EA5E`, plus the minimized `r6_turing_lock_keeps_offset`, `r7_ampere_cold_hard_lock` and
+  `r7_ampere_cold_selective`.
+- **Client mutations (`tools/sim_client_mutations.py`, `M44`-`M78`):** small errors
   in the production clients (one offset value, a moved lock, one hysteresis value,
-  a dormant fan in the request, a lost newer draft) must fail the named session
+  a dormant fan in the request, a lost newer draft, an answer to an older failure,
+  an ignored revision, a control that is not drawn) must fail the named session
   part; service and daemon defects must fail their recovery codes. Suites
   `win_gui` and `linux_tui` build the whole client. `sim-extended.yml` runs them in
   shards, together with eight bounded Windows fuzz shards.

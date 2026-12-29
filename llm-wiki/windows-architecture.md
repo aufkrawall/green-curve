@@ -1,5 +1,28 @@
 # Windows Architecture
 
+## Drafts, control revision and settings not in force (2026-12-29)
+
+- **`controlRevision`** (`source/service_control_state.h`) is a fingerprint of the
+  active intent, of what is not in force and of the current fan failure. Telemetry,
+  time and temperature do not move it. A window Apply sends the revision it is based
+  on; a mismatch is refused before any write with `SERVICE_STATUS_STALE_STATE` and the
+  current state. Tray, rule and CLI Applies are not based on an editor and send none.
+  A request queued behind the window's own write is re-based on that write's result.
+- **Draft rebase** (`source/gui_draft_rebase.h`): when the settings moved under a draft,
+  the window adopts the new state and puts only the edited settings back on top. GPU
+  offset, excluded points, curve and lock are one setting. A conflict is named and
+  needs another click. A loaded profile is a complete replacement: it is not merged,
+  but it is refused once when the settings changed.
+- **Settings not in force** (`source/unverified_domains_policy.h`, shared with Linux):
+  marked per domain when a resume starts, cleared by the restore, by an Apply that
+  writes that domain, or with the intent. They are published, named in the Apply
+  result, left out of what the window shows as active, and a lost lock is not reported
+  as a lock.
+- **`SERVICE_LIFECYCLE_RESULT_NOT_POSSIBLE`:** the settings do not fit the GPU as it is
+  now, for example a lock below a point of the colder curve. Nothing was written; the
+  intent is kept for the next standby. This is not a readiness failure, so later
+  readiness signals of the same resume do not repeat it.
+
 ## Service pipe startup, lifecycle coordination, and state-locking invariants (2026-12-26)
 
 Source anchors: `source/main_service_pipe_listener.cpp`,

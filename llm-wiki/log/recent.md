@@ -5,6 +5,25 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2026-12-29: Seventh-review fixes: recovery answers, drafts, settings not in force (PR #25)
+
+- **Fan recovery is bound to one failure** on both systems, and a hold ends together
+  with everything it published once the driver verifiably has the fan. Rules:
+  `fan-control.md`, "Emergency hold". Supersedes `ServiceFanHoldCarryScope`.
+- **Windows drafts no longer write back foreign changes:** control revision, draft
+  rebase; `windows-architecture.md`, "Drafts, control revision".
+- **Failed Windows restores stay visible per setting.** The case behind it: a hard lock
+  that fits a warm curve lies below neighbouring points of the cold one. Refusing it is
+  correct; reporting it as active was not. The initial Apply succeeds because the curve
+  is lower when warm.
+- **Found by the new tests:** withdrawing an outdated fan setting counted as choosing
+  100 % in the window; a refused crash handback was not published on Windows; the
+  Windows hold outlived a suspend while automatic restore was paused; marks of a
+  dropped intent could return with the next one.
+- **Fuzz model:** the general exemption for an uncertain state is gone. Two model rules
+  were corrected to the documented behaviour: an offset without a reset does not
+  confirm the curve below it, and a whole profile releases owned settings only.
+
 ## 2026-12-29: Sixth-review fixes, production clients under simulation (PR #25)
 
 - **Fan hold (`fan_recovery_policy.h`, shared):** a manual fan setting from before a

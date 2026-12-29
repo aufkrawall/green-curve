@@ -1,5 +1,31 @@
 # Fan Control
 
+## Emergency hold: who may end it (2026-12-29)
+
+- **State:** after a failed write the driver may refuse to take a fan back. It then
+  runs at 100 %, the fault is published with a handback other than driver Auto, and
+  the ownership marker stays.
+- **A manual fan setting needs an answer to that very failure.** The request carries
+  `SERVICE_REQUEST_FLAG_FAN_RECOVERY` and `expectedFanFaultSerial`; the service and the
+  daemon compare it under the runtime lock before any write
+  (`fan_recovery_request_verdict()`, `source/fan_recovery_policy.h`). A newer failure,
+  another service instance or another GPU withdraws the choice in the editor, too
+  (`fan_recovery_choice_observe()`). Auto and Reset never need an answer.
+- **An Apply without a fan keeps the hold.** On Windows that decision is a parameter of
+  this one Apply (`service_fan_hold_carry_locked()`), never shared state.
+- **The hold ends when the driver has the fan**, whoever gave it back (a suspend, a
+  driver restart): `daemon_fan_reconcile_driver_auto()` on Linux and
+  `service_fan_hold_reconcile_locked()` on Windows retire hold, marker, fault,
+  unconfirmed fan and the stopped manual setting together. Only a policy readback of
+  Auto on every fan counts; without that getter the hold stays. A Windows standby
+  restore that may still replay the older setting goes first.
+- **Windows publishes a hold found at start**, when the handback after an unexpected
+  stop is refused, like the Linux daemon.
+- **Text follows the answer:** clients describe the fan from the state the Apply
+  returned (`fan_recovery_left_out_note()`), not from the one before it.
+- An editor that withdraws a setting changes its own controls inside a programmatic
+  update; otherwise the change counts as a choice.
+
 ## Shared non-transactional emergency fan handback (2026-12-29)
 
 Source anchors: `source/fan_emergency_handback_policy.h`,
