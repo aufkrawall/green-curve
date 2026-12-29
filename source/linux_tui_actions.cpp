@@ -275,6 +275,8 @@ void set_field_value(TuiState* state, TuiField field, int index, int value) {
             return;
         }
     }
+    if (field >= TUI_FIELD_FAN_FIXED && field <= TUI_FIELD_FAN_PERCENT)
+        fan_recovery_choice_make(&state->fanChoice);
     if (field == TUI_FIELD_MEMORY_OFFSET)
         linux_debug_logf("tui-edit: memory physicalHz=%lld surface=%u", desired_memory_hz(desired),
             (unsigned)(desired.memOffsetPrecise ? desired.memOffsetSurface : 0));
@@ -622,6 +624,7 @@ void tui_apply_action(TuiState* state, const ClickAction& action) {
             state->desired.hasFan = true;
             state->desired.fanMode = action.value;
             state->desired.fanAuto = action.value == FAN_MODE_AUTO;
+            fan_recovery_choice_make(&state->fanChoice);
             tui_recompute_dirty(state);
             bind_current_draft(state);
             snprintf(state->status, sizeof(state->status), "Fan mode: %s",
@@ -645,6 +648,7 @@ void tui_apply_action(TuiState* state, const ClickAction& action) {
                 state->desired.fanMode = FAN_MODE_CURVE;
                 state->desired.fanCurve.points[action.index].enabled =
                     !state->desired.fanCurve.points[action.index].enabled;
+                fan_recovery_choice_make(&state->fanChoice);
                 tui_recompute_dirty(state);
                 bind_current_draft(state);
             }
@@ -700,6 +704,7 @@ void tui_apply_action(TuiState* state, const ClickAction& action) {
         }
         case ACTION_RESET_DRAFT:
             state->desired = state->acceptedDesired;
+            fan_recovery_choice_clear(&state->fanChoice);
             state->dirty = false;
             state->loadedProfile = false;
             tui_slot_record_detach(&state->slotRecord);

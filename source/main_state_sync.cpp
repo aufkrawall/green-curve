@@ -777,7 +777,10 @@ static void apply_control_state_to_gui(const ControlState* state) {
         g_app.videoClkFreqReadbackValid = state->videoClkOffsetReadbackValid;
         if (updateGui) g_app.guiVideoClkOffsetKhz = state->videoClkOffsetKhz;
     }
-    if (state->hasFan) {
+    // Not in the service: there the fan runtime is the authority for these
+    // fields, and a refresh during an Apply passes the OUTGOING state through
+    // here. Adopting it made the runtime hold the previous duty or curve.
+    if (state->hasFan && !app_is_service_process()) {
         g_app.activeFanMode = state->fanMode;
         if (updateGui) {
             g_app.guiFanMode = state->fanMode;

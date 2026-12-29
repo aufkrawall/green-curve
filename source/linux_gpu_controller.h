@@ -54,6 +54,9 @@ struct LinuxGpuController {
     // Partial Applies clear only the domains they explicitly wrote and verified;
     // stateUncertain stays true while any domain remains uncertain.
     gc_u32 uncertainDomains = 0;
+    // Domains whose retained intent a suspend took off the GPU and no restore
+    // put back (linux_apply_settlement.h).  Not an uncertain state by itself.
+    gc_u32 lifecycleLostDomains = 0;
     // True when an emergency/unresolved fan handback holds manual control;
     // unrelated non-fan Applies must never clear this or wake the old fan intent.
     bool fanRecoveryHold = false;
@@ -173,31 +176,34 @@ static inline bool linux_daemon_fan_in_emergency_hold(const LinuxGpuController& 
             ctl.fanFault.handback != SERVICE_FAN_HANDBACK_DRIVER_AUTO);
 }
 
-static inline gc_u32 linux_daemon_remaining_uncertain_after_apply(
-    gc_u32 priorUncertain, const DesiredSettings& d, bool fanHoldBefore) {
-    if (d.applicationScope == DESIRED_SCOPE_REPLACE_PROFILE)
-        return (fanHoldBefore && !d.hasFan) ? (gc_u32)SERVICE_MUTATION_DOMAIN_FAN : 0u;
-    const gc_u32 committed = service_desired_mutation_domains(&d) |
-        (d.hasGpuOffset ? (gc_u32)SERVICE_MUTATION_DOMAIN_GPU_OFFSET : 0u);
-    gc_u32 rem = priorUncertain & ~committed;
-    if (d.resetOcBeforeApply) {
-        rem &= ~(gc_u32)(SERVICE_MUTATION_DOMAIN_GPU_OFFSET |
-                         SERVICE_MUTATION_DOMAIN_VF_CURVE |
-                         SERVICE_MUTATION_DOMAIN_LOCK |
-                         SERVICE_MUTATION_DOMAIN_MEM_OFFSET |
-                         SERVICE_MUTATION_DOMAIN_RESET_BASELINE);
-    }
-    if (fanHoldBefore && !d.hasFan) rem |= (gc_u32)SERVICE_MUTATION_DOMAIN_FAN;
-    rem &= ~(gc_u32)SERVICE_MUTATION_DOMAIN_RESET_BASELINE;
-    return rem;
+static inline gc_u32 linux_daemon_unverified_domains(const LinuxGpuController& ctl) {
+    return ctl.uncertainDomains | ctl.lifecycleLostDomains;
 }
 
-static inline LinuxDaemonRecordState linux_daemon_commit_record_state(
-    bool wasUncertain, gc_u32 priorUncertain, const DesiredSettings& d, bool fanHoldBefore) {
-    if (!wasUncertain) return LINUX_DAEMON_RECORD_ACTIVE;
-    return linux_daemon_remaining_uncertain_after_apply(priorUncertain, d, fanHoldBefore) != 0
-        ? LINUX_DAEMON_RECORD_UNCERTAIN
-        : LINUX_DAEMON_RECORD_ACTIVE;
+// Every domain a request writes: with a GPU offset that rides on the curve, and
+// the graphics settings a baseline reset clears (never memory).
+static inline gc_u32 linux_daemon_request_domains(const DesiredSettings& d) {
+    gc_u32 domains = service_desired_mutation_domains(&d) &
+        ~(gc_u32)SERVICE_MUTATION_DOMAIN_RESET_BASELINE;
+    if (d.hasGpuOffset) domains |= SERVICE_MUTATION_DOMAIN_GPU_OFFSET;
+    if (d.resetOcBeforeApply)
+        domains |= SERVICE_MUTATION_DOMAIN_GPU_OFFSET | SERVICE_MUTATION_DOMAIN_VF_CURVE |
+                   SERVICE_MUTATION_DOMAIN_LOCK;
+    return domains;
+}
+
+// What stays unverified once `d`, the request as written to the hardware, has
+// succeeded.  A sparse point update rewrites the points it owns, which settles a curve a
+// suspend cleared but not one a failed write may have left at any value.
+static inline gc_u32 linux_daemon_remaining_unverified_after_apply(gc_u32 unverified,
+    gc_u32 uncertain, const DesiredSettings& d, bool fanHoldBefore) {
+    gc_u32 written = linux_daemon_request_domains(d);
+    if (!d.resetOcBeforeApply && (uncertain & SERVICE_MUTATION_DOMAIN_VF_CURVE) != 0 &&
+             d.applicationScope == DESIRED_SCOPE_UPDATE_INCLUDED)
+        written &= ~(gc_u32)SERVICE_MUTATION_DOMAIN_VF_CURVE;
+    gc_u32 rem = unverified & ~written;
+    if (fanHoldBefore && !d.hasFan) rem |= (gc_u32)SERVICE_MUTATION_DOMAIN_FAN;
+    return rem;
 }
 
 static inline void linux_daemon_clear_stale_handback_fault(LinuxGpuController& ctl) {

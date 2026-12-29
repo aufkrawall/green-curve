@@ -13,6 +13,8 @@ struct GuiMutationWork {
     GuiMutationKind kind;
     GuiMutationUiContext context;
     ServiceRequest request;
+    gc_u32 draftRevision;  // AppData::guiDraftRevision when it was queued
+    gc_u32 fanHoldSerial;  // the fan hold the user saw when queueing this
     DesiredSettings desired;
     ServiceProfileSource profileSource;
     ServiceApplyOrigin origin;

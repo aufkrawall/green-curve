@@ -261,6 +261,13 @@ static bool capture_gui_apply_settings(DesiredSettings* desired, OcApplyBaseline
 
     DesiredSettings full = {};
     if (!capture_gui_desired_settings(&full, false, true, err, errSize)) return false;
+    // A held fan stays out of every request shape until it is chosen again.
+    const auto leaveHeldFanOut = [](DesiredSettings* request) {
+        return fan_recovery_prepare_request(g_app.guiFanChoice, g_app.serviceFanFault, request);
+    };
+    if (leaveHeldFanOut(&full))
+        debug_log("capture_gui_apply_settings: fan left out; held at its emergency duty (serial=%u)\n",
+            (unsigned int)g_app.serviceFanFault.serial);
 
     DesiredSettings fanOnly = {};
     initialize_desired_settings_defaults(&fanOnly);
@@ -444,6 +451,7 @@ static bool capture_gui_apply_settings(DesiredSettings* desired, OcApplyBaseline
 
     DesiredSettings resetFull = {};
     if (!capture_gui_desired_settings(&resetFull, true, true, err, errSize)) return false;
+    leaveHeldFanOut(&resetFull);
 
     // An explicit-scope base (a loaded imported/captured slot, or such an
     // active profile): send the base with only the edited domains replaced,
@@ -453,6 +461,7 @@ static bool capture_gui_apply_settings(DesiredSettings* desired, OcApplyBaseline
         if (!gui_editor_base_overlay_request(resetFull, current, desired, &onBase, "apply", err, errSize))
             return false;
         if (onBase) {
+            leaveHeldFanOut(desired);
             desired_prepare_replacement_request(desired);
             return true;
         }

@@ -675,6 +675,7 @@ static bool gui_mutation_queue_apply(const DesiredSettings* desired,
     work.notifyWindow = g_app.hMainWnd;
     if (!service_client_build_apply_request(desired, source, interactive,
             origin, profileSource, profileSlot, &work.request, status, statusSize)) return false;
+    work.fanHoldSerial = g_app.guiFanChoice.holdSerial; work.draftRevision = g_app.guiDraftRevision;
     work.request.expectedControlFingerprint = reviewedControls;
     work.request.expectedControlDomains = reviewedControls ? 511u : 0u;
     if (!gui_mutation_stamp_request(&work.request, status, statusSize))
@@ -686,6 +687,7 @@ static bool gui_mutation_queue_reset(char* status, size_t statusSize) {
     GuiMutationWork work = {};
     work.kind = GUI_MUTATION_RESET;
     work.context = GUI_MUTATION_CONTEXT_MANUAL_RESET;
+    work.draftRevision = g_app.guiDraftRevision;
     work.origin = SERVICE_APPLY_ORIGIN_GUI;
     work.gpuEpoch = gui_mutation_gpu_epoch();
     work.presentationEpoch = gui_service_presentation_epoch();
@@ -709,6 +711,9 @@ static void gui_mutation_acknowledge_and_dispatch_next() {
         g_guiMutationPending = false;
         g_guiMutationActive = true;
         idle = false;
+        // Queued before the user could see that failure: no choice about its fan.
+        if (g_guiMutationActiveWork.fanHoldSerial != g_app.guiFanChoice.holdSerial)
+            g_guiMutationActiveWork.request.flags &= ~SERVICE_REQUEST_FLAG_FAN_RECOVERY;
     }
     // A mutation result is followed by one full snapshot even when the result
     // itself was an error; this reconciles service-owned recovery/profile state.

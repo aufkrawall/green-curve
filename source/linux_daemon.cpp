@@ -197,6 +197,7 @@ static bool restore_committed_record(LinuxGpuController& ctl, bool rollbackOk,
 // The fan ownership marker and once-per-crash startup handback.  Before the
 // unattended-write path below, which records ownership through it.
 #include "linux_fan_ownership.h"
+#include "linux_control_revision.h"
 // Whether a boot ended with settings applied; the pre-write hook below and in
 // the unattended-write path, the start check and the clean-stop mark.
 #include "linux_boot_end_runtime.h"
@@ -209,6 +210,7 @@ static bool restore_committed_record(LinuxGpuController& ctl, bool rollbackOk,
 // the fan runtime and the guard helpers above it, and must precede the boot
 // policy below, which calls into it.
 #include "linux_daemon_scoped_apply.h"
+#include "linux_apply_settlement.h"
 #include "linux_auto_restore_runtime.h"
 // The whole boot-apply policy feature: client requests, the two daemon request
 // handlers, the startup write, and the once-per-start record load.  Needs
@@ -260,6 +262,9 @@ static void handle_request(LinuxGpuController& ctl, const ServiceRequest* wireRe
              (unsigned long long)req->expectedTopologySignature, reason);
     } else if ((req->command == SERVICE_CMD_APPLY ||
                 req->command == SERVICE_CMD_RESET) &&
+               // A repeated operation id only reads its record; the settings
+               // it was based on may have changed because of itself.
+               !service_operation_find(&ctl.operationTracker, req->operationId) &&
                (!daemon_control_preconditions_match(ctl, req, resp) ||
                 !mutation_preconditions_match(ctl, req, resp))) {
         // State and message were filled by the fail-closed precondition gate.
@@ -359,32 +364,28 @@ static void handle_request(LinuxGpuController& ctl, const ServiceRequest* wireRe
             }
             bool hadPrevious = ctl.hasActiveDesired;
             const bool wasUncertain = ctl.stateUncertain;
+            const gc_u32 unverifiedBefore = linux_daemon_unverified_domains(ctl);
+            const bool fanHoldBefore = linux_daemon_fan_in_emergency_hold(ctl);
             DesiredSettings previousDesired = ctl.activeDesired;
+            const DesiredSettings basis = linux_daemon_apply_basis(ctl, fanHoldBefore);
             GpuAdapterInfo previousTarget = ctl.activeTarget;
             const GpuLocationRole committedRole = linux_gpu_location_role_for_selection(
                 &ctl.gpu.selectedGpu, ctl.gpu.adapters, ctl.gpu.adapterCount);
-            DesiredSettings committedDesired{};
-            if (!daemon_prepare_apply_ownership(ctl, hadPrevious ? &previousDesired : nullptr,
-                    &d, &committedDesired, targetErr, sizeof(targetErr))) {
+            DesiredSettings committedDesired{}, hardware{};
+            if (!daemon_prepare_apply_ownership(ctl, hadPrevious ? &basis : nullptr,
+                    &d, &committedDesired, &hardware, targetErr, sizeof(targetErr))) {
                 resp->status = SERVICE_STATUS_ERROR;
                 gc_strlcpy(resp->message, sizeof(resp->message), targetErr);
                 break;
             }
             LinuxHardwareSnapshot before = {};
-            const bool fanHoldBefore = linux_daemon_fan_in_emergency_hold(ctl);
-            if (wasUncertain && d.hasFan && !d.fanAuto &&
-                linux_daemon_remaining_uncertain_after_apply(ctl.uncertainDomains, d, fanHoldBefore) != 0) {
+            if (!daemon_fan_request_allowed(ctl, hardware, req->flags, unverifiedBefore, fanHoldBefore,
+                                            resp->message, sizeof(resp->message))) {
                 resp->status = SERVICE_STATUS_ERROR;
-                gc_strlcpy(resp->message, sizeof(resp->message),
-                    "Apply aborted before hardware write: manual fan control cannot start while other GPU domains remain uncertain; apply Auto fan, replace the full profile, or Reset");
                 break;
             }
-            if (!d.hasFan && fanHoldBefore) {
-                committedDesired.hasFan = 0; committedDesired.fanAuto = 1;
-                committedDesired.fanMode = FAN_MODE_AUTO; committedDesired.fanPercent = 0;
-                memset(&committedDesired.fanCurve, 0, sizeof(committedDesired.fanCurve));
-                dlog("daemon apply: retaining emergency fan hold; stripping dormant fan intent from unrelated Apply\n");
-            }
+            const gc_u32 unverifiedAfter = linux_daemon_remaining_unverified_after_apply(
+                unverifiedBefore, ctl.uncertainDomains, hardware, fanHoldBefore);
             char stateErr[256] = {};
             GraphicsScalarOperation graphicsOperation(ctl.gpu.graphicsRecovery);
             LinuxDaemonStateRecord uncertainRecord = {};
@@ -393,7 +394,7 @@ static void handle_request(LinuxGpuController& ctl, const ServiceRequest* wireRe
                                           &capturedUncertain, stateErr, sizeof(stateErr)) ||
                 !daemon_fan_ownership_allows_selected_write(ctl, stateErr, sizeof(stateErr)) ||
                 !linux_backend_capture_apply_snapshot(&ctl.gpu, &d, &before, stateErr, sizeof(stateErr),
-                                                      hadPrevious ? &previousDesired : nullptr, &committedDesired) ||
+                                                      hadPrevious ? &basis : nullptr, &committedDesired) ||
                 !daemon_fan_ownership_ensure_before_write(ctl, &committedDesired,
                                                           stateErr, sizeof(stateErr)) ||
                 !daemon_boot_end_note_write(ctl, "explicit apply", stateErr, sizeof(stateErr)) ||
@@ -408,12 +409,12 @@ static void handle_request(LinuxGpuController& ctl, const ServiceRequest* wireRe
             // One ceiling transaction for the apply and any rollback of it.
             LinuxApplyCeilingTransaction ceiling = {};
             LinuxMutationResult mutation = linux_backend_apply(&ctl.gpu, ceiling, &d,
-                hadPrevious ? &previousDesired : nullptr, &committedDesired,
+                hadPrevious ? &basis : nullptr, &committedDesired,
                 resp->message, sizeof(resp->message));
             bool committed = false;
             if (mutation.success) {
-                committed = service_scoped_has_owned_intent(committedDesired)
-                    ? store_daemon_record(ctl, linux_daemon_commit_record_state(wasUncertain, ctl.uncertainDomains, d, fanHoldBefore),
+                committed = unverifiedAfter || service_scoped_has_owned_intent(committedDesired)
+                    ? store_daemon_record(ctl, unverifiedAfter ? LINUX_DAEMON_RECORD_UNCERTAIN : LINUX_DAEMON_RECORD_ACTIVE,
                     &ctl.gpu.selectedGpu, &committedDesired,
                     stateErr, sizeof(stateErr),
                     req->operationId, SERVICE_OPERATION_SUCCEEDED, committedRole)
@@ -426,8 +427,7 @@ static void handle_request(LinuxGpuController& ctl, const ServiceRequest* wireRe
                         wasUncertain, hadPrevious, &previousTarget, &previousDesired,
                         capturedUncertain ? &uncertainRecord : nullptr, &committedDesired);
                     if (linux_failed_operation_leaves_uncertain(wasUncertain, rollbackOk, recordOk))
-                        daemon_enter_uncertain_state(ctl, "apply persistence failed",
-                            service_desired_mutation_domains(&d) | (d.hasGpuOffset ? (gc_u32)SERVICE_MUTATION_DOMAIN_GPU_OFFSET : 0u));
+                        daemon_enter_uncertain_state(ctl, "apply persistence failed", linux_daemon_request_domains(hardware));
                     gc_snprintf(resp->message, sizeof(resp->message),
                         "Apply persistence failed; hardware rollback %s",
                         rollbackOk ? "succeeded" : "is uncertain");
@@ -441,8 +441,7 @@ static void handle_request(LinuxGpuController& ctl, const ServiceRequest* wireRe
                 settle_failed_operation_record(ctl, "apply", false,
                     wasUncertain, hadPrevious, &previousTarget, &previousDesired,
                     capturedUncertain ? &uncertainRecord : nullptr, &committedDesired);
-                daemon_enter_uncertain_state(ctl, "apply rollback failed",
-                    service_desired_mutation_domains(&d) | (d.hasGpuOffset ? (gc_u32)SERVICE_MUTATION_DOMAIN_GPU_OFFSET : 0u));
+                daemon_enter_uncertain_state(ctl, "apply rollback failed", linux_daemon_request_domains(hardware));
             }
             if (committed) {
                 ctl.activeDesired = committedDesired;
@@ -454,19 +453,9 @@ static void handle_request(LinuxGpuController& ctl, const ServiceRequest* wireRe
                     ctl.activeTarget = {}; ctl.activeTargetUuid = {};
                     ctl.activeTargetRole = GPU_LOCATION_ROLE_REQUIRED;
                 }
-                if (d.hasFan) { ctl.fanRecoveryHold = false; linux_daemon_clear_stale_handback_fault(ctl); }
-                if (wasUncertain) {
-                    ctl.uncertainDomains = linux_daemon_remaining_uncertain_after_apply(ctl.uncertainDomains, d, fanHoldBefore);
-                    ctl.stateUncertain = (ctl.uncertainDomains != 0);
-                } else {
-                    ctl.uncertainDomains = (fanHoldBefore && !d.hasFan) ? (gc_u32)SERVICE_MUTATION_DOMAIN_FAN : 0u;
-                    ctl.stateUncertain = false;
-                }
-                if (req->desired.hasFan) daemon_fan_runtime_note_commit(ctl, "a committed Apply"); else if (!fanHoldBefore) ctl.fanFailureCount = 0;
-                if (ctl.fanOwnershipMarkerCommitted &&
-                    ((d.hasFan && d.fanMode == FAN_MODE_AUTO) ||
-                     (d.applicationScope != DESIRED_SCOPE_LEGACY && !committedDesired.hasFan)))
-                    daemon_fan_ownership_retire(ctl, "committed intent leaves the fan to the driver");
+                daemon_settle_committed_domains(ctl, unverifiedAfter);
+                if (hardware.hasFan) daemon_fan_runtime_note_commit(ctl, "a committed Apply"); else if (!fanHoldBefore) ctl.fanFailureCount = 0;
+                daemon_settle_committed_fan(ctl, hardware, committedDesired, "committed Apply");
                 char guardErr[256] = {};
                 if (!auto_restore_note_explicit_success(ctl, "apply", guardErr,
                                                         sizeof(guardErr))) {
@@ -566,7 +555,7 @@ static void handle_request(LinuxGpuController& ctl, const ServiceRequest* wireRe
                 ctl.activeTargetRole = GPU_LOCATION_ROLE_REQUIRED;
                 ctl.activeTargetUuid = {};
                 ctl.stateUncertain = false;
-                ctl.uncertainDomains = 0;
+                ctl.uncertainDomains = ctl.lifecycleLostDomains = 0;
                 ctl.fanRecoveryHold = false;
                 linux_daemon_clear_stale_handback_fault(ctl);
                 daemon_fan_runtime_note_commit(ctl, "a committed Reset");

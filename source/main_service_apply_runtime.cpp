@@ -97,7 +97,30 @@ static bool service_apply_desired_settings(const DesiredSettings* desired, bool 
             (legacyKept & SERVICE_LEGACY_UPGRADE_KEPT_FAN) ? 1 : 0,
             sanitizedRequest.hasFan ? sanitizedRequest.fanMode : -1);
     }
+    if (!replaceActiveIntent && service_legacy_reset_keeps_offset(
+            g_serviceHasActiveDesired ? &g_serviceActiveDesired : nullptr,
+            &sanitizedRequest, vf_curve_global_gpu_offset_supported(),
+            legacyRequestScope == DESIRED_SCOPE_LEGACY &&
+                sanitizedRequest.applicationScope == DESIRED_SCOPE_REPLACE_PROFILE)) {
+        debug_log("service apply: baseline reset puts the owned GPU offset back (%d MHz excludeLow=%d)\n",
+            sanitizedRequest.gpuOffsetMHz, sanitizedRequest.gpuOffsetExcludeLowCount);
+    }
     desired = &sanitizedRequest;
+    // Without a reset the apply only writes an offset that differs from the
+    // current one, so "current" has to be what the GPU has now. After a suspend,
+    // a driver restart or another program the last reading is not that.
+    if (desired->hasGpuOffset && !desired->resetOcBeforeApply) {
+        const int lastReadingKHz = g_app.gpuClockOffsetkHz;
+        char readDetail[128] = {};
+        nvml_read_clock_offsets(readDetail, sizeof(readDetail));
+        nvapi_read_pstates();
+        const bool offsetsRead = nvapi_read_offsets();
+        detect_clock_offsets(g_app.readback.memOffset);
+        if (nvapi_read_curve()) rebuild_visible_map();
+        if (lastReadingKHz != g_app.gpuClockOffsetkHz)
+            debug_log("service apply: GPU offset reading was out of date (%d -> %d kHz, vfRead=%d)\n",
+                lastReadingKHz, g_app.gpuClockOffsetkHz, offsetsRead ? 1 : 0);
+    }
     ServiceScopedApplyPlan scopedPlan{};
     if (desired->applicationScope != DESIRED_SCOPE_LEGACY) {
         const bool curveWork = service_scoped_graphics_work(
@@ -285,7 +308,9 @@ static bool service_apply_desired_settings(const DesiredSettings* desired, bool 
         // A successful Apply that wrote the fan re-established it on purpose:
         // a previous runtime handback is history unless post-Apply invariant
         // repair failed (main_service_fan_fault.cpp).
-        if (fan_fault_should_clear_after_apply(desired && desired->hasFan,
+        if (g_serviceFanHoldCarried) {
+            debug_log("fan fault: hold kept; this Apply did not choose a fan setting\n");
+        } else if (fan_fault_should_clear_after_apply(desired && desired->hasFan,
                 fanInvariant == SERVICE_FAN_INTENT_REPAIR_FAILED)) {
             if (standbyStashReplay) {
                 service_fan_fault_clear("the standby restore's fan stash replay", false);

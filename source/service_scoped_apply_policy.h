@@ -72,6 +72,30 @@ static inline gc_u32 service_upgrade_legacy_scalar_scope(const DesiredSettings* 
     return kept;
 }
 
+// A legacy reset-before-apply clears the VF table but keeps the ownership of an
+// omitted GPU offset. A plain scalar offset survives that on the hardware too;
+// one that lives in the VF table does not, so the request has to put it back.
+// Otherwise the offset is gone while it is still reported, and returns at the
+// next restore. `upgradedToReplacement` says the request has since been given a
+// scope that would release what it leaves out. Returns true when `requested` now
+// names the owned offset. Windows only: the Linux daemon releases the offset.
+static inline bool service_legacy_reset_keeps_offset(const DesiredSettings* previous,
+    DesiredSettings* requested, bool gpuOffsetInVf, bool upgradedToReplacement) {
+    const bool legacyReset = requested && requested->applicationScope == DESIRED_SCOPE_LEGACY &&
+        requested->resetOcBeforeApply;
+    if (!previous || !requested || (!legacyReset && !upgradedToReplacement) || requested->hasGpuOffset ||
+        !previous->hasGpuOffset || previous->gpuOffsetMHz == 0) return false;
+    bool viaVf = upgradedToReplacement || gpuOffsetInVf ||
+        previous->gpuOffsetExcludeLowCount > 0 || previous->hasLock;
+    for (int ci = 0; ci < VF_NUM_POINTS && !viaVf; ++ci)
+        viaVf = desired_curve_point_present(previous, ci);
+    if (!viaVf) return false;
+    requested->hasGpuOffset = true;
+    requested->gpuOffsetMHz = previous->gpuOffsetMHz;
+    requested->gpuOffsetExcludeLowCount = previous->gpuOffsetExcludeLowCount;
+    return true;
+}
+
 static inline bool service_bind_scoped_memory_surface(ServiceScopedApplyPlan* p,
     gc_u32 surface, char* why, size_t whySize) {
     if (!p || !p->hardware.memOffsetPrecise) return p != nullptr;

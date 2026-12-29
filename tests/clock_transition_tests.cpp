@@ -189,7 +189,8 @@ struct App {
  Point curve[VF_NUM_POINTS]{}; int freqOffsets[VF_NUM_POINTS]{};
  long long freqOffsetsHz[VF_NUM_POINTS]{}; bool vfOffsetsHzValid{};
  long long curveFrequencyHz[VF_NUM_POINTS]{}; bool vfFrequenciesHzValid{};
- int gpuClockOffsetkHz{}; LockMode lockMode{};
+ int gpuClockOffsetkHz{}; LockMode lockMode{},appliedLockMode{};
+ int lockedVi=-1,lockedCi=-1,appliedLockVi=-1,appliedLockCi=-1; bool guiLockTracksAnchor=true;
  GpuFamily gpuFamily{};
  unsigned int appliedLockFreq{},lockedFreq{},transitionClockCapMHz{}; bool transitionClockCapActive{};
  int readback{}; bool powerLimitWriteUncertain{},memOffsetWriteUncertain{};
@@ -1079,23 +1080,27 @@ static int run(){
    CHECK(linux_apply_clock_ceiling_plan(&g,tx,&cleanup,&previousFlat).required);
    tx = {};CHECK(!tx.scopedCurveTransition);
  }
- g_nvml_api=g.nvml;g_app.lockMode=LOCK_MODE_HARD;g_app.appliedLockFreq=2500;
+ g_nvml_api=g.nvml;
+ const auto ownLock=[]{g_app.lockMode=g_app.appliedLockMode=LOCK_MODE_HARD;g_app.appliedLockFreq=2500;};
+ ownLock();
  // A guard's destructor never releases an abandoned/partly written state.
  cap=2500;resets=0;
  {ApplyClockCeilingGuard guard(&next);CHECK(guard.arm()==APPLY_CEILING_ARM_INSTALLED);}
  CHECK(cap==2500&&resets==0&&g_app.transitionClockCapActive);
  for(int scalarFails=0;scalarFails<2;++scalarFails)for(int curveFails=0;curveFails<2;++curveFails){
-   failScalar=scalarFails;failCurve=curveFails;scalarWrites=curveWrites=0;resets=0;
+   failScalar=scalarFails;failCurve=curveFails;scalarWrites=curveWrites=0;resets=0;ownLock();
    {ApplyClockCeilingGuard guard(&next);CHECK(guard.arm()==APPLY_CEILING_ARM_INSTALLED);
     char result[256]{};CHECK(!apply_recover_clock_failure(guard,"injected partial write",result,sizeof(result)));
     // The service claims "returned to stock" only from this exact sentence.
     CHECK((std::strstr(result,GC_APPLY_RECOVERY_VERIFIED_TEXT)!=nullptr)==(!scalarFails&&!curveFails));}
    CHECK(scalarWrites==1);CHECK(curveWrites==(scalarFails?0:1));
    CHECK(resets==(!scalarFails&&!curveFails?1:0));
+   // Only a verified stock curve ends the lock record; otherwise a retry needs it.
+   CHECK(service_lock_markers_claim_lock(g_app)==(scalarFails||curveFails));
  }
 
  // Late failure after final release must acquire protection again before reset.
- failScalar=false;failCurve=true;scalarWrites=curveWrites=0;resets=0;
+ failScalar=false;failCurve=true;scalarWrites=curveWrites=0;resets=0;ownLock();
  {ApplyClockCeilingGuard guard(&next);CHECK(guard.arm()==APPLY_CEILING_ARM_INSTALLED);
   resetCap(0);guard.adopt("final release");CHECK(!guard.armed&&cap==0);
   char result[256]{};CHECK(!apply_recover_clock_failure(guard,"late fan failure",result,sizeof(result)));

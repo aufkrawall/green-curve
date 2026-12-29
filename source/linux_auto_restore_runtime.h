@@ -468,8 +468,9 @@ static LinuxAutoRestoreOutcome daemon_automatic_restore_write(LinuxGpuController
         gc_strlcpy(outcome.message, sizeof(outcome.message), "could not build the restore request");
         return outcome;
     }
+    DesiredSettings hardware = request;
     if (request.applicationScope != DESIRED_SCOPE_LEGACY &&
-        !daemon_resolve_scoped_ownership(ctl, previous, &request, &committed, err, sizeof(err))) {
+        !daemon_resolve_scoped_ownership(ctl, previous, &request, &committed, err, sizeof(err), &hardware)) {
         gc_strlcpy(outcome.message, sizeof(outcome.message), err);
         return outcome;
     }
@@ -523,8 +524,7 @@ static LinuxAutoRestoreOutcome daemon_automatic_restore_write(LinuxGpuController
         store_daemon_record(ctl, LINUX_DAEMON_RECORD_UNCERTAIN, target, &committed,
                             stateErr, sizeof(stateErr), 0, SERVICE_OPERATION_NONE, role, &binding);
         daemon_enter_uncertain_state(ctl, "automatic restore write failed",
-            service_desired_mutation_domains(&committed) |
-            (committed.hasGpuOffset ? (gc_u32)SERVICE_MUTATION_DOMAIN_GPU_OFFSET : 0u));
+            linux_daemon_request_domains(hardware) | linux_daemon_request_domains(committed));
         auto_restore_note_automatic_failure(ctl, trigger, outcome.message,
                                             mutation.rollbackSucceeded);
         dlog("daemon auto-restore: %s failed -> %s (rollback=%d anyWrite=%d)\n",
@@ -552,8 +552,7 @@ static LinuxAutoRestoreOutcome daemon_automatic_restore_write(LinuxGpuController
             LINUX_DAEMON_RECORD_UNCERTAIN, &committedTarget, &committed,
             uncertainErr, sizeof(uncertainErr), 0, SERVICE_OPERATION_NONE, role, &binding);
         daemon_enter_uncertain_state(ctl, "automatic restore persistence failed",
-            service_desired_mutation_domains(&committed) |
-            (committed.hasGpuOffset ? (gc_u32)SERVICE_MUTATION_DOMAIN_GPU_OFFSET : 0u));
+            linux_daemon_request_domains(hardware) | linux_daemon_request_domains(committed));
         gc_snprintf(outcome.message, sizeof(outcome.message),
                     "automatic restore persistence failed after hardware "
                     "write; hardware rollback %s: %s",
@@ -581,15 +580,9 @@ static LinuxAutoRestoreOutcome daemon_automatic_restore_write(LinuxGpuController
     ctl.hasActiveDesired = true;
     ctl.stateUncertain = false;
     ctl.uncertainDomains = 0;
-    if (committed.hasFan) {
-        ctl.fanRecoveryHold = false;
-        linux_daemon_clear_stale_handback_fault(ctl);
-    }
+    ctl.lifecycleLostDomains = 0;
     ctl.fanFailureCount = 0;
-    if (ctl.fanOwnershipMarkerCommitted &&
-        ((committed.hasFan && committed.fanMode == FAN_MODE_AUTO) ||
-         (request.applicationScope != DESIRED_SCOPE_LEGACY && !committed.hasFan)))
-        daemon_fan_ownership_retire(ctl, "automatic restore returned the fan");
+    daemon_settle_committed_fan(ctl, hardware, committed, "automatic restore");
     wake_fan_runtime(ctl);
     dlog("daemon auto-restore: %s committed -> %s\n",
          linux_auto_restore_trigger_name(trigger), outcome.message);
@@ -647,6 +640,7 @@ static void daemon_handle_resume_restore(LinuxGpuController& ctl, ServiceRespons
     dlog("daemon resume: result success=%d attempted=%d fanStashReplay=%d uncertain=%d: %s\n",
          outcome.success ? 1 : 0, outcome.attempted ? 1 : 0, replay ? 1 : 0,
          ctl.stateUncertain ? 1 : 0, outcome.message);
+    if (!outcome.success) daemon_note_settings_lost(ctl, "resume restore did not commit");
     resp->status = outcome.success ? SERVICE_STATUS_OK : SERVICE_STATUS_ERROR;
     gc_strlcpy(resp->message, sizeof(resp->message),
                outcome.message[0] ? outcome.message : "resume restore failed");

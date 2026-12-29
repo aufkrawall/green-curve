@@ -454,6 +454,7 @@ static bool fan_curve_dialog_commit(HWND hwnd) {
     ensure_valid_fan_curve_config(&g_app.guiFanCurve);
     g_app.guiHasUserModifiedValues = true;
     set_gui_state_dirty(true);
+    fan_recovery_choice_make(&g_app.guiFanChoice);
     refresh_fan_curve_button_text();
     update_fan_controls_enabled_state();
     // The fan curve is not part of GuiDraft, so the draft mutators cannot see

@@ -306,8 +306,18 @@ static inline bool linux_curve_targets_conflict_with_absolute_intent(
                 return true;
             }
         }
-        if (curTargetKHz > runningMaxKHz) {
-            runningMaxKHz = curTargetKHz;
+        // A point that carries its own absolute target and is within its own
+        // tolerance counts at that target.  Its excess is the driver's clock
+        // step, not a lower point pushing up the ones above: a flattened tail
+        // that sits half a step high would otherwise refuse every later Apply.
+        long long reachKHz = curTargetKHz;
+        if (build.pointMask[ci] && build.pointAbsoluteIntent[ci] && build.pointTargetMHz[ci] > 0) {
+            const long long ownKHz = (long long)build.pointTargetMHz[ci] * 1000LL;
+            const long long ownTolKHz = 8000;  // the verify policy's upper bound
+            if (reachKHz > ownKHz && reachKHz <= ownKHz + ownTolKHz) reachKHz = ownKHz;
+        }
+        if (reachKHz > runningMaxKHz) {
+            runningMaxKHz = reachKHz;
             runningMaxCi = ci;
         }
     }

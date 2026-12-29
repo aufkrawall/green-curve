@@ -402,7 +402,10 @@ static bool service_pipe_io_exact(HANDLE pipe, bool writeOp, void* buffer, DWORD
             // the stack OVERLAPPED and its event handle leave scope.
             CancelIoEx(pipe, &ov);
             DWORD cancelled = 0;
-            GetOverlappedResult(pipe, &ov, &cancelled, TRUE);
+            const BOOL completed = GetOverlappedResult(pipe, &ov, &cancelled, TRUE);
+            // The write can win against its cancellation. The service then has
+            // the whole request, and the caller must not call it "not sent".
+            if (writeOp && completed && cancelled == bufferSize) return true;
             set_message(err, errSize, "Timed out during %s", label ? label : "service pipe I/O");
         } else {
             DWORD waitError = GetLastError();

@@ -579,6 +579,10 @@ static void unlock_all() {
 #include "fan_curve_dialog.cpp"
 #include "xbar_dialog.cpp"
 
+// Both defined in main_runtime_gpu.cpp.
+static int curve_stock_base_khz_for_point(int pointIndex);
+static unsigned int curve_point_verify_tolerance_mhz(int pointIndex);
+
 static bool capture_gui_desired_settings(DesiredSettings* desired, bool includeCurrentGlobals, bool expandLockedTail, char* err, size_t errSize) {
     if (!desired) return false;
     initialize_desired_settings_defaults(desired);

@@ -26,7 +26,8 @@ static void daemon_apply_boot_policy(LinuxGpuController& ctl) {
     switch (linux_daemon_boot_action(ctl.startupPolicy.mode, load, saved)) {
         case LINUX_DAEMON_BOOT_RECOVERY:
             ctl.stateUncertain = true;
-            ctl.uncertainDomains = linux_daemon_owned_domains_mask(ctl);
+            ctl.uncertainDomains = linux_daemon_owned_domains_mask(ctl) |
+                (load == LINUX_DAEMON_STATE_LOADED ? linux_daemon_request_domains(saved.desired) : 0u);
             ++ctl.uncertainSerial;
             dlog("daemon: startup journal requires explicit recovery (load=%d state=%u named=%u): %s\n",
                  (int)load, saved.state, saved.graphicsControlSurfaces,

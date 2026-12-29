@@ -501,6 +501,7 @@ static GC_NOINLINE bool handle_main_window_command(HWND hwnd, WPARAM wParam) {
             g_app.guiFanMode = selection;
             g_app.guiHasUserModifiedValues = true;
             set_gui_state_dirty(true);
+            gui_fan_choice_made("mode");
             update_fan_controls_enabled_state();
             gui_pending_changes_refresh();
         }
@@ -536,6 +537,7 @@ static GC_NOINLINE bool handle_main_window_command(HWND hwnd, WPARAM wParam) {
         int fanPercent = 0;
         if (parse_int_strict(fanBuf, &fanPercent))
             g_app.guiFanFixedPercent = clamp_percent(fanPercent);
+        gui_fan_choice_made("duty");
         g_app.guiHasUserModifiedValues = true;
     } else if (LOWORD(wParam) == FAN_CURVE_BTN_ID && HIWORD(wParam) == BN_CLICKED) {
         open_fan_curve_dialog();

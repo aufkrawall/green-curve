@@ -48,6 +48,8 @@ static void daemon_stamp_state_envelope(LinuxGpuController& ctl, ServiceResponse
     response->state.gpuPhase = SERVICE_GPU_PHASE_DEVICE_MISSING;
     response->state.validSections = SERVICE_STATE_SECTION_ACTIVE_INTENT;
     response->state.activeDesiredValid = ctl.hasActiveDesired;
+    response->state.controlRevision = linux_daemon_control_revision(ctl);
+    response->state.unverifiedDomains = linux_daemon_unverified_domains(ctl);
     // Published on every envelope so a client renders the boot-apply policy
     // without a second round trip.  The in-memory copy is the record the daemon
     // committed, so a failed store never advertises a policy it will not honor.

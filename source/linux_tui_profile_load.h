@@ -12,6 +12,7 @@
 template<class Bind>
 static inline void tui_install_profile_load(TuiState& state, const DesiredSettings& loaded, int slot, Bind bind) {
     state.desired = loaded; state.currentSlot = slot; state.edit = {}; state.loadedProfile = true;
+    fan_recovery_choice_make(&state.fanChoice);
     tui_slot_record_note(&state.slotRecord, slot, state.desired);
     bind(state);
     if (state.draftAttached && !state.dirty)

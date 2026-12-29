@@ -175,6 +175,15 @@ switch (request->command) {
             unlock_service_runtime();
             break;
         }
+        if (!service_fan_hold_admit_apply_locked(request, result, sizeof(result))) {
+            response->status = SERVICE_STATUS_ERROR;
+            StringCchCopyA(response->message, ARRAY_COUNT(response->message), result);
+            populate_service_snapshot(&response->snapshot);
+            service_copy_active_state_for_response(response);
+            unlock_service_runtime();
+            break;
+        }
+        const ServiceFanHoldCarryScope fanHoldCarry(request);
         if (request->expectedControlFingerprint) {
             GpuAdapterInfo publishedTarget{};
             const bool bindingMatches = !enforcePublishedGpuBinding ||

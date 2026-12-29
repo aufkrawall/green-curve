@@ -18,6 +18,8 @@
 #ifndef GREEN_CURVE_LINUX_DAEMON_CLIENT_H
 #define GREEN_CURVE_LINUX_DAEMON_CLIENT_H
 
+#include "fan_recovery_policy.h"
+
 static const GpuAdapterInfo* daemon_response_selected_gpu(
     const ServiceResponse* response) {
     if (!response ||
@@ -38,7 +40,8 @@ static bool send_simple(unsigned int command, const DesiredSettings* desired,
                          ServiceApplyOrigin applyOrigin,
                          const ServiceStateEnvelope* expected,
                          ServiceResponse* response,
-                         char* result, size_t resultSize, gc_u64 reviewedControls = 0) {
+                         char* result, size_t resultSize, gc_u64 reviewedControls = 0,
+                         gc_u32 applyFlags = 0, gc_u64 expectedControlRevision = 0) {
     ServiceRequest req;
     memset(&req, 0, sizeof(req));
     req.magic = SERVICE_PROTOCOL_MAGIC;
@@ -46,7 +49,11 @@ static bool send_simple(unsigned int command, const DesiredSettings* desired,
     req.command = command;
     req.flags = service_request_flags_for_command(command, interactive);
     req.callerPid = (gc_u32)getpid();
-    if (command == SERVICE_CMD_APPLY) req.applyOrigin = applyOrigin;
+    if (command == SERVICE_CMD_APPLY) {
+        req.applyOrigin = applyOrigin;
+        req.flags |= applyFlags;
+        req.expectedControlRevision = expectedControlRevision;
+    }
     if (command == SERVICE_CMD_APPLY || command == SERVICE_CMD_RESET) {
         ssize_t randomBytes = -1;
         do {
@@ -123,9 +130,16 @@ static bool send_simple(unsigned int command, const DesiredSettings* desired,
             char queryErr[256] = {};
             LinuxDaemonSendOutcome queryOutcome = {};
             ++attempts;
-            bool answered = linux_daemon_send_deadline(
+            const bool accepted = linux_daemon_send_deadline(
                 &query, &resp, remaining, &queryOutcome,
                 queryErr, sizeof(queryErr));
+            // The record of a REFUSED or failed operation carries its error
+            // status, which the transport reports as false.  It still is the
+            // daemon's final word on this operation, not a lost answer.
+            const bool answered = accepted ||
+                linux_daemon_recovery_answer_is_record(queryOutcome.answered,
+                    resp.operationId == req.operationId,
+                    (unsigned int)resp.status);
             if (answered) {
                 lastState = (unsigned int)resp.operationState;
                 // A responsive daemon has given its final word either way;

@@ -111,10 +111,15 @@ static inline const char* service_request_reject_reason(
             return "release operations cannot be assigned for automatic replay";
     }
     const gc_u32 allowedFlags = SERVICE_REQUEST_FLAG_INTERACTIVE |
-        SERVICE_REQUEST_FLAG_SHARED_SLOT |
+        SERVICE_REQUEST_FLAG_SHARED_SLOT | SERVICE_REQUEST_FLAG_FAN_RECOVERY |
         (SERVICE_REQUEST_SHARED_SLOT_MASK <<
             SERVICE_REQUEST_SHARED_SLOT_SHIFT);
     if ((r->flags & ~allowedFlags) != 0) return "unknown request flags";
+    if ((r->flags & SERVICE_REQUEST_FLAG_FAN_RECOVERY) != 0 &&
+        (r->command != SERVICE_CMD_APPLY || !r->desired.hasFan))
+        return "fan recovery mark without a fan setting to apply";
+    if (r->expectedControlRevision && r->command != SERVICE_CMD_APPLY)
+        return "control revision on another command";
     // Explicit state reads may retry backend discovery. No other read-only
     // verb consumes this flag, and no state read may carry shared-slot bits.
     const gc_u32 allowedReadFlags =

@@ -9,6 +9,7 @@
 #include "gui_draft_desired_policy.h"
 #include "gui_service_io_queue_policy.h"
 #include "gui_service_resync_policy.h"
+#include "gui_fan_recovery.h"
 #include "gui_fan_fault_notice.h"  // includes gui_auto_restore_notice.h
 
 static bool g_guiRenderTransactionActive = false;
@@ -69,52 +70,7 @@ static void gui_draft_bind_current_ready_state() {
     g_app.guiDraft.detached = false;
 }
 
-static void gui_draft_capture_clean_projection() {
-    gui_editor_base_clear_typed();
-    memset(g_app.guiDraft.curveMHz, 0, sizeof(g_app.guiDraft.curveMHz));
-    memset(g_app.guiDraft.curveValueValid, 0,
-        sizeof(g_app.guiDraft.curveValueValid));
-    memset(g_app.guiDraft.curveText, 0, sizeof(g_app.guiDraft.curveText));
-    for (int vi = 0; vi < g_app.numVisible; ++vi) {
-        int ci = g_app.visibleMap[vi];
-        if (ci < 0 || ci >= VF_NUM_POINTS) continue;
-        unsigned int value = g_app.appliedCurveMHz[ci];
-        if (!value) value = displayed_curve_mhz(g_app.curve[ci].freq_kHz);
-        if (!value) continue;
-        g_app.guiDraft.curveMHz[ci] = value;
-        g_app.guiDraft.curveValueValid[ci] = true;
-        StringCchPrintfA(g_app.guiDraft.curveText[ci],
-            ARRAY_COUNT(g_app.guiDraft.curveText[ci]), "%u", value);
-    }
-    StringCchPrintfA(g_app.guiDraft.gpuOffsetText,
-        ARRAY_COUNT(g_app.guiDraft.gpuOffsetText), "%d",
-        g_app.guiGpuOffsetMHz);
-    StringCchPrintfA(g_app.guiDraft.gpuOffsetExcludeLowText,
-        ARRAY_COUNT(g_app.guiDraft.gpuOffsetExcludeLowText), "%d",
-        g_app.guiGpuOffsetExcludeLowCount);
-    StringCchPrintfA(g_app.guiDraft.memOffsetText,
-        ARRAY_COUNT(g_app.guiDraft.memOffsetText), "%d",
-        g_app.guiMemOffsetMHz);
-    StringCchPrintfA(g_app.guiDraft.powerLimitText,
-        ARRAY_COUNT(g_app.guiDraft.powerLimitText), "%d",
-        g_app.guiPowerLimitPct);
-    StringCchPrintfA(g_app.guiDraft.fanFixedText,
-        ARRAY_COUNT(g_app.guiDraft.fanFixedText), "%d",
-        g_app.guiFanFixedPercent);
-    StringCchPrintfA(g_app.guiDraft.xbarOffsetText,
-        ARRAY_COUNT(g_app.guiDraft.xbarOffsetText), "%d",
-        g_app.guiXbarOffsetKhz / 1000);
-    StringCchPrintfA(g_app.guiDraft.xbarMsvddOffsetText,
-        ARRAY_COUNT(g_app.guiDraft.xbarMsvddOffsetText), "%d",
-        g_app.guiXbarMsvddOffsetUv / 1000);
-    StringCchPrintfA(g_app.guiDraft.sysClkOffsetText,
-        ARRAY_COUNT(g_app.guiDraft.sysClkOffsetText), "%d",
-        g_app.guiSysClkOffsetKhz / 1000);
-    StringCchPrintfA(g_app.guiDraft.videoClkOffsetText,
-        ARRAY_COUNT(g_app.guiDraft.videoClkOffsetText), "%d",
-        g_app.guiVideoClkOffsetKhz / 1000);
-    gui_draft_bind_current_ready_state();
-}
+#include "gui_draft_projection.h"
 
 static void gui_draft_begin_user_edit() {
     if (gui_state_dirty()) return;
@@ -128,6 +84,7 @@ static void gui_draft_begin_user_edit() {
 static void gui_draft_capture_curve_value(int ci, const char* text) {
     if (ci < 0 || ci >= VF_NUM_POINTS) return;
     gui_draft_begin_user_edit();
+    ++g_app.guiDraftRevision;
     int value = 0;
     bool valid = text && parse_int_strict(text, &value) && value > 0;
     g_app.guiDraft.curveValueValid[ci] = valid;
@@ -142,6 +99,7 @@ static void gui_draft_capture_curve_value(int ci, const char* text) {
 static void gui_draft_capture_text(char* destination,
     size_t destinationCount, const char* text) {
     gui_draft_begin_user_edit();
+    ++g_app.guiDraftRevision;
     if (!destination || destinationCount == 0) return;
     StringCchCopyA(destination, destinationCount, text ? text : "");
     gui_pending_changes_refresh();
@@ -604,6 +562,7 @@ static void gui_apply_ready_envelope(const ServiceResponse* response,
                 sizeof(g_app.guiDraft.pendingDesired));
             debug_log("GUI draft: rebased pre-READY sparse desired overlay on coherent live baseline\n");
         } else if (wasDirty && g_app.guiDraft.attached) {
+            if (activeDesiredChanged) gui_draft_follow_unset_points();
             gui_project_attached_draft_to_controls();
         } else {
             populate_edits();
@@ -725,6 +684,7 @@ static bool gui_service_accept_response_on_main_thread(
         KillTimer(g_app.hMainWnd, SERVICE_RECONNECT_TIMER_ID);
     // Last, after every other status writer: a new lockout, then a fan fault.
     gui_announce_auto_restore_lockout();
+    gui_fan_choice_observe_service();
     gui_announce_fan_fault();
     return true;
 }

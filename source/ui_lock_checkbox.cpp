@@ -5,6 +5,8 @@
 // controls. This is a GUI amalgamation shard included after apply_lock() and
 // unlock_all() are defined.
 
+#include <array>
+
 static LockUiStateStamp current_lock_ui_state_stamp() {
     LockUiStateStamp stamp = {};
     stamp.lockedVi = g_app.lockedVi;
@@ -120,8 +122,36 @@ static void activate_lock_checkbox_once(int vi) {
     }
     // unlock_all() clears g_app.lockedVi and repaints every lock checkbox AFTER
     // the model change, which is the only ordering that can paint the new tick.
+    // Releasing the lock gives up its anchor and tail, not the points the user
+    // set below them.
+    auto kept = std::make_unique<GuiDraft>(g_app.guiDraft);
+    const auto keptExplicit = std::make_unique<std::array<bool, VF_NUM_POINTS>>();
+    const auto keptProjected = std::make_unique<std::array<bool, VF_NUM_POINTS>>();
+    const auto keptTyped = std::make_unique<std::array<bool, VF_NUM_POINTS>>();
+    const int releasedCi = g_app.lockedCi;
+    for (int ci = 0; ci < releasedCi && ci < VF_NUM_POINTS; ++ci) {
+        (*keptExplicit)[ci] = g_app.guiCurvePointExplicit[ci];
+        (*keptProjected)[ci] = g_app.guiCurvePointFromGpuOffset[ci];
+        (*keptTyped)[ci] = g_app.guiCurvePointTyped[ci];
+    }
     unlock_all();
     set_gui_state_dirty(true);
+    int keptCount = 0;
+    begin_programmatic_edit_update();
+    for (int row = 0; row < g_app.numVisible; ++row) {
+        const int ci = g_app.visibleMap[row];
+        if (ci < 0 || ci >= releasedCi || ci >= VF_NUM_POINTS || !(*keptExplicit)[ci]) continue;
+        gui_set_curve_point_origin(ci, true, (*keptProjected)[ci]);
+        g_app.guiCurvePointTyped[ci] = (*keptTyped)[ci];
+        g_app.guiDraft.curveValueValid[ci] = kept->curveValueValid[ci];
+        g_app.guiDraft.curveMHz[ci] = kept->curveMHz[ci];
+        StringCchCopyA(g_app.guiDraft.curveText[ci],
+            ARRAY_COUNT(g_app.guiDraft.curveText[ci]), kept->curveText[ci]);
+        SetWindowTextA(g_app.hEditsMhz[row], kept->curveText[ci]);
+        ++keptCount;
+    }
+    end_programmatic_edit_update();
+    debug_log("lock released at ci=%d: kept %d curve point(s) below it\n", releasedCi, keptCount);
     // unlock_all() refreshes while still CLEAN; the dirty transition after it
     // captures a fresh draft, so the pending state has to be re-read once more.
     gui_pending_changes_refresh();

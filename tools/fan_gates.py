@@ -620,7 +620,7 @@ def check_fan_fault_reporting(ctx, require_text, forbid_text, require_order):
                  "ctl.activeDesired.fanPercent = FAN_RUNTIME_EMERGENCY_PERCENT;",
                  "a Linux refused fan lockout owns the emergency duty, never the failed curve")
     require_text(_p(ctx, "linux_daemon.cpp"),
-                 'if (req->desired.hasFan) daemon_fan_runtime_note_commit(ctl, "a committed Apply");',
+                 'if (hardware.hasFan) daemon_fan_runtime_note_commit(ctl, "a committed Apply");',
                  "only a Linux Apply that sets the fan clears the fan fault record")
     require_text(_p(ctx, "linux_daemon.cpp"),
                  'daemon_fan_runtime_note_commit(ctl, "a committed Reset");',

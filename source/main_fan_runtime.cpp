@@ -60,7 +60,9 @@ static void initialize_gui_fan_settings_from_live_state(bool syncGuiCurve) {
     }
     if (g_app.activeFanMode == FAN_MODE_FIXED) {
         int intentPct = current_green_curve_fan_intent_fixed_percent();
-        g_app.activeFanFixedPercent = intentPct > 0 ? intentPct : current_manual_fan_target_percent();
+        g_app.activeFanFixedPercent = service_fixed_fan_target(
+            app_is_service_process() && g_app.fanFixedRuntimeActive,
+            g_app.activeFanFixedPercent, intentPct, current_manual_fan_target_percent());
     }
     if (g_app.guiFanMode < FAN_MODE_AUTO || g_app.guiFanMode > FAN_MODE_CURVE) {
         g_app.guiFanMode = g_app.activeFanMode;
@@ -568,7 +570,9 @@ static void apply_fan_curve_tick_once() {
         char detail[128] = {};
         // nvml_manual_fan_matches_target can crash in nvml.dll — NO CS held.
         if (nvml_manual_fan_matches_target(fixedTargetPercent, &matches, detail, sizeof(detail))) {
-            if (matches) {
+            // A new target is written even when the old duty is within the
+            // readback tolerance of it.
+            if (matches && fixedLastApplyTickMs != 0) {
                 EnterCriticalSection(&g_appLock);
                 if (needsReapply) {
                     mark_fan_runtime_success(now);

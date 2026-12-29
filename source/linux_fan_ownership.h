@@ -19,6 +19,7 @@
 #ifndef GREEN_CURVE_LINUX_FAN_OWNERSHIP_H
 #define GREEN_CURVE_LINUX_FAN_OWNERSHIP_H
 
+#include "fan_recovery_policy.h"
 
 // Loaded ownership has the same authority as a new marker. Resolve its full
 // binding so a moved card can be recovered without accepting a replacement.
@@ -173,9 +174,18 @@ static void daemon_enter_uncertain_state(LinuxGpuController& ctl, const char* re
         dlog("daemon state: entering uncertain state (%s)\n",
              reason && reason[0] ? reason : "unspecified");
     ctl.uncertainDomains |= (domains != 0 ? domains : linux_daemon_owned_domains_mask(ctl));
+    ctl.uncertainDomains |= ctl.lifecycleLostDomains;
+    ctl.lifecycleLostDomains = 0;
     ctl.stateUncertain = true;
     ++ctl.uncertainSerial;
     daemon_fan_ownership_release_for_uncertain(ctl, reason);
+    // The manual fan is dormant now: keeping it as active intent would let a
+    // later Apply of something else start it again.
+    if (ctl.hasActiveDesired && daemon_desired_takes_manual_fan(&ctl.activeDesired)) {
+        dlog("daemon state: manual fan intent dropped with the uncertain state (mode=%d)\n",
+             (int)ctl.activeDesired.fanMode);
+        fan_intent_strip(&ctl.activeDesired);
+    }
 }
 
 // The fan worker's lockout has already asked the driver for the fan (and
@@ -189,7 +199,8 @@ static void daemon_enter_uncertain_after_fan_lockout(LinuxGpuController& ctl, co
     if (!ctl.stateUncertain)
         dlog("daemon state: entering uncertain state (%s)\n", why);
     ctl.uncertainDomains |= linux_daemon_owned_domains_mask(ctl) |
-                            (gc_u32)SERVICE_MUTATION_DOMAIN_FAN;
+                            (gc_u32)SERVICE_MUTATION_DOMAIN_FAN | ctl.lifecycleLostDomains;
+    ctl.lifecycleLostDomains = 0;
     ctl.stateUncertain = true;
     ++ctl.uncertainSerial;
     if (!ctl.fanOwnershipMarkerCommitted) return;

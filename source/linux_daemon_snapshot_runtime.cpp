@@ -33,8 +33,7 @@ static void populate_snapshot(LinuxGpuController& ctl, ServiceSnapshot* s, Contr
     if (ctl.stateUncertain) {
         s->health.reason = SERVICE_GPU_HEALTH_STATE_UNCERTAIN;
         s->health.driverStatus = 0;
-        gc_strlcpy(s->health.detail, sizeof(s->health.detail),
-            "previous daemon state or rollback is uncertain; explicit Apply/Reset is required");
+        daemon_describe_unverified(ctl, s->health.detail, sizeof(s->health.detail));
     }
     if (!ctl.gpuReady) return;
     s->initialized = true;
@@ -102,8 +101,7 @@ static void populate_snapshot(LinuxGpuController& ctl, ServiceSnapshot* s, Contr
     if (ctl.stateUncertain) {
         s->health.reason = SERVICE_GPU_HEALTH_STATE_UNCERTAIN;
         s->health.driverStatus = 0;
-        gc_strlcpy(s->health.detail, sizeof(s->health.detail),
-            "previous daemon state or rollback is uncertain; explicit Apply/Reset is required");
+        daemon_describe_unverified(ctl, s->health.detail, sizeof(s->health.detail));
     }
     // Backend health transition logging already records the first loss/recovery
     // of control domains. Do not repeat the same failure on every telemetry read.
@@ -485,7 +483,7 @@ static bool mutation_preconditions_match(LinuxGpuController& ctl, const ServiceR
     bool matches = linux_mutation_authority_matches(
         req, daemon_service_instance_id(), ctl.gpuGeneration,
         topology, currentGpu, requestedDomains);
-    if (matches) return true;
+    if (matches) return daemon_control_revision_matches(ctl, req, resp);
 
     resp->status = SERVICE_STATUS_STALE_STATE;
     gc_snprintf(resp->message, sizeof(resp->message),

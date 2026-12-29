@@ -16,6 +16,8 @@
 #include "linux_tui_review_context.h"
 #include "fan_fault_notice_policy.h"
 #include "linux_tui_draft_origin.h"
+#include "linux_tui_draft_rebase.h"
+#include "fan_recovery_policy.h"
 
 #include <string>
 #include <vector>
@@ -101,6 +103,11 @@ struct TuiState {
     gc_u32 noticeObservedLockout;
     // The v39 fan fault this TUI last announced (gc_fan_fault_observe).
     GcFanFaultObserver fanFaultObserver;
+    // Whether the fan the editor shows was chosen by the user since the last
+    // fan failure (fan_recovery_policy.h).
+    FanRecoveryChoice fanChoice;
+    // What the last refresh merged into a staged draft.
+    TuiDraftRebase lastRebase;
     ProbeSummary probe;
     GpuAdapterInfo targetGpu;
     // config.ini's GPU, resolved against the first adapter list the daemon

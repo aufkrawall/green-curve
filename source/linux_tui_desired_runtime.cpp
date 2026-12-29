@@ -34,6 +34,14 @@ void desired_from_live_response(const ServiceResponse& response,
         }
     }
     normalize_desired_settings_for_ui(desired);
+    // An emergency hold has no active fan setting; show what the fan does.
+    if (fan_recovery_hold_published(response.snapshot.fanFault)) {
+        const int held = response.snapshot.activeFanFixedPercent;
+        desired->hasFan = true;
+        desired->fanAuto = false;
+        desired->fanMode = FAN_MODE_FIXED;
+        desired->fanPercent = held > 0 ? held : response.controlState.fanFixedPercent;
+    }
     service_project_desired_to_available_domains(desired,
         response.snapshot.health.availableMutationDomains);
 }

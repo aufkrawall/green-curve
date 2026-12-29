@@ -91,7 +91,8 @@ enum {
     // v39 appends ServiceFanFault (a fan the runtime handed back) to ServiceSnapshot.
     // v40 appends ServiceLiveSensors (clocks, power draw, utilization) to it.
     // v41 appends ServiceVfTailFloor (the measured flatten-tail depth).
-    SERVICE_PROTOCOL_VERSION = 41,
+    // v42: fan recovery mark (fan_recovery_policy.h), control revision.
+    SERVICE_PROTOCOL_VERSION = 42,
 };
 
 // ServiceRequest.flags bits. Bit 0 = interactive apply; on a state read it
@@ -100,6 +101,7 @@ enum {
 // the service ignores the client-supplied settings and applies its OWN copy of
 // shared bank slot N, so a restricted user cannot smuggle custom OC.
 #define SERVICE_REQUEST_FLAG_INTERACTIVE   0x00000001u
+#define SERVICE_REQUEST_FLAG_FAN_RECOVERY  0x00000002u  // Apply only: a deliberately chosen fan setting
 #define SERVICE_REQUEST_FLAG_SHARED_SLOT   0x40000000u
 #define SERVICE_REQUEST_SHARED_SLOT_SHIFT  8
 #define SERVICE_REQUEST_SHARED_SLOT_MASK   0xFFu
@@ -680,6 +682,8 @@ struct ServiceRequest {
     gc_u32 captureDomains; // Getter-only command; zero for every other verb.
     gc_u64 expectedControlFingerprint; // Opaque service capture.revision, not the portable physical fingerprint.
     gc_u32 expectedControlDomains;
+    // controlRevision the edit was based on; nonzero: refused once that changed.
+    gc_u64 expectedControlRevision;
 };
 
 // Static field-offset assertions: these catch accidental ABI breaks when
@@ -704,7 +708,7 @@ static_assert(sizeof(DesiredSettings) == 4488,
               "SERVICE_ACTIVE_DESIRED_VERSION (see desired_settings_schema.h)");
 static_assert(sizeof(ServiceSnapshot) == 4616,
               "ServiceSnapshot changed without an IPC protocol-version bump");
-static_assert(sizeof(ServiceRequest) == 5096,
+static_assert(sizeof(ServiceRequest) == 5104,
               "ServiceRequest changed without an IPC protocol-version bump");
 
 #include "service_protocol_wire_validation.h"
@@ -736,6 +740,9 @@ struct ServiceStateEnvelope {
     gc_u32 startupPolicySlot;
     gc_bool8 activeDesiredValid;
     gc_bool8 reservedBool[7];
+    gc_u64 controlRevision;  // of the owned intent and its recovery state; 0 = unchecked (Windows)
+    // SERVICE_MUTATION_DOMAIN_* of `desired` nobody confirmed on the GPU.
+    gc_u32 unverifiedDomains, reservedEnvelope;
 };
 
 struct ServiceResponse {
@@ -775,7 +782,7 @@ struct ServiceResponse {
     char message[512];
     HardwareCaptureObservation capture;
 };
-static_assert(sizeof(ServiceResponse) == 19744,
+static_assert(sizeof(ServiceResponse) == 19760,
               "ServiceResponse changed without an IPC protocol-version bump");
 
 static_assert(offsetof(ServiceResponse, magic) == 0, "ServiceResponse.magic must be at offset 0");

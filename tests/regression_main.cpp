@@ -971,6 +971,8 @@ int run_fan_request_apply_tests();
 // Profile switches never leave a released fan curve reported as active
 // (tests/fan_intent_tests.cpp, 12720-12779).
 int run_fan_intent_tests();
+// What a client edit may change (tests/client_contract_tests.cpp, 17300-17399).
+int run_client_contract_tests();
 // Fan stall detection policy and the v39 fan fault record
 // (tests/fan_stall_tests.cpp, 12800-12855).
 int run_fan_stall_tests();
@@ -2130,6 +2132,7 @@ static int run_regression_main_inner(int argc, char** argv) {
     if (int powerFailure = run_power_recovery_tests()) return powerFailure;
     if (int fanRequestFailure = run_fan_request_apply_tests()) return fanRequestFailure;
     if (int fanIntentFailure = run_fan_intent_tests()) return fanIntentFailure;
+    if (int clientFailure = run_client_contract_tests()) return clientFailure;
     if (int fanStallFailure = run_fan_stall_tests()) return fanStallFailure;
     if (int fanHandbackFailure = run_fan_handback_runtime_tests()) return fanHandbackFailure;
     if (int standbyFanStashFailure = run_standby_fan_stash_tests()) return standbyFanStashFailure;
@@ -5023,16 +5026,16 @@ static int run_all_tests(int argc, char** argv) {
     // Protocol-v13 request validation, mutation preconditions, and field layout.
     {
         if (SERVICE_PROTOCOL_MAGIC != 0x47535643u) return 80;
-        if (SERVICE_PROTOCOL_VERSION != 41) return 81;
+        if (SERVICE_PROTOCOL_VERSION != 42) return 81;
         // These are release gates, not incidental layout observations. A field
         // addition that changes a fixed-size IPC structure must bump the wire
         // version; otherwise mixed old/new peers pass the header handshake and
         // then disagree on the number of body bytes to read.
-        if (sizeof(ServiceRequest) != 5096 ||
+        if (sizeof(ServiceRequest) != 5104 ||
             sizeof(ControlState) != 188 ||
             sizeof(DesiredSettings) != 4488 ||
             sizeof(ServiceSnapshot) != 4616 ||
-            sizeof(ServiceResponse) != 19744) return 4521;
+            sizeof(ServiceResponse) != 19760) return 4521;
         if (offsetof(ServiceRequest, expectedServiceInstanceId) <=
             offsetof(ServiceRequest, operationId) ||
             offsetof(ServiceResponse, state) <=

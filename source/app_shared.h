@@ -66,6 +66,7 @@
 #include "desired_settings_ui_policy.h"
 #include "gpu_capability_policy.h"
 #include "fan_request_policy.h"
+#include "fan_recovery_policy.h"
 #include "fan_intent_policy.h"
 #include "nvapi_module_policy.h"
 // The in-app updater's pure policy and its trust root.  gpu_core.h has already
@@ -722,6 +723,7 @@ struct AppData {
     int guiFanMode;
     int guiFanFixedPercent;
     FanCurveConfig guiFanCurve;
+    FanRecoveryChoice guiFanChoice;  // fan setting chosen since a published hold
     int guiXbarOffsetKhz;
     int guiXbarMsvddOffsetUv;
     bool guiXbarOffsetFromProfileLoad;
@@ -828,6 +830,9 @@ struct AppData {
     // the window thread.
     GuiServiceModel guiServiceModel;
     GuiDraft guiDraft;
+    // Counts user edits. A write remembers the count it was started with, so its
+    // result does not discard what the user changed in the meantime.
+    gc_u32 guiDraftRevision;
     bool backgroundServiceToggleInFlight;
     bool backgroundServiceToggleTargetEnabled;
     bool backgroundServicePendingRelaunch;

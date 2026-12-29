@@ -56,6 +56,7 @@
 
     int previousRequestedCurveMHz = 0;
     int previousRequestedCurveCi = -1;
+    GuiCurveOrderPoint previousOrder;
 
     // If any pre-tail point was explicitly set from a profile load, don't
     // infer pre-tail points from previous applied state (would merge old profile).
@@ -68,6 +69,9 @@
         }
     }
     const DesiredSettings* editorBase = gui_editor_base_current();
+    const int activeLockCi = g_app.serviceActiveDesiredValid
+        ? (g_app.serviceActiveDesired.hasLock ? g_app.serviceActiveDesired.lockCi : -1)
+        : g_app.appliedLockCi;
     int capturedFromBaseCount = 0;
     for (int vi = 0; vi < g_app.numVisible; vi++) {
         int ci = g_app.visibleMap[vi];
@@ -77,7 +81,9 @@
         int effectiveMHz = mhz;
         const bool serviceHasActive = g_app.serviceActiveDesiredValid;
         const GuiPreTailPointDecision preTail = gui_pre_tail_point_decision(
-            inferPreTailFromApplied && !lockTailPoint && vi < g_app.lockedVi,
+            inferPreTailFromApplied && !lockTailPoint && vi < g_app.lockedVi &&
+                gui_pre_tail_retention_applies(
+                    g_app.guiEditorBaseMode != GUI_EDITOR_BASE_ACTIVE, activeLockCi, ci),
             g_app.guiCurvePointExplicit[ci],
             g_app.appliedCurveMHz[ci],
             g_app.appliedCurveFromGpuOffset[ci],
@@ -109,9 +115,24 @@
         }
         bool explicitPoint = g_app.guiCurvePointExplicit[ci]
             || (hasLock && ci == lockCi && !lockTracksAnchor) || preTail.retain;
-        if (previousRequestedCurveCi >= 0 && effectiveMHz < previousRequestedCurveMHz) {
+        int projectedMHz = 0;
+        if (!explicitPoint && !lockTailPoint) {
+            const int stockKHz = curve_stock_base_khz_for_point(ci);
+            if (stockKHz > 0) {
+                projectedMHz = (stockKHz + 500) / 1000 + gpu_offset_component_mhz_for_point(
+                    ci, gpuOffsetMHz, desiredActiveGpuOffsetExcludeLowCount);
+            }
+        }
+        const GuiCurveOrderPoint order = gui_curve_order_point(
+            effectiveMHz, explicitPoint || lockTailPoint, projectedMHz);
+        if (previousRequestedCurveCi >= 0 &&
+            (lockTailPoint ? effectiveMHz < previousOrder.lowMHz
+                           : gui_curve_order_violated(previousOrder, order,
+                                 // The tolerance is half a grid step.
+                                 2 * (int)nvmax(curve_point_verify_tolerance_mhz(ci),
+                                     curve_point_verify_tolerance_mhz(previousRequestedCurveCi))))) {
             if (lockTailPoint) {
-                effectiveMHz = previousRequestedCurveMHz;
+                effectiveMHz = previousOrder.lowMHz;
                 effectiveLockTargetMHz = effectiveMHz;
             } else {
                 set_message(err, errSize,
@@ -120,8 +141,12 @@
                 return false;
             }
         }
-        previousRequestedCurveMHz = effectiveMHz;
-        previousRequestedCurveCi = ci;
+        if (previousRequestedCurveCi < 0 || order.lowMHz >= previousOrder.lowMHz) {
+            previousOrder = order;
+            if (lockTailPoint) previousOrder.lowMHz = previousOrder.highMHz = effectiveMHz;
+            previousRequestedCurveMHz = effectiveMHz;
+            previousRequestedCurveCi = ci;
+        }
         if (lockTailPoint || explicitPoint) {
             desired->hasCurvePoint[ci] = true;
             desired->curvePointMHz[ci] = (unsigned int)effectiveMHz;

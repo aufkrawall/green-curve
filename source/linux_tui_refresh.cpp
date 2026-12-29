@@ -268,6 +268,20 @@ bool tui_refresh_service(TuiState* state, bool userRequested,
                                    nullptr, nullptr, 0);
 }
 
+// Untouched settings of a staged draft follow a change made by another client.
+static void tui_rebase_staged_draft(TuiState* state, const DesiredSettings& accepted) {
+    state->lastRebase = tui_draft_rebase(state->acceptedDesired, accepted, &state->desired);
+    if (state->lastRebase.moved || state->lastRebase.conflicts)
+        linux_debug_logf("tui-draft: live intent changed under a staged draft; moved=0x%x conflicts=0x%x",
+                         state->lastRebase.moved, state->lastRebase.conflicts);
+    // An Apply whose answer was lost can turn out to have been committed.
+    if (!desired_settings_equal(&state->desired, &accepted) &&
+        tui_draft_settings_equal(state->desired, accepted)) {
+        state->desired = accepted;
+        linux_debug_logf("tui-draft: the staged draft is what the daemon runs now");
+    }
+}
+
 static bool tui_refresh_from_daemon(TuiState* state, bool userRequested,
                                     const GpuAdapterInfo* requestedTarget,
                                     LinuxDaemonSendOutcome* outcomeOut,
@@ -361,6 +375,8 @@ static bool tui_refresh_from_daemon(TuiState* state, bool userRequested,
     }
     state->service = next;
     state->serviceOnline = true;
+    fan_recovery_choice_observe(&state->fanChoice, next.snapshot.fanFault);
+    state->lastRebase = TuiDraftRebase{};
     const GpuAdapterInfo* active = selected_adapter(next);
     if (active) state->targetGpu = *active;
 
@@ -378,6 +394,7 @@ static bool tui_refresh_from_daemon(TuiState* state, bool userRequested,
         const DesiredSettings shown = state->desired;
         desired_from_live_response(next, &state->desired);
         state->acceptedDesired = state->desired;
+        fan_recovery_choice_clear(&state->fanChoice);
         state->dirty = false;
         state->loadedProfile = false;
         // After an Apply the editor keeps showing the applied slot's settings;
@@ -403,6 +420,7 @@ static bool tui_refresh_from_daemon(TuiState* state, bool userRequested,
     } else if (bindingStillValid) {
         DesiredSettings accepted = {};
         desired_from_live_response(next, &accepted);
+        if (!state->loadedProfile) tui_rebase_staged_draft(state, accepted);
         state->acceptedDesired = accepted;
         state->draftAttached = true;
         tui_recompute_dirty(state);
@@ -448,6 +466,16 @@ static bool tui_refresh_from_daemon(TuiState* state, bool userRequested,
                !nextReadback.unavailableDomains) {
         snprintf(state->status, sizeof(state->status),
             "Hardware readback now matches configured intent");
+    }
+    if (state->lastRebase.moved || state->lastRebase.conflicts) {
+        char moved[96] = {}, conflicts[96] = {};
+        tui_draft_group_names(state->lastRebase.moved, moved, sizeof(moved));
+        tui_draft_group_names(state->lastRebase.conflicts, conflicts, sizeof(conflicts));
+        snprintf(state->status, sizeof(state->status),
+            "The active settings changed elsewhere%s%s%s%s%s",
+            moved[0] ? "; now showing the new " : "", moved,
+            conflicts[0] ? "; your edit differs from the new " : "", conflicts,
+            conflicts[0] ? " and Apply would replace it" : "; your edits are kept");
     }
     // A new automatic-restore lockout wins the status line once, with its
     // cause (protocol v29) and the action; until 2026-10 the TUI never said

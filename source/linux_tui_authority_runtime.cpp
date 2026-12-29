@@ -101,6 +101,7 @@ void toggle_fan_zero_rpm(TuiState* state) {
     state->desired.hasFan = true;
     state->desired.fanMode = FAN_MODE_CURVE;
     state->desired.fanAuto = false;
+    fan_recovery_choice_make(&state->fanChoice);
     state->desired.fanCurve.zeroRpmEnabled = gc_bool8_from_bool(
         !state->desired.fanCurve.zeroRpmEnabled);
     tui_recompute_dirty(state);

@@ -350,6 +350,25 @@ static void service_execute_checked_request(ServiceRequest* request,
     }
 }
 
+// A written response sits in the pipe until the client reads it, and
+// DisconnectNamedPipe() throws unread data away: a client that was scheduled a
+// moment later saw a broken connection and had to call an Apply that had
+// succeeded unknown. The client closes its end once it has the response, so
+// wait for that, but no longer than any other step may take: a peer that never
+// reads must not keep the worker.
+static void service_pipe_await_response_read(HANDLE pipe) {
+    unsigned char unexpected = 0;
+    char waitErr[256] = {};
+    const ULONGLONG started = GetTickCount64();
+    (void)service_pipe_read_exact(pipe, &unexpected, sizeof(unexpected),
+        SERVICE_PIPE_SERVER_IO_TIMEOUT_MS, "waiting for the client to read its response",
+        waitErr, sizeof(waitErr));
+    const ULONGLONG waitedMs = GetTickCount64() - started;
+    if (waitedMs >= SERVICE_PIPE_SERVER_IO_TIMEOUT_MS)
+        debug_log("service_pipe_server: client kept its connection open for %llu ms after the response\n",
+            (unsigned long long)waitedMs);
+}
+
 // ---------------------------------------------------------------------------
 // Admitted path: read the remaining fixed-size body, run the serialized
 // dispatch, and hand back the response snapshot. Transport faults here cost
@@ -397,6 +416,8 @@ static bool service_finish_admitted_connection(HANDLE pipe,
             service_ipc_class_name(requestClass),
             pipeErr[0] ? pipeErr : "unknown");
         outcome = SERVICE_IPC_CONNECTION_TRANSPORT_FAULT;
+    } else {
+        service_pipe_await_response_read(pipe);
     }
     service_admission_charge(caller->throttleKey, requestClass,
         service_ipc_connection_cost_tokens(outcome));
@@ -550,6 +571,8 @@ static bool service_serve_pipe_connection(HANDLE pipe) {
         debug_log("service_pipe_server: refusal write failed: %s\n",
             pipeErr[0] ? pipeErr : "unknown");
         connectionOutcome = SERVICE_IPC_CONNECTION_TRANSPORT_FAULT;
+    } else {
+        service_pipe_await_response_read(pipe);
     }
     service_admission_charge(caller.throttleKey, requestClass,
         service_ipc_connection_cost_tokens(connectionOutcome));

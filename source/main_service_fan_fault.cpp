@@ -23,6 +23,7 @@
 // (service_standby_fan_stash_policy.h).
 
 #include "fan_fault_notice_policy.h"
+#include "fan_recovery_policy.h"
 #include "service_scoped_apply_policy.h"
 #include "service_standby_fan_stash_policy.h"
 
@@ -35,6 +36,9 @@ static bool service_lifecycle_standby_fan_handback_window(gc_u64* epochOut);
 
 // Guarded by g_appLock.
 static ServiceFanFault g_serviceFanFault = {};
+// Set for one Apply, with the runtime lock held: the fan stays at its emergency
+// duty and its fault record stays published (fan_recovery_policy.h).
+static bool g_serviceFanHoldCarried = false;
 static gc_u32 g_serviceFanFaultSerial = 0;
 // Guarded by the service runtime lock, like the owned intent it copies.
 static ServiceStandbyFanStash g_serviceStandbyFanStash = {};
@@ -271,3 +275,40 @@ static void service_fan_runtime_handback_publish(const ServiceFanFault* fault,
         (unsigned int)record.stalledForMs, gc_fan_fault_handback_name(record.handback),
         record.detail[0] ? record.detail : "<none>");
 }
+
+// Called with the runtime lock, before any write.  While a fan is held at its
+// emergency duty, a manual fan setting needs a deliberate choice.
+static bool service_fan_hold_admit_apply_locked(const ServiceRequest* request,
+    char* result, size_t resultSize) {
+    EnterCriticalSection(&g_appLock);
+    const ServiceFanFault fault = g_serviceFanFault;
+    LeaveCriticalSection(&g_appLock);
+    if (!fan_recovery_request_refused(fan_recovery_hold_published(fault),
+            request->desired, request->flags)) return true;
+    set_message(result, resultSize, "Apply refused: %s", fan_recovery_refusal_text());
+    debug_log("service APPLY rejected: fan held (serial=%u handback=%s) and mode=%d was not chosen since; operation=%llu\n",
+        (unsigned int)fault.serial, gc_fan_fault_handback_name(fault.handback),
+        request->desired.fanMode, (unsigned long long)request->operationId);
+    return false;
+}
+
+// A request without a fan leaves a held fan alone, even one that replaces the
+// whole intent: the service keeps owning the emergency duty.
+struct ServiceFanHoldCarryScope {
+    explicit ServiceFanHoldCarryScope(ServiceRequest* request) {
+        EnterCriticalSection(&g_appLock);
+        const bool hold = fan_recovery_hold_published(g_serviceFanFault);
+        const unsigned int serial = g_serviceFanFault.serial;
+        LeaveCriticalSection(&g_appLock);
+        g_serviceFanHoldCarried = hold && !request->desired.hasFan;
+        if (!g_serviceFanHoldCarried) return;
+        request->desired.hasFan = true;
+        request->desired.fanAuto = false;
+        request->desired.fanMode = FAN_MODE_FIXED;
+        request->desired.fanPercent = FAN_RUNTIME_EMERGENCY_PERCENT;
+        debug_log("service APPLY: no fan setting requested; keeping the emergency duty (serial=%u)\n", serial);
+    }
+    ~ServiceFanHoldCarryScope() { g_serviceFanHoldCarried = false; }
+    ServiceFanHoldCarryScope(const ServiceFanHoldCarryScope&) = delete;
+    ServiceFanHoldCarryScope& operator=(const ServiceFanHoldCarryScope&) = delete;
+};

@@ -226,6 +226,12 @@ static bool service_client_build_apply_request(const DesiredSettings* desired,
     if (desired) {
         request->desired = *desired;
         request->resetOcBeforeApply = desired->resetOcBeforeApply ? 1u : 0u;
+        // The window's editor also shows fan values nobody chose; every other
+        // explicit command names its settings.  Automatic work never does.
+        const bool fanChosen = origin == SERVICE_APPLY_ORIGIN_GUI
+            ? g_app.guiFanChoice.chosen && g_app.guiFanChoice.holdSerial != 0
+            : service_apply_origin_is_explicit(origin);
+        request->flags |= fan_recovery_request_flag(fanChosen, *desired);
     }
     request->targetGpu = g_app.selectedGpu;
     StringCchCopyA(request->source, ARRAY_COUNT(request->source),
@@ -281,12 +287,24 @@ static bool service_client_execute_mutation_request(const ServiceRequest* reques
         return false;
     }
     char err[256] = {};
-    if (!service_send_request(request, response, SERVICE_APPLY_CLIENT_TIMEOUT_MS,
-            err, sizeof(err))) {
-        debug_log("service client mutation: operation=%llu command=%lu initial transport failed: %s\n",
+    ServiceClientSendOutcome sendOutcome = service_client_send_outcome_initial();
+    const ServiceRequestDeadlines deadlines = { SERVICE_APPLY_CLIENT_TIMEOUT_MS,
+        SERVICE_APPLY_CLIENT_TIMEOUT_MS, SERVICE_APPLY_CLIENT_TIMEOUT_MS };
+    if (!service_send_request_deadlines(request, response, deadlines,
+            err, sizeof(err), &sendOutcome)) {
+        debug_log("service client mutation: operation=%llu command=%lu requestSubmitted=%d initial transport failed: %s\n",
             (unsigned long long)request->operationId,
             (unsigned long)request->command,
+            sendOutcome.requestSubmitted ? 1 : 0,
             err[0] ? err : "unknown");
+        // Without the whole request the service cannot have run it. That is a
+        // known failure; the journal could only answer "unknown".
+        if (!sendOutcome.requestSubmitted) {
+            set_message(result, resultSize,
+                "The request did not reach the background service, so nothing was changed: %s",
+                err[0] ? err : "connection failed");
+            return false;
+        }
         if (!service_client_recover_operation_result(request->operationId,
                 response, result, resultSize)) return false;
     }

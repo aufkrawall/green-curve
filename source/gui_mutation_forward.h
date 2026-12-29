@@ -14,6 +14,7 @@ static void app_launch_on_mutation_completed(int slot, bool success,
     const char* result);
 static void gui_mutation_pending_was_superseded(GuiMutationUiContext context,
     int profileSlot, ServiceApplyOrigin origin, gc_u64 operationId);
+static void gui_fan_choice_made(const char* how);  // gui_fan_recovery.h
 static bool gui_mutation_queue_apply(const DesiredSettings* desired,
     bool interactive, ServiceApplyOrigin origin,
     ServiceProfileSource profileSource, int profileSlot,

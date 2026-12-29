@@ -2124,7 +2124,7 @@ def run_source_regression_checks():
 
     require_text(shared_h, "APP_DEBUG_DEFAULT_ENABLED 1", "debug logging remains default-on")
     require_text(shared_h, "APP_TITLE           APP_NAME \" v\" APP_VERSION", "plain title macro exists")
-    require_text(shared_h, "SERVICE_PROTOCOL_VERSION = 41",
+    require_text(shared_h, "SERVICE_PROTOCOL_VERSION = 42",
                  "service protocol publishes outcome severity, update state, XBAR, the handback lockout and the auto-apply failure")
     require_text(shared_h, "typedef gc_u8 gc_bool8", "IPC bool fields use a fixed-width one-byte type")
     require_text(shared_h, "canonicalize_gc_bool8", "IPC bool fields are canonicalized at trust boundaries")
@@ -3877,7 +3877,7 @@ def run_source_regression_checks():
                  "synchronous mutations stamp the service state they name")
     require_order_in_operation(client_commands_cpp,
                  "static bool service_client_execute_mutation_request(",
-                 "service_client_mutation_is_stamped(request)", "service_send_request(",
+                 "service_client_mutation_is_stamped(request)", "service_send_request_deadlines(",
                  "an unstamped mutation is refused before it reaches the wire")
     require_text(main_state_sync_cpp, "service_client_identity_adopt(&g_syncClientStateIdentity",
                  "the synchronous path adopts the READY envelope it projects")

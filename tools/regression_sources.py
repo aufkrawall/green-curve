@@ -15,6 +15,7 @@ REGRESSION_SOURCES = (
     'power_recovery_tests.cpp',
     'fan_request_apply_tests.cpp',
     'fan_intent_tests.cpp',
+    'client_contract_tests.cpp',
     'fan_stall_tests.cpp',
     'fan_handback_runtime_tests.cpp',
     'standby_fan_stash_tests.cpp',

@@ -331,6 +331,15 @@ static constexpr bool linux_daemon_recovery_may_retry(
         outcome.reachability == LINUX_DAEMON_REACHABILITY_CONNECTED;
 }
 
+// Whether a complete response to an operation query is that operation's record,
+// whatever status the record carries.  Anything else (another id, a daemon that
+// speaks another protocol) says nothing about the operation.
+static constexpr bool linux_daemon_recovery_answer_is_record(
+    bool responseComplete, bool sameOperation, unsigned int status) {
+    return responseComplete && sameOperation &&
+        status != SERVICE_STATUS_VERSION_MISMATCH;
+}
+
 // Whether an ANSWERED operation query settled the outcome.  IN_PROGRESS and
 // OUTCOME_UNKNOWN are both non-answers about the hardware, but they are final
 // answers about this daemon: it is responsive, and that is what its record
