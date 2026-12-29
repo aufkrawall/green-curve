@@ -147,7 +147,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
       - name: Run fast critical Windows simulation mutations
-        run: python tools/sim_mutation_check.py --platform=win --only=M12,M28,M29,M33,M34
+        run: python tools/sim_mutation_check.py --platform=win --timeout=300 --only=M12,M28,M29,M33,M34
       - name: Check-build full target matrix
         run: python build.py --check --target all
       - name: Build with AddressSanitizer

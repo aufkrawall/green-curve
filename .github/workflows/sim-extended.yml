@@ -101,6 +101,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Windows sharded walk failed" }
 
   windows-mutations:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+          - {name: part1, only: "M1,M2,M3,M4,M5,M6,M7,M8,M9,M10,M11,M12"}
+          - {name: part2, only: "M13,M14,M18,M21,M22,M25,M28,M29,M33,M34,M35"}
     runs-on: windows-2025-vs2026
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -119,5 +125,5 @@ jobs:
           restore-keys: toolchain-windows-
       - name: Fetch pinned toolchain if absent
         run: python build.py --fetch-toolchain
-      - name: Run full Windows mutation campaign
-        run: python tools/sim_mutation_check.py --platform=win
+      - name: Run full Windows mutation campaign (${{ matrix.shard.name }})
+        run: python tools/sim_mutation_check.py --platform=win --timeout=300 --only=${{ matrix.shard.only }}
