@@ -80,10 +80,14 @@ static inline bool gc_module_mapped_version(HMODULE module, DWORD* outMs, DWORD*
 #define WTSFreeMemory win_sim_rt::sim_WTSFreeMemory
 #define WTSQueryUserToken win_sim_rt::sim_WTSQueryUserToken
 #define GetTokenInformation win_sim_rt::sim_GetTokenInformation
+#define LookupAccountSidW win_sim_rt::sim_LookupAccountSidW
 #define SHGetKnownFolderPath win_sim_rt::sim_SHGetKnownFolderPath
 #define GetUserProfileDirectoryW win_sim_rt::sim_GetUserProfileDirectoryW
 #define ImpersonateLoggedOnUser win_sim_rt::sim_ImpersonateLoggedOnUser
 #define RevertToSelf win_sim_rt::sim_RevertToSelf
+#define ImpersonateNamedPipeClient win_sim_rt::sim_ImpersonateNamedPipeClient
+#define CreateNamedPipeW win_sim_rt::sim_CreateNamedPipeW
+#define ConnectNamedPipe win_sim_rt::sim_ConnectNamedPipe
 #define DuplicateTokenEx win_sim_rt::sim_DuplicateTokenEx
 #define OpenThreadToken win_sim_rt::sim_OpenThreadToken
 #define SetThreadToken win_sim_rt::sim_SetThreadToken
@@ -119,10 +123,14 @@ static inline bool gc_module_mapped_version(HMODULE module, DWORD* outMs, DWORD*
 #undef SetThreadToken
 #undef OpenThreadToken
 #undef DuplicateTokenEx
+#undef ConnectNamedPipe
+#undef CreateNamedPipeW
+#undef ImpersonateNamedPipeClient
 #undef RevertToSelf
 #undef ImpersonateLoggedOnUser
 #undef GetUserProfileDirectoryW
 #undef SHGetKnownFolderPath
+#undef LookupAccountSidW
 #undef GetTokenInformation
 #undef WTSQueryUserToken
 #undef WTSFreeMemory

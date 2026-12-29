@@ -76,6 +76,8 @@ struct VirtualGpuDevice {
     VirtualFanState fans[MAX_GPU_FANS] = {};
     int ambientTempMilliC = 25000;
     int gpuTempMilliC = 38000;
+    // Nonzero: the test sets the temperature instead of the thermal model.
+    int holdTemperatureMilliC = 0;
     int loadWatts = 18;
     unsigned int utilizationGpuPct = 4;
     unsigned int utilizationMemPct = 6;
@@ -421,6 +423,10 @@ struct VirtualGpuDevice {
             const unsigned long long stepMs = remaining > 500ull ? 500ull : remaining;
             remaining -= stepMs;
             update_fan_kinematics(stepMs);
+            if (holdTemperatureMilliC) {
+                gpuTempMilliC = reportedTempMilliC = holdTemperatureMilliC;
+                continue;
+            }
 
             // Compute effective spinning fan duty fraction [0..1000] (milli-fraction).
             long long activeCoolingFrac = 0;

@@ -8,6 +8,7 @@
 
 #if !defined(_WIN32)
 #include "linux_full_sim_scenarios_ext.h"
+#include "linux_recovery_scenarios.h"
 #include "test_exit_status.h"
 #include <cstdio>
 #include <memory>
@@ -38,7 +39,11 @@ int main() {
         std::fprintf(stderr, "linux_full_sim_fixture: extended coverage suite failed (%d)\n", rc);
         return gc_test_exit_code(rc, "linux_full_sim_fixture: ");
     }
-    std::printf("linux_full_sim_fixture: all 6 suites passed (generations, thermal/fans, hot/cold boot, standby, crash/boot-end, multi-GPU, multi-user, random walk, extended faults/handback/rollback/mutex/fidelity)\n");
+    if (int rc = linux_sim::run_suite_failure_recovery(*host)) {
+        std::fprintf(stderr, "linux_full_sim_fixture: failure recovery suite failed (%d)\n", rc);
+        return gc_test_exit_code(rc, "linux_full_sim_fixture: ");
+    }
+    std::printf("linux_full_sim_fixture: all 7 suites passed (generations, thermal/fans, hot/cold boot, standby, crash/boot-end, multi-GPU, multi-user, random walk, extended faults/handback/rollback/mutex/fidelity, failure recovery matrix)\n");
     return 0;
 }
 #else

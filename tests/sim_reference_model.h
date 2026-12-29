@@ -55,6 +55,9 @@ struct RefDomainState {
     // Windows legacy mode clears prior curve points/locks whenever a new
     // gpuOffset/curve request arrives; Linux merges retained lock/points.
     bool legacyGpuOffsetReplacesLockAndPoints = false;
+    // A scoped Apply releases points by themselves and skips the flat floor, so
+    // old values may stay there until a baseline reset.
+    bool floorLeftAlone = false;
     bool hasFan = false;
     int fanMode = FAN_MODE_AUTO;
     int fanPercent = 0;
@@ -136,6 +139,7 @@ inline void ref_model_record_success(RefDomainState& m,
                                      bool resetOc,
                                      bool legacyGpuOffsetReplacesLockAndPoints = false) {
     ++m.validOpsAccepted;
+    const bool floorLeftAlone = m.floorLeftAlone;
     if (replaceIntent) {
         const int att = m.validOpsAttempted;
         const int acc = m.validOpsAccepted;
@@ -154,8 +158,16 @@ inline void ref_model_record_success(RefDomainState& m,
         (req.applicationScope != DESIRED_SCOPE_LEGACY && req.hasLock);
     const bool clearLockAndPoints = resetOc ||
         (legacyGpuOffsetReplacesLockAndPoints && !replaceIntent &&
+         req.applicationScope == DESIRED_SCOPE_LEGACY &&
          (req.hasGpuOffset || req.hasLock));
-    if (resetOc) {
+    // What a baseline reset does to a GPU offset the request leaves out.  Both
+    // services document their answer, and it must hold for a scalar offset and
+    // for one that lives in the VF table alike:
+    //   Windows (legacy): it stays owned and on the GPU.
+    //   Linux: it is released.
+    const bool keepsOmittedOffset = legacyGpuOffsetReplacesLockAndPoints &&
+        !replaceIntent && !req.hasGpuOffset && m.hasGpuOffset;
+    if (resetOc && !keepsOmittedOffset) {
         m.hasGpuOffset = false; m.gpuOffsetMHz = 0; m.gpuOffsetExcludeLow = 0;
         m.scalarGpuExpectedMHz = 0; m.vfGpuExpectedMHz = 0;
     }
@@ -173,6 +185,7 @@ inline void ref_model_record_success(RefDomainState& m,
         std::memset(m.curvePointFromGpuOffset, 0, sizeof(m.curvePointFromGpuOffset));
         std::memset(m.curvePointCaptured, 0, sizeof(m.curvePointCaptured));
     }
+    m.floorLeftAlone = req.applicationScope != DESIRED_SCOPE_LEGACY || (floorLeftAlone && !resetOc);
     m.active = true;
     m.uncertain = false;
     m.lockedOut = false;
@@ -394,6 +407,20 @@ inline int ref_effective_gpu_offset_mhz_at(const VirtualGpuDevice& gpu, int ci) 
             gpu.active_scalar_gpu_offset_mhz() * 1000) / 1000;
 }
 
+// The leading run of points that all have the same stock clock.  Four or more
+// of them are a driver floor, not a curve.
+inline bool ref_in_flat_floor(const VirtualGpuDevice& gpu, int ci) {
+    int first = 0;
+    while (first < VF_NUM_POINTS && !gpu.profile.stockBaseKHz[first]) ++first;
+    int end = first, run = 0;
+    for (; end < gpu.profile.pointCount; ++end) {
+        if (!gpu.profile.stockBaseKHz[end]) continue;
+        if (gpu.profile.stockBaseKHz[end] != gpu.profile.stockBaseKHz[first]) break;
+        ++run;
+    }
+    return run >= 4 && ci < end;
+}
+
 // Verify hardware registers independently after an Apply returned OK.
 inline bool ref_verify_successful_apply(const VirtualGpuDevice& gpu,
                                         const DesiredSettings& req,
@@ -414,6 +441,8 @@ inline bool ref_verify_successful_apply(const VirtualGpuDevice& gpu,
         !(winLegacy &&
           req.applicationScope == DESIRED_SCOPE_LEGACY &&
           (req.hasGpuOffset || req.hasLock));
+    const bool skipFloor = req.applicationScope != DESIRED_SCOPE_LEGACY ||
+        (priorState && priorState->floorLeftAlone && !resetOc);
     const bool priorHwTrusted = priorState && priorState->active && !priorState->uncertain;
     const bool retainedLock = priorRetainsLockAndPoints && !req.hasLock &&
         priorState->hasLock &&
@@ -452,13 +481,13 @@ inline bool ref_verify_successful_apply(const VirtualGpuDevice& gpu,
         }
     }
     const bool windowsLegacyScalarWithLock = winLegacy &&
-        req.applicationScope == DESIRED_SCOPE_LEGACY &&
-        req.gpuOffsetExcludeLowCount == 0 && !anyEffectiveExplicit;
+        req.gpuOffsetExcludeLowCount == 0 &&
+        (!anyEffectiveExplicit || req.applicationScope != DESIRED_SCOPE_LEGACY);
     const bool expectComposedGpuInVf = !gpu.profile.separateNvmlGraphicsScalar ||
         req.gpuOffsetExcludeLowCount > 0 ||
         (!windowsLegacyScalarWithLock &&
          (effLockMode == LOCK_MODE_FLATTEN || effLockMode == LOCK_MODE_HARD)) ||
-        anyEffectiveExplicit;
+        (!windowsLegacyScalarWithLock && anyEffectiveExplicit);
     const int upperBoundCi =
         ((effLockMode == LOCK_MODE_FLATTEN || effLockMode == LOCK_MODE_HARD) &&
          effLockCi >= 0 && effLockCi < gpu.profile.pointCount)
@@ -589,7 +618,7 @@ inline bool ref_verify_successful_apply(const VirtualGpuDevice& gpu,
             if (canVerifyFullClear) {
                 for (int ci = 0; ci < upperBoundCi; ++ci) {
                     if (gpu.profile.stockBaseKHz[ci] == 0) continue;
-                    if (effHasExplicit[ci]) continue;
+                    if (effHasExplicit[ci] || (skipFloor && ref_in_flat_floor(gpu, ci))) continue;
                     const int vfKHz = vf_graphics_offset_khz(
                         gpu.profile.backend, gpu.rawControlDelta[ci]);
                     const bool badResidual = (resetOc || req.resetOcBeforeApply ||
@@ -609,7 +638,7 @@ inline bool ref_verify_successful_apply(const VirtualGpuDevice& gpu,
         const int boostKHz = gpu.compute_thermal_boost_shift_khz();
         for (int ci = req.gpuOffsetExcludeLowCount; ci < upperBoundCi; ++ci) {
             if (gpu.profile.stockBaseKHz[ci] == 0) continue;
-            if (effHasExplicit[ci]) continue;
+            if (effHasExplicit[ci] || (skipFloor && ref_in_flat_floor(gpu, ci))) continue;
             // Skip points clamped at hardware minimum clock (135 MHz).
             const int ptBoost = gpu.profile.baseVoltUv[ci] >= gpu.profile.boostShiftMinVoltUv
                 ? boostKHz : 0;
@@ -641,9 +670,15 @@ inline bool ref_verify_successful_apply(const VirtualGpuDevice& gpu,
                 if (lowCi >= upperBoundCi) break;
                 if (gpu.profile.stockBaseKHz[lowCi] == 0) continue;
                 if (effHasExplicit[lowCi]) continue;
+                // A scoped cleanup leaves the driver's flat low-voltage floor
+                // alone: a value there moves no clock.
+                if (skipFloor && ref_in_flat_floor(gpu, lowCi)) continue;
                 const int lowOff = ref_effective_gpu_offset_mhz_at(gpu, lowCi);
-                const bool expectZeroed = resetOc || req.resetOcBeforeApply || replacesProfile ||
-                    (priorOwned && lowCi >= priorState->gpuOffsetExcludeLow);
+                // A replacement releases what was owned; Windows writes the whole shape.
+                const bool expectZeroed = resetOc || req.resetOcBeforeApply ||
+                    (replacesProfile && winLegacy) ||
+                    (priorOwned && lowCi >= priorState->gpuOffsetExcludeLow) ||
+                    (priorState && priorState->active && priorState->hasCurvePoint[lowCi]);
                 if (expectZeroed) {
                     if (lowOff > binTol || lowOff < -binTol) {
                         char buf[256] = {};
@@ -653,7 +688,9 @@ inline bool ref_verify_successful_apply(const VirtualGpuDevice& gpu,
                         out.fail(15557, buf, ctx);
                         return false;
                     }
-                } else if (preApplyOffsetsMHz) {
+                } else if (preApplyOffsetsMHz && !(replacesProfile && !(priorState && priorState->active))) {
+                    // (A whole profile over an offset nobody owns takes it over: a uniform
+                    // one cannot stay on the excluded points alone.)
                     const int preOff = preApplyOffsetsMHz[lowCi];
                     if (lowOff < preOff - binTol || lowOff > preOff + binTol) {
                         char buf[256] = {};

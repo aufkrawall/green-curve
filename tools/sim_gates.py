@@ -142,8 +142,20 @@ def check_all(ctx, require_text, forbid_text):
                  "persistent Linux TUI session simulator stays wired in LINUX_FIXTURES")
     require_text(security_gates_py, "integrated_sim_fuzz.cpp",
                  "integrated production-path fuzz replay stays wired in Windows --test")
-    require_text(security_gates_py, "windows_gui_session_sim_fixture.cpp",
-                 "persistent Windows GUI session simulator stays wired in Windows --test")
+    require_text(security_gates_py, "windows_gui_sim.run_fixture(",
+                 "Windows GUI session simulation stays wired in Windows --test")
+    # The session simulations have to run the clients, not a copy of their rules.
+    tests = os.path.join(ctx.SCRIPT_DIR, "tests")
+    require_text(os.path.join(tests, "windows_gui_client_process.cpp"), '#include "main.cpp"',
+                 "the GUI session simulation runs the production window")
+    require_text(security_gates_py, '"linux_tui_actions.cpp"',
+                 "the TUI session simulation links the production editor")
+    import windows_gui_sim
+    from sim_client_mutations import part_index
+    names = part_index(os.path.join(tests, "windows_gui_session_scenarios.h"))
+    if len(names) != windows_gui_sim.part_count(tests):
+        print("Regression source check FAILED: kPartCount does not match the GUI session parts")
+        sys.exit(1)
     require_text(os.path.join(tools_dir, "sim_mutation_check.py"), "MUTATIONS",
                  "simulation mutation testing runner exists")
 

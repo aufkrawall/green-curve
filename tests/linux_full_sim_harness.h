@@ -548,6 +548,11 @@ int linux_fan_ownership_marker_load(const char*, LinuxFanOwnershipMarker* marker
 
 // Compile the REAL linux_daemon.cpp over the real linux_backend.cpp above,
 // with virtual clock + lockstep fan worker condition waits.
+#if defined(GREEN_CURVE_SIM_SOCKET)
+// Client-session fixtures talk to the daemon over a real socket.  Before the
+// redirections below: its own thread synchronization is real.
+#include "linux_sim_transport.h"
+#endif
 #define clock_gettime linux_sim_rt::sim_clock_gettime
 #define pthread_cond_wait linux_sim_rt::sim_cond_wait
 #define pthread_cond_timedwait linux_sim_rt::sim_cond_timedwait
@@ -556,7 +561,19 @@ int linux_fan_ownership_marker_load(const char*, LinuxFanOwnershipMarker* marker
 #define pl_mutex_unlock linux_sim_rt::sim_pl_mutex_unlock
 #define pthread_mutex_lock linux_sim_rt::sim_mutex_lock
 #define pthread_mutex_unlock linux_sim_rt::sim_mutex_unlock
+#if defined(GREEN_CURVE_SIM_SOCKET)
+#define connect gc_sim_connect
+#define poll gc_sim_poll
+#define read gc_sim_read
+#define send gc_sim_send
+#endif
 #include "linux_daemon.cpp"
+#if defined(GREEN_CURVE_SIM_SOCKET)
+#undef send
+#undef read
+#undef poll
+#undef connect
+#endif
 #undef pthread_mutex_unlock
 #undef pthread_mutex_lock
 #undef pl_mutex_unlock
@@ -574,6 +591,10 @@ struct SimDaemonHost {
     LinuxGpuController ctl{};
     pl_thread fanThread{};
     bool workerRunning = false;
+    // Added to every apply() until cleared: request flags and the control
+    // revision an editor would send.
+    gc_u32 applyFlags = 0;
+    gc_u64 expectedControlRevision = 0;
     bool daemonLockInitialized = false;
     gc_u64 nextOpId = 100;
 
@@ -744,7 +765,8 @@ struct SimDaemonHost {
         req.magic = SERVICE_PROTOCOL_MAGIC;
         req.version = SERVICE_PROTOCOL_VERSION;
         req.command = SERVICE_CMD_APPLY;
-        req.flags = service_request_flags_for_command(SERVICE_CMD_APPLY, true);
+        req.flags = service_request_flags_for_command(SERVICE_CMD_APPLY, true) | applyFlags;
+        req.expectedControlRevision = expectedControlRevision;
         req.callerPid = 1234;
         req.applyOrigin = origin;
         req.operationId = ++nextOpId;

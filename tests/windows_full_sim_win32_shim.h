@@ -180,7 +180,8 @@ struct SimRuntimeState {
     static constexpr int kMaxSessions = 8;
     VirtualSession sessions[kMaxSessions] = {};
     DWORD activeConsoleSessionId = 1;
-    HANDLE impersonatedToken = nullptr;
+    // Impersonation belongs to a thread; pipe workers run in parallel.
+    static inline thread_local HANDLE impersonatedToken = nullptr;
 
     // Virtual fan-worker thread synchronization (zero background thread races).
     LPTHREAD_START_ROUTINE fanThreadProcAddr = nullptr;
@@ -890,8 +891,50 @@ inline BOOL sim_GetTokenInformation(HANDLE hToken, TOKEN_INFORMATION_CLASS cls,
         *reinterpret_cast<TOKEN_ELEVATION_TYPE*>(info) = TokenElevationTypeDefault;
         return TRUE;
     }
+    if (cls == TokenSessionId) {
+        if (retLen) *retLen = (DWORD)sizeof(DWORD);
+        if (!info || len < sizeof(DWORD)) {
+            ::SetLastError(ERROR_INSUFFICIENT_BUFFER);
+            return FALSE;
+        }
+        *reinterpret_cast<DWORD*>(info) = s.sessionId;
+        return TRUE;
+    }
+    if (cls == TokenIntegrityLevel) {
+        const DWORD needed = (DWORD)sizeof(TOKEN_MANDATORY_LABEL) + ::GetSidLengthRequired(1);
+        if (retLen) *retLen = needed;
+        if (!info || len < needed) {
+            ::SetLastError(ERROR_INSUFFICIENT_BUFFER);
+            return FALSE;
+        }
+        auto* label = reinterpret_cast<TOKEN_MANDATORY_LABEL*>(info);
+        PSID sid = reinterpret_cast<BYTE*>(info) + sizeof(*label);
+        SID_IDENTIFIER_AUTHORITY authority = SECURITY_MANDATORY_LABEL_AUTHORITY;
+        ::InitializeSid(sid, &authority, 1);
+        *::GetSidSubAuthority(sid, 0) = s.integrityRid;
+        label->Label.Sid = sid;
+        label->Label.Attributes = SE_GROUP_INTEGRITY;
+        return TRUE;
+    }
     ::SetLastError(ERROR_INVALID_PARAMETER);
     return FALSE;
+}
+
+inline BOOL sim_LookupAccountSidW(LPCWSTR system, PSID sid, LPWSTR name, LPDWORD nameLen,
+                                  LPWSTR domain, LPDWORD domainLen, PSID_NAME_USE use) {
+    LPSTR text = nullptr;
+    if (sid && ::ConvertSidToStringSidA(sid, &text)) {
+        for (const VirtualSession& s : rt().sessions) {
+            if (!s.active || std::strcmp(s.sidText, text)) continue;
+            ::LocalFree(text);
+            ::MultiByteToWideChar(CP_UTF8, 0, s.userName, -1, name, (int)*nameLen);
+            ::StringCchCopyW(domain, *domainLen, L"SIM");
+            if (use) *use = SidTypeUser;
+            return TRUE;
+        }
+        ::LocalFree(text);
+    }
+    return ::LookupAccountSidW(system, sid, name, nameLen, domain, domainLen, use);
 }
 
 inline HRESULT sim_SHGetKnownFolderPath(REFKNOWNFOLDERID rfid, DWORD flags,
@@ -950,6 +993,36 @@ inline BOOL sim_ImpersonateLoggedOnUser(HANDLE hToken) {
         return TRUE;
     }
     return ::ImpersonateLoggedOnUser(hToken);
+}
+
+// ---- The service pipe under a private name (windows_gui_client_driver.h) ----
+struct PipeState {
+    WCHAR name[96] = {};
+    HANDLE clientToken = nullptr;  // the virtual user behind every connection
+    SRWLOCK lock = SRWLOCK_INIT;
+    CONDITION_VARIABLE changed = CONDITION_VARIABLE_INIT;
+    LONG connects = 0;  // workers that began waiting for a connection
+    LONG opened = 0;    // connections made by clients
+};
+inline PipeState& pipes() { static PipeState p; return p; }
+
+inline BOOL sim_ImpersonateNamedPipeClient(HANDLE pipe) {
+    if (!pipes().clientToken) return ::ImpersonateNamedPipeClient(pipe);
+    rt().impersonatedToken = pipes().clientToken;
+    return TRUE;
+}
+// The production descriptor admits SYSTEM as the only owner of instances.
+inline HANDLE sim_CreateNamedPipeW(LPCWSTR name, DWORD open, DWORD mode, DWORD count,
+                                   DWORD out, DWORD in, DWORD timeout, LPSECURITY_ATTRIBUTES) {
+    return ::CreateNamedPipeW(pipes().name[0] ? pipes().name : name, open, mode, count, out, in, timeout, nullptr);
+}
+inline BOOL sim_ConnectNamedPipe(HANDLE pipe, LPOVERLAPPED ov) {
+    PipeState& p = pipes();
+    AcquireSRWLockExclusive(&p.lock);
+    ++p.connects;
+    WakeAllConditionVariable(&p.changed);
+    ReleaseSRWLockExclusive(&p.lock);
+    return ::ConnectNamedPipe(pipe, ov);
 }
 
 inline BOOL sim_RevertToSelf() {

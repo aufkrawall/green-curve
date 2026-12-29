@@ -141,7 +141,7 @@ LINUX_FIXTURES = (
     ("linux_gpu_selection_store_regression", "GPU selection store"),
     ("linux_daemon_state_regression", "daemon recovery state"),
     ("linux_full_sim_fixture", "integrated Linux headless simulation"),
-    ("linux_tui_session_sim_fixture", "persistent Linux TUI client-session simulation"),
+    ("linux_tui_session_sim_fixture", "Linux TUI, socket and daemon session simulation"),
     ("integrated_sim_fuzz", "integrated Linux production-path fuzz replay"),
 )
 LINUX_FIXTURE_EXTRA_SOURCES = {
@@ -157,9 +157,16 @@ LINUX_FIXTURE_EXTRA_SOURCES = {
     "linux_full_sim_fixture": (
         "fan_curve.cpp", "config_text_utils.cpp", "app_shared.cpp",
         "vf_backends.cpp", "platform_posix.cpp"),
+    # The production editor itself; "tests/" names a unit outside source/.
     "linux_tui_session_sim_fixture": (
         "fan_curve.cpp", "config_text_utils.cpp", "app_shared.cpp",
-        "vf_backends.cpp", "platform_posix.cpp"),
+        "vf_backends.cpp", "platform_posix.cpp", "linux_port.cpp",
+        "linux_port_profiles.cpp", "linux_gpu_target_config.cpp",
+        "linux_profile_output.cpp", "linux_live_output.cpp",
+        "linux_startup_sync.cpp", "linux_tui_actions.cpp",
+        "linux_tui_render.cpp", "linux_tui_layout.cpp",
+        "linux_tui_layout_vf.cpp", "linux_tui_layout_fan_profiles.cpp",
+        "tests/linux_tui_client_tu.cpp"),
     "integrated_sim_fuzz": (
         "fan_curve.cpp", "config_text_utils.cpp", "app_shared.cpp",
         "vf_backends.cpp", "platform_posix.cpp"),
@@ -327,7 +334,8 @@ def _linux_fixture_link_units(ctx, stem, label):
               f"add one (an empty tuple means 'link nothing extra') so its link "
               f"line stays declared, not implied")
         sys.exit(1)
-    extra_sources = [os.path.join(ctx.SOURCE_DIR, name)
+    extra_sources = [os.path.join(ctx.SCRIPT_DIR if name.startswith("tests/")
+                                  else ctx.SOURCE_DIR, name)
                      for name in LINUX_FIXTURE_EXTRA_SOURCES[stem]]
     for extra in extra_sources:
         if not os.path.exists(extra):
@@ -621,33 +629,10 @@ def run_windows_full_sim_fixture(ctx, tmp_dir, extra_flags):
     if r_fuzz.returncode != 0:
         print(f"Windows integrated production-path fuzz replay FAILED ({r_fuzz.returncode})")
         sys.exit(r_fuzz.returncode)
-    gui_sim_exe = os.path.join(tmp_dir, "windows_gui_session_sim_fixture.exe")
-    gui_sim_cmd = [
-        ctx.LLVM_MINGW_CLANG, "-std=c++17", "-O1", "-DNDEBUG",
-        "-DGREEN_CURVE_SERVICE_BINARY=1",
-        f'-DAPP_VERSION="{ctx.APP_VERSION}"',
-        f"-DAPP_BUILD_NUMBER={ctx.APP_BUILD_NUMBER}",
-        "-fno-exceptions", "-fno-rtti",
-        "-Wall", "-Wextra", "-Wno-unused-function", "-Wno-unused-parameter",
-        "-Werror",
-        f"-I{ctx.SOURCE_DIR}", f"-I{tests_dir}",
-        "-o", gui_sim_exe,
-        os.path.join(tests_dir, "windows_gui_session_sim_fixture.cpp"),
-        *service_sources,
-        *service_libs,
-    ]
-    if extra_flags:
-        gui_sim_cmd.extend(extra_flags)
-    print("Compiling Windows persistent GUI session simulation tests")
-    c_gui = subprocess.run(gui_sim_cmd, cwd=ctx.SCRIPT_DIR)
-    if c_gui.returncode != 0:
-        print("Windows persistent GUI session simulation compilation FAILED")
-        sys.exit(c_gui.returncode)
-    print("Running Windows persistent GUI session simulation tests")
-    r_gui = subprocess.run([gui_sim_exe], cwd=ctx.SCRIPT_DIR, env=env)
-    if r_gui.returncode != 0:
-        print(f"Windows persistent GUI session simulation FAILED ({r_gui.returncode})")
-        sys.exit(r_gui.returncode)
+    # windows_gui_session_sim_fixture.cpp + windows_gui_client_process.cpp
+    import windows_gui_sim
+    if windows_gui_sim.run_fixture(ctx, tmp_dir, env, extra_flags) != 0:
+        sys.exit(1)
 
 
 def run_profile_commands_fixture(ctx, built_exe, os_name, arch):

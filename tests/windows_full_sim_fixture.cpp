@@ -15,7 +15,7 @@ int main() {
 #else
 
 #include "windows_full_sim_scenarios_ext.h"
-#include "windows_full_sim_scenarios_s2.h"
+#include "windows_recovery_scenarios.h"
 #include "test_exit_status.h"
 
 int main() {
@@ -33,11 +33,12 @@ int main() {
     if ((rc = win_sim::run_suite_9_handback_and_watchdog(host)) != 0) goto done;
     if ((rc = win_sim::run_suite_9_faults_concurrency_and_fidelity(host)) != 0) goto done;
     if ((rc = win_sim::run_suite_10_second_review_regressions(host)) != 0) goto done;
+    if ((rc = win_sim::run_suite_11_recovery(host)) != 0) goto done;
 
-    std::puts("windows_full_sim_fixture: all 10 suites passed (generations+tail-floor, "
+    std::puts("windows_full_sim_fixture: all 11 suites passed (generations+tail-floor, "
               "thermal/fans, hot/cold boot, standby/fast-startup/crash, driver-lifecycle, "
               "multi-GPU, multi-user/priv-esc, random walk, handback/watchdog/faults/concurrency/fidelity, "
-              "second+third-review regressions)");
+              "review regressions, fan-hold and offset recovery); production service code, simulated GPU and OS");
 
 done:
     host.reset_in_process_globals();

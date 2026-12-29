@@ -1,0 +1,415 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 aufkrawall
+// SPDX-License-Identifier: MIT
+//
+// linux_recovery_scenarios.h -- what may happen after a failed write.
+//
+// Production daemon and backend against the virtual driver.  The expected
+// result comes from a small set model written here from the documented rules,
+// never from the daemon's own bookkeeping: which settings a request writes,
+// which a suspend loses, and which stay unconfirmed until something writes
+// them.  Assertions are on the virtual GPU first and on published state second.
+
+#ifndef GREEN_CURVE_TESTS_LINUX_RECOVERY_SCENARIOS_H
+#define GREEN_CURVE_TESTS_LINUX_RECOVERY_SCENARIOS_H
+
+#if !defined(_WIN32)
+
+#include "linux_full_sim_scenarios.h"
+
+namespace linux_sim {
+namespace recovery {
+
+enum Setting : unsigned int {
+    S_GPU = 1, S_MEM = 2, S_POWER = 4, S_VF = 8, S_LOCK = 16, S_FAN = 32, S_ALL = 63
+};
+enum Scope { SCOPE_LEGACY, SCOPE_INCLUDED, SCOPE_REPLACE };
+enum Event { EVENT_NONE, EVENT_SUSPEND, EVENT_RESTART };
+
+inline const gc_sim::VirtualGpuDevice& gpu(const SimDaemonHost& h) { return h.world.gpus[0]; }
+
+inline bool fan_is_manual_at(const SimDaemonHost& h, unsigned int fan, unsigned int duty) {
+    return gpu(h).fans[fan].policy == NVML_FAN_POLICY_MANUAL &&
+           gpu(h).fans[fan].targetDutyPct == duty;
+}
+
+inline DesiredSettings flatten_lock(const SimDaemonHost& h) {
+    DesiredSettings d = make_base_desired();
+    d.hasLock = true;
+    d.lockMode = LOCK_MODE_FLATTEN;
+    d.lockCi = 55;
+    d.lockMHz = gpu(h).profile.stockBaseKHz[55] / 1000u + 45u;
+    return d;
+}
+
+inline void set_scope(DesiredSettings* d, Scope scope) {
+    d->applicationScope = scope == SCOPE_LEGACY ? DESIRED_SCOPE_LEGACY
+        : scope == SCOPE_INCLUDED ? DESIRED_SCOPE_UPDATE_INCLUDED : DESIRED_SCOPE_REPLACE_PROFILE;
+}
+
+inline DesiredSettings single_edit(const SimDaemonHost& h, unsigned int setting) {
+    DesiredSettings d = make_base_desired();
+    switch (setting) {
+        case S_GPU: d.hasGpuOffset = true; d.gpuOffsetMHz = 35; break;
+        case S_MEM: d.hasMemOffset = true; d.memOffsetMHz = 250; break;
+        case S_POWER: d.hasPowerLimit = true; d.powerLimitPct = 95; break;
+        case S_VF: d.hasCurvePoint[40] = true;
+            d.curvePointMHz[40] = gpu(h).profile.stockBaseKHz[40] / 1000u + 15u; break;
+        case S_LOCK: d = flatten_lock(h); break;
+        case S_FAN: d.hasFan = true; d.fanAuto = true; d.fanMode = FAN_MODE_AUTO; break;
+        default: break;
+    }
+    return d;
+}
+
+inline void fail_writes(SimDaemonHost& h, unsigned int setting, bool on) {
+    gc_sim::VirtualGpuDevice& g = h.world.gpus[0];
+    if (setting == S_GPU) g.clockOffsetWriteFails = g.vfSetFails = on;
+    if (setting == S_MEM) g.memOffsetWriteFails = on;
+    if (setting == S_POWER) g.powerWriteFails = on;
+    if (setting == S_LOCK || setting == S_VF) g.vfSetFails = on;
+}
+
+// Leaves the daemon with a manual fan the driver refuses to take back: the
+// memory write fails, its rollback fails, and Auto is refused on the last fan.
+inline int enter_fan_hold(SimDaemonHost& h, bool curve, int base) {
+    h.reset_all();
+    h.world.add_gpu(gc_sim::make_blackwell_gb205_profile(1), 54, 25);
+    if (!h.start_daemon()) return base;
+    DesiredSettings d = flatten_lock(h);
+    d.hasPowerLimit = true; d.powerLimitPct = 90;
+    d.hasFan = true;
+    d.fanMode = curve ? FAN_MODE_CURVE : FAN_MODE_FIXED;
+    if (curve) d.fanCurve = make_safe_fan_curve(false, 3, 6);
+    else d.fanPercent = 35;
+    if (h.apply(d).status != SERVICE_STATUS_OK) return base + 1;
+    h.step_time(4000);
+    const unsigned int last = gpu(h).profile.fanCount - 1u;
+    h.world.gpus[0].fans[last].autoRefused = true;
+    fail_writes(h, S_MEM, true);
+    const ServiceResponse failed = h.apply(single_edit(h, S_MEM));
+    fail_writes(h, S_MEM, false);
+    h.world.gpus[0].fans[last].autoRefused = false;
+    if (failed.status == SERVICE_STATUS_OK || !fan_is_manual_at(h, last, 100) ||
+        !fan_recovery_hold_published(failed.snapshot.fanFault) ||
+        (failed.state.activeDesiredValid && fan_request_is_manual(failed.desired)))
+        return base + 2;
+    return 0;
+}
+
+// The emergency duty is physically in place, still owned, and still reported.
+inline bool hold_intact(SimDaemonHost& h) {
+    const ServiceResponse s = h.get_snapshot();
+    return fan_is_manual_at(h, gpu(h).profile.fanCount - 1u, 100) &&
+        h.ctl.fanOwnershipMarkerCommitted && linux_sim_rt::disk().hasFanMarker &&
+        linux_daemon_fan_in_emergency_hold(h.ctl) &&
+        fan_recovery_hold_published(s.snapshot.fanFault) &&
+        s.snapshot.activeFanMode == FAN_MODE_FIXED && s.snapshot.activeFanFixedPercent == 100 &&
+        !s.snapshot.fanCurveRuntimeActive && !s.snapshot.fanFixedRuntimeActive;
+}
+
+// An edit of anything but the fan keeps the emergency duty, whether its request
+// carries the old fan (refused before any write) or leaves it out (applied).
+inline int unrelated_edits_keep_hold(SimDaemonHost& h) {
+    static const unsigned int edits[] = {S_POWER, S_MEM, S_GPU, S_VF};
+    for (int curve = 0; curve < 2; ++curve) {
+        for (unsigned int edit : edits) {
+            for (int shape = 0; shape < 4; ++shape) {
+                if (int rc = enter_fan_hold(h, curve != 0, 16300)) return rc;
+                DesiredSettings d = single_edit(h, edit);
+                const bool graphics = edit == S_GPU || edit == S_VF;
+                if (shape < 2) set_scope(&d, SCOPE_LEGACY);
+                if (shape == 2) set_scope(&d, SCOPE_INCLUDED);
+                if (shape == 3) set_scope(&d, SCOPE_REPLACE);
+                if (shape == 0) {
+                    d.hasFan = true;
+                    d.fanMode = curve ? FAN_MODE_CURVE : FAN_MODE_FIXED;
+                    d.fanPercent = curve ? 0 : 35;
+                    if (curve) d.fanCurve = make_safe_fan_curve(false, 3, 6);
+                }
+                const int writes = gpu(h).totalHardwareWrites;
+                const ServiceResponse r = h.apply(d, nullptr, SERVICE_APPLY_ORIGIN_GUI,
+                                                  graphics && shape == 1);
+                if (shape == 0) {
+                    if (r.status == SERVICE_STATUS_OK || gpu(h).totalHardwareWrites != writes) return 16303;
+                } else if (r.status != SERVICE_STATUS_OK) {
+                    return 16304;
+                }
+                h.step_time(8000);
+                if (!hold_intact(h)) return 16305;
+                // Applied settings must be on the GPU although the fan is held.
+                if (shape != 0 && edit == S_POWER && gpu(h).powerLimitMw != 237500u) return 16306;
+                if (shape != 0 && edit == S_MEM && gpu(h).scalarMemOffsetP0EffMHz != 500) return 16307;
+
+                // A crash loses the in-memory hold; the marker must still find
+                // the fan.  Driver refuses once more, then accepts.
+                const unsigned int last = gpu(h).profile.fanCount - 1u;
+                h.world.gpus[0].fans[last].autoRefused = true;
+                h.stop_daemon(false);
+                if (!h.start_daemon()) return 16308;
+                h.step_time(6000);
+                if (!fan_is_manual_at(h, last, 100) || !h.ctl.fanOwnershipMarkerCommitted) return 16309;
+                h.world.gpus[0].fans[last].autoRefused = false;
+                h.stop_daemon(false);
+                if (!h.start_daemon()) return 16310;
+                h.step_time(6000);
+                if (!gpu(h).all_fans_auto() || h.ctl.fanOwnershipMarkerCommitted ||
+                    linux_sim_rt::disk().hasFanMarker) return 16311;
+                h.stop_daemon(true);
+            }
+        }
+    }
+    return 0;
+}
+
+// Only these end a hold, and each does what it says.
+inline int deliberate_choices_end_hold(SimDaemonHost& h) {
+    for (int curve = 0; curve < 2; ++curve) {
+        const unsigned int last = 1u;
+        // Auto: the driver takes the fan, the marker goes.
+        if (int rc = enter_fan_hold(h, curve != 0, 16320)) return rc;
+        if (h.apply(single_edit(h, S_FAN)).status != SERVICE_STATUS_OK || !gpu(h).all_fans_auto() ||
+            h.ctl.fanOwnershipMarkerCommitted || linux_daemon_fan_in_emergency_hold(h.ctl)) return 16323;
+        // The old manual fan must not come back once everything is confirmed.
+        if (h.apply(single_edit(h, S_MEM)).status != SERVICE_STATUS_OK || h.ctl.stateUncertain) return 16324;
+        h.step_time(8000);
+        if (!gpu(h).all_fans_auto()) return 16325;
+        h.stop_daemon(true);
+
+        // Auto that the driver still refuses keeps the hold.
+        if (int rc = enter_fan_hold(h, curve != 0, 16330)) return rc;
+        h.world.gpus[0].fans[last].autoRefused = true;
+        (void)h.apply(single_edit(h, S_FAN));
+        h.step_time(4000);
+        if (!hold_intact(h)) return 16333;
+        h.world.gpus[0].fans[last].autoRefused = false;
+
+        // A chosen manual fan waits until the failed setting is confirmed too.
+        DesiredSettings manual = make_base_desired();
+        manual.hasFan = true; manual.fanMode = FAN_MODE_FIXED; manual.fanPercent = 45;
+        h.applyFlags = SERVICE_REQUEST_FLAG_FAN_RECOVERY;
+        const int writes = gpu(h).totalHardwareWrites;
+        const bool refused = h.apply(manual).status != SERVICE_STATUS_OK;
+        if (!refused || gpu(h).totalHardwareWrites != writes || !hold_intact(h)) return 16334;
+        manual.hasMemOffset = true; manual.memOffsetMHz = 125;
+        const ServiceResponse taken = h.apply(manual);
+        h.applyFlags = 0;
+        h.step_time(8000);
+        if (taken.status != SERVICE_STATUS_OK || !fan_is_manual_at(h, last, 45) ||
+            linux_daemon_fan_in_emergency_hold(h.ctl) || h.ctl.stateUncertain ||
+            taken.snapshot.fanFault.kind != SERVICE_FAN_FAULT_NONE ||
+            !h.ctl.fanOwnershipMarkerCommitted) return 16335;
+        h.stop_daemon(true);
+
+        // Reset.
+        if (int rc = enter_fan_hold(h, curve != 0, 16340)) return rc;
+        if (h.reset_gpu().status != SERVICE_STATUS_OK || !gpu(h).all_fans_auto() ||
+            h.ctl.stateUncertain || h.ctl.fanOwnershipMarkerCommitted) return 16343;
+        h.stop_daemon(true);
+    }
+    return 0;
+}
+
+// Which settings a repair request writes, from the documented request rules.
+inline unsigned int model_written(unsigned int repair, Scope scope, bool resetBaseline,
+                                  unsigned int owned, unsigned int failed) {
+    unsigned int w = repair == S_LOCK ? (unsigned)(S_LOCK | S_VF) : repair;
+    if (resetBaseline) return w | S_GPU | S_VF | S_LOCK;
+    if (scope == SCOPE_REPLACE) return w | owned;  // releases what the old profile set
+    if (scope == SCOPE_INCLUDED && repair == S_GPU && (owned & S_LOCK)) w |= S_LOCK | S_VF;
+    // One or a few points say nothing about a curve a failed write left behind.
+    if (scope == SCOPE_INCLUDED && (failed & S_VF)) w &= ~(unsigned)S_VF;
+    return w;
+}
+
+inline unsigned int published(gc_u32 domains) {
+    unsigned int s = 0;
+    if (domains & SERVICE_MUTATION_DOMAIN_GPU_OFFSET) s |= S_GPU;
+    if (domains & SERVICE_MUTATION_DOMAIN_MEM_OFFSET) s |= S_MEM;
+    if (domains & SERVICE_MUTATION_DOMAIN_POWER) s |= S_POWER;
+    if (domains & SERVICE_MUTATION_DOMAIN_VF_CURVE) s |= S_VF;
+    if (domains & SERVICE_MUTATION_DOMAIN_LOCK) s |= S_LOCK;
+    if (domains & SERVICE_MUTATION_DOMAIN_FAN) s |= S_FAN;
+    return s;
+}
+
+inline bool at_stock(const SimDaemonHost& h) {
+    const gc_sim::VirtualGpuDevice& g = gpu(h);
+    for (int i = 0; i < VF_NUM_POINTS; ++i) if (g.rawControlDelta[i]) return false;
+    return g.powerLimitMw == g.profile.powerDefaultMw && !g.scalarMemOffsetP0EffMHz &&
+           !g.scalarMemOffsetGlobalEffMHz && !g.scalarGpuOffsetP0MHz && !g.pinActive;
+}
+
+// Every failed setting x what happens next x every repair x request shape.
+// While anything is unconfirmed, a later resume writes nothing at all.
+inline int unverified_settings_matrix(SimDaemonHost& h) {
+    static const unsigned int failures[] = {S_GPU, S_MEM, S_POWER, S_LOCK};
+    static const unsigned int repairs[] = {S_GPU, S_MEM, S_POWER, S_LOCK, S_FAN};
+    int cases = 0, repaired = 0;
+    for (unsigned int failure : failures)
+    for (int event = EVENT_NONE; event <= EVENT_RESTART; ++event)
+    for (unsigned int repair : repairs)
+    for (int scope = SCOPE_LEGACY; scope <= SCOPE_REPLACE; ++scope) {
+        const bool graphics = repair == S_GPU || repair == S_LOCK;
+        const bool resetBaseline = graphics && scope == SCOPE_LEGACY;
+        const int where = 16400;
+        h.reset_all();
+        h.world.add_gpu(gc_sim::make_blackwell_gb205_profile(1), 44, 25);
+        if (!h.start_daemon()) return where;
+        DesiredSettings base = flatten_lock(h);
+        base.hasPowerLimit = true; base.powerLimitPct = 90;
+        base.hasMemOffset = true; base.memOffsetMHz = 125;
+        if (h.apply(base, nullptr, SERVICE_APPLY_ORIGIN_GUI, true).status != SERVICE_STATUS_OK) return where + 1;
+        unsigned int owned = S_LOCK | S_VF | S_POWER | S_MEM;
+
+        DesiredSettings bad = single_edit(h, failure);
+        if (failure == S_LOCK) bad.lockMHz -= 30u;
+        fail_writes(h, failure, true);
+        const ServiceResponse failed = h.apply(bad, nullptr, SERVICE_APPLY_ORIGIN_GUI, failure == S_LOCK);
+        fail_writes(h, failure, false);
+        if (failed.status == SERVICE_STATUS_OK || !h.ctl.stateUncertain) {
+            std::fprintf(stderr, "recovery matrix: failure=%u status=%u uncertain=%d: %s\n", failure,
+                         (unsigned)failed.status, h.ctl.stateUncertain ? 1 : 0, failed.message);
+            return where + 2;
+        }
+        const unsigned int failedSettings = failure == S_LOCK
+            ? (unsigned)(S_LOCK | S_VF | S_GPU) : failure;  // its baseline reset touches the offset too
+        unsigned int unconfirmed = failedSettings;
+        unsigned int uncertain = failedSettings;
+        if (event == EVENT_SUSPEND) {
+            h.world.suspend_for(30000ull, 30, true);
+            if (h.resume_restore().status == SERVICE_STATUS_OK || !at_stock(h)) return where + 3;
+            unconfirmed |= owned;
+            uncertain |= owned;
+        } else if (event == EVENT_RESTART) {
+            h.stop_daemon(false);
+            if (!h.start_daemon()) return where + 4;
+            unconfirmed = uncertain = S_ALL;
+            owned = 0;
+        }
+        if (published(h.get_snapshot().state.unverifiedDomains) != unconfirmed) return where + 5;
+
+        DesiredSettings fix = single_edit(h, repair);
+        set_scope(&fix, (Scope)scope);
+        const int before = gpu(h).totalHardwareWrites;
+        const ServiceResponse fixedUp = h.apply(fix, nullptr, SERVICE_APPLY_ORIGIN_GUI, resetBaseline);
+        // After a restart nobody owns the curve that is still on the GPU, so an
+        // offset may not be stacked on it.  Refusing must change nothing.
+        if (event == EVENT_RESTART && repair == S_GPU && scope == SCOPE_INCLUDED) {
+            if (fixedUp.status == SERVICE_STATUS_OK || gpu(h).totalHardwareWrites != before ||
+                published(fixedUp.state.unverifiedDomains) != unconfirmed) return where + 14;
+            if (h.reset_gpu().status != SERVICE_STATUS_OK || h.ctl.stateUncertain || !at_stock(h)) return where + 13;
+            h.stop_daemon(true);
+            ++cases;
+            continue;
+        }
+        if (fixedUp.status != SERVICE_STATUS_OK) {
+            std::fprintf(stderr, "recovery matrix: repair refused failure=%u event=%d repair=%u scope=%d: %s\n",
+                         failure, event, repair, scope, fixedUp.message);
+            return where + 6;
+        }
+        unconfirmed &= ~model_written(repair, (Scope)scope, resetBaseline, owned, uncertain);
+        const unsigned int now = published(fixedUp.state.unverifiedDomains);
+        if (now != unconfirmed || (h.ctl.stateUncertain != (unconfirmed != 0))) {
+            std::fprintf(stderr, "recovery matrix: failure=%u event=%d repair=%u scope=%d: "
+                         "unconfirmed=0x%x expected=0x%x\n", failure, event, repair, scope, now, unconfirmed);
+            return where + 7;
+        }
+        // The published reason names what is missing.
+        if (unconfirmed && !std::strstr(fixedUp.snapshot.health.detail, "not confirmed")) return where + 8;
+
+        h.world.suspend_for(30000ull, 30, true);
+        const int writes = gpu(h).totalHardwareWrites;
+        const ServiceResponse resumed = h.resume_restore();
+        if (unconfirmed) {
+            if (resumed.status == SERVICE_STATUS_OK || !at_stock(h) ||
+                gpu(h).totalHardwareWrites != writes) return where + 9;
+            // Not even a restart may forget it.
+            h.stop_daemon(false);
+            if (!h.start_daemon() || !h.ctl.stateUncertain || !at_stock(h)) return where + 10;
+        } else {
+            ++repaired;
+            if (resumed.status != SERVICE_STATUS_OK) return where + 11;
+            const DesiredSettings& a = h.ctl.activeDesired;
+            const unsigned int wantPower = a.hasPowerLimit
+                ? gpu(h).profile.powerDefaultMw / 100u * (unsigned)a.powerLimitPct : gpu(h).profile.powerDefaultMw;
+            if (gpu(h).powerLimitMw != wantPower ||
+                gpu(h).scalarMemOffsetP0EffMHz != (a.hasMemOffset ? a.memOffsetMHz * 2 : 0)) return where + 12;
+        }
+        if (h.reset_gpu().status != SERVICE_STATUS_OK || h.ctl.stateUncertain ||
+            h.get_snapshot().state.unverifiedDomains || !at_stock(h)) return where + 13;
+        h.stop_daemon(true);
+        ++cases;
+    }
+    // Both branches must have run, or the matrix proves nothing.
+    return cases == 180 && repaired >= 15 && repaired <= 150 ? 0 : 16415;
+}
+
+// A resume that could not reach the GPU loses the settings without a failed
+// write.  A partial Apply afterwards must not claim the rest is in place.
+inline int lost_settings_after_failed_resume(SimDaemonHost& h) {
+    h.reset_all();
+    h.world.add_gpu(gc_sim::make_blackwell_gb205_profile(1), 44, 25);
+    if (!h.start_daemon()) return 16420;
+    DesiredSettings base = flatten_lock(h);
+    base.hasPowerLimit = true; base.powerLimitPct = 90;
+    if (h.apply(base, nullptr, SERVICE_APPLY_ORIGIN_GUI, true).status != SERVICE_STATUS_OK) return 16421;
+    h.world.suspend_for(30000ull, 30, true);
+    h.world.gpus[0].gpuLost = true;
+    if (h.resume_restore().status == SERVICE_STATUS_OK) return 16422;
+    h.world.gpus[0].gpuLost = false;
+    if (h.ctl.stateUncertain) return 0;  // reached a write: covered by the matrix
+    if (published(h.get_snapshot().state.unverifiedDomains) != (S_LOCK | S_VF | S_POWER)) return 16423;
+    if (h.apply(single_edit(h, S_MEM)).status != SERVICE_STATUS_OK) return 16424;
+    if (!h.ctl.stateUncertain ||
+        published(h.get_snapshot().state.unverifiedDomains) != (S_LOCK | S_VF | S_POWER)) return 16425;
+    h.world.suspend_for(30000ull, 30, true);
+    if (h.resume_restore().status == SERVICE_STATUS_OK || !at_stock(h)) return 16426;
+    h.stop_daemon(true);
+    return 0;
+}
+
+// Two clients.  An editor's Apply is bound to the settings it was shown.
+inline int stale_editor_is_refused(SimDaemonHost& h) {
+    h.reset_all();
+    h.world.add_gpu(gc_sim::make_blackwell_gb205_profile(1), 44, 25);
+    if (!h.start_daemon()) return 16430;
+    if (h.apply(single_edit(h, S_POWER)).status != SERVICE_STATUS_OK) return 16431;
+    const gc_u64 seen = h.get_snapshot().state.controlRevision;
+    if (!seen || h.get_snapshot().state.controlRevision != seen) return 16432;
+    // Telemetry, temperature and time are not setting changes.
+    h.step_time(20000);
+    if (h.get_snapshot().state.controlRevision != seen) return 16433;
+    DesiredSettings other = make_base_desired();
+    other.hasPowerLimit = true; other.powerLimitPct = 92;
+    if (h.apply(other).status != SERVICE_STATUS_OK) return 16434;
+    if (h.get_snapshot().state.controlRevision == seen) return 16435;
+    DesiredSettings stale = single_edit(h, S_MEM);
+    stale.hasPowerLimit = true; stale.powerLimitPct = 95;
+    const int writes = gpu(h).totalHardwareWrites;
+    h.expectedControlRevision = seen;
+    const ServiceResponse refused = h.apply(stale);
+    h.expectedControlRevision = 0;
+    if (refused.status != SERVICE_STATUS_STALE_STATE || gpu(h).totalHardwareWrites != writes ||
+        gpu(h).powerLimitMw != 230000u || h.ctl.activeDesired.powerLimitPct != 92) return 16436;
+    h.expectedControlRevision = refused.state.controlRevision;
+    const bool ok = h.apply(single_edit(h, S_MEM)).status == SERVICE_STATUS_OK;
+    h.expectedControlRevision = 0;
+    if (!ok || gpu(h).powerLimitMw != 230000u || gpu(h).scalarMemOffsetP0EffMHz != 500) return 16437;
+    h.stop_daemon(true);
+    return 0;
+}
+
+}  // namespace recovery
+
+inline int run_suite_failure_recovery(SimDaemonHost& host) {
+    if (int rc = recovery::unrelated_edits_keep_hold(host)) return rc;
+    if (int rc = recovery::deliberate_choices_end_hold(host)) return rc;
+    if (int rc = recovery::unverified_settings_matrix(host)) return rc;
+    if (int rc = recovery::lost_settings_after_failed_resume(host)) return rc;
+    return recovery::stale_editor_is_refused(host);
+}
+
+}  // namespace linux_sim
+
+#endif  // !defined(_WIN32)
+#endif  // GREEN_CURVE_TESTS_LINUX_RECOVERY_SCENARIOS_H
