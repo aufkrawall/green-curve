@@ -28,6 +28,7 @@ static bool fake_capture(const LinuxGpuState* gpu, gc_u64 generation, gc_u32 dom
     output->fingerprint = hardware_capture_fingerprint(*output);
     return true;
 }
+static bool daemon_active_intent_on_served(LinuxGpuController& ctl) { return ctl.hasActiveDesired; }
 #define linux_backend_capture_current fake_capture
 #include "linux_daemon_capture.h"
 #undef linux_backend_capture_current

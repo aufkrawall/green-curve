@@ -190,7 +190,10 @@ int record_cases() {
 
 int wire_cases() {
     if (sizeof(ServiceVfTailFloor) != 16 ||
-        offsetof(ServiceSnapshot, vfTailFloor) + sizeof(ServiceVfTailFloor) != sizeof(ServiceSnapshot))
+        offsetof(ServiceSnapshot, liveSensors) + sizeof(ServiceLiveSensors) !=
+            offsetof(ServiceSnapshot, vfTailFloor) ||
+        offsetof(ServiceSnapshot, vfTailFloor) + sizeof(ServiceVfTailFloor) !=
+            offsetof(ServiceSnapshot, adapterSummaries))
         return 14650;
     VfTailFloor stored = {};
     vf_tail_floor_update(&stored, measure_log_case(), 0xABCD1234u, 1u, 2u);
@@ -220,7 +223,7 @@ int wire_cases() {
     bad.writtenKHz = SERVICE_VF_TAIL_FLOOR_WIRE_MIN_KHZ - 1;
     if (service_vf_tail_floor_wire_valid(&bad)) return 14654;
     if (service_vf_tail_floor_adopt(bad).valid) return 14655;
-    if (SERVICE_PROTOCOL_VERSION != 41) return 14656;
+    if (SERVICE_PROTOCOL_VERSION != 42) return 14656;
     return 0;
 }
 

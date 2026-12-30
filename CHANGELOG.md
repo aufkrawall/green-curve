@@ -29,7 +29,7 @@
 
 ## Unreleased
 
-Safer automatic restore after Windows or Linux stops unexpectedly, and clearer Windows service logs when the GPU driver stalls.
+Safer restore after unexpected shutdowns, clearer stall logs, and per-GPU routing and Linux saved state.
 
 ### Improved
 
@@ -49,6 +49,8 @@ Safer automatic restore after Windows or Linux stops unexpectedly, and clearer W
 - **Linux Apply and Reset:** a failure that could not be rolled back no longer reapplies settings at the next start.
 - **Linux setup:** install and uninstall no longer overlap, and uninstall removes all three systemd units. Needs `flock`.
 - **Linux TUI:** broken mouse or escape input can no longer block the keyboard or trigger Apply, a closed terminal exits cleanly, and invalid fan-curve edits are refused.
+- **Multi-GPU requests:** non-switching requests for another GPU are refused; only full state reads switch GPUs.
+- **Linux multi-GPU state:** saved settings stay with their GPU's UUID until that GPU is Reset.
 
 ### Changed
 
@@ -59,6 +61,10 @@ Safer automatic restore after Windows or Linux stops unexpectedly, and clearer W
 
 - **Background service:** hardened the service's internal synchronization objects and the permissions of its connection to the app.
 - **Windows service and installer:** pipe startup rejects squatted names, failed impersonation revert exits immediately, installer temp folders inherit admin-only ACLs, and post-update relaunch drops elevated tokens.
+
+### Compatibility notes
+
+Update app and service/daemon together (protocol v42).
 
 ## 0.34.0
 

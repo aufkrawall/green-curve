@@ -47,13 +47,22 @@ static NvmlClockOffsetReadback nvml_read_clock_offset(
     readback.offsetMHz = observed.control.value;
     readback.minMHz = observed.control.minimum;
     readback.maxMHz = observed.control.maximum;
+    if (domain == NVML_CLOCK_MEM && observed.control.valid &&
+        nvml_exact_clock_surface_available(g->nvml, NVML_CLOCK_MEM, observed.surface))
+        g->observedWritableMemSurfaces |= graphics_scalar_recovery_bit(observed.surface);
     if (readback.modernApi) g->offsetReadPstate = (int)nvml_configured_clock_offset_pstate();
     return readback;
 }
 
-static bool nvml_set_clock_offset_legacy(LinuxGpuState* g, unsigned int domain, int offsetMHz) {
+static bool nvml_set_clock_offset_legacy(LinuxGpuState* g, unsigned int domain, int offsetMHz,
+                                         unsigned int permittedMemMask = 0) {
     NvmlApi* a = &g->nvml;
-    if (a->setClockOffsets) {
+    const bool allowP0 = a->setClockOffsets != nullptr &&
+        (domain != NVML_CLOCK_MEM ||
+         (permittedMemMask
+             ? (permittedMemMask & (1u << CLOCK_OFFSET_SURFACE_P0)) != 0
+             : nvml_exact_clock_read(*a, g->nvmlDevice, NVML_CLOCK_MEM, CLOCK_OFFSET_SURFACE_P0).valid));
+    if (allowP0) {
         nvmlClockOffset_t info = {};
         info.version = nvmlClockOffset_v1;
         info.type = domain;
@@ -67,25 +76,34 @@ static bool nvml_set_clock_offset_legacy(LinuxGpuState* g, unsigned int domain, 
         lb_log("offset: write domain=%u pstate=P%u requested=%d display=%d "
                "via=setClockOffsets nvml=%d\n",
                domain, info.pstate, offsetMHz, displayMHz, (int)result);
+        if (domain == NVML_CLOCK_MEM && result != NVML_ERROR_NOT_SUPPORTED) {
+            g->memoryAttemptedSurfaces |= GRAPHICS_SCALAR_RECOVERY_P0;
+            g->memoryControlSurfaces |= GRAPHICS_SCALAR_RECOVERY_P0;
+        }
         if (result == NVML_SUCCESS) {
-            NvmlClockOffsetReadback verify =
-                nvml_read_clock_offset(g, domain);
+            if (domain == NVML_CLOCK_MEM) {
+                const auto verify = nvml_exact_clock_read(*a, g->nvmlDevice, NVML_CLOCK_MEM,
+                                                          CLOCK_OFFSET_SURFACE_P0);
+                if (!verify.valid) {
+                    lb_log("offset: verify domain=%u pstate=P%u requested=%d readback=unavailable\n",
+                           domain, info.pstate, offsetMHz);
+                    return false;
+                }
+                lb_log("offset: verify domain=%u pstate=P%u requested=%d readback=%d display=%d via=getClockOffsets\n",
+                       domain, info.pstate, offsetMHz, verify.value,
+                       nvml_mem_display_mhz_from_effective_mhz(verify.value));
+                return nvml_clock_offset_verified(domain, offsetMHz, verify.value, "setClockOffsets");
+            }
+            NvmlClockOffsetReadback verify = nvml_read_clock_offset(g, domain);
             if (!verify.offsetValid) {
-                lb_log("offset: verify domain=%u pstate=P%u requested=%d "
-                       "readback=unavailable\n",
+                lb_log("offset: verify domain=%u pstate=P%u requested=%d readback=unavailable\n",
                        domain, info.pstate, offsetMHz);
                 return false;
             }
-            int verifyDisplayMHz = domain == NVML_CLOCK_MEM
-                ? nvml_mem_display_mhz_from_effective_mhz(verify.offsetMHz)
-                : verify.offsetMHz;
-            lb_log("offset: verify domain=%u pstate=P%u requested=%d "
-                   "readback=%d display=%d via=%s\n",
-                   domain, info.pstate, offsetMHz, verify.offsetMHz,
-                   verifyDisplayMHz,
+            lb_log("offset: verify domain=%u pstate=P%u requested=%d readback=%d display=%d via=%s\n",
+                   domain, info.pstate, offsetMHz, verify.offsetMHz, verify.offsetMHz,
                    verify.modernApi ? "getClockOffsets" : "legacy");
-            return nvml_clock_offset_verified(
-                domain, offsetMHz, verify.offsetMHz, "setClockOffsets");
+            return nvml_clock_offset_verified(domain, offsetMHz, verify.offsetMHz, "setClockOffsets");
         }
     }
     if (domain == NVML_CLOCK_GRAPHICS && a->setGpcClkVfOffset) {
@@ -99,7 +117,11 @@ static bool nvml_set_clock_offset_legacy(LinuxGpuState* g, unsigned int domain, 
                nvml_clock_offset_verified(domain, offsetMHz, verify.value,
                                           "setGpcClkVfOffset");
     }
-    if (domain == NVML_CLOCK_MEM && a->setMemClkVfOffset) {
+    const bool allowGlobalMem = domain == NVML_CLOCK_MEM && a->setMemClkVfOffset != nullptr &&
+        (permittedMemMask == 0 || (permittedMemMask & (1u << CLOCK_OFFSET_SURFACE_GLOBAL)) != 0);
+    if (allowGlobalMem) {
+        g->memoryAttemptedSurfaces |= GRAPHICS_SCALAR_RECOVERY_GLOBAL;
+        g->memoryControlSurfaces |= GRAPHICS_SCALAR_RECOVERY_GLOBAL;
         if (a->setMemClkVfOffset(g->nvmlDevice, offsetMHz) != NVML_SUCCESS) return false;
         const auto verify = nvml_exact_clock_read(*a, g->nvmlDevice, domain, CLOCK_OFFSET_SURFACE_GLOBAL);
         lb_log("offset: write domain=%u pstate=global requested=%d display=%d "
@@ -108,9 +130,9 @@ static bool nvml_set_clock_offset_legacy(LinuxGpuState* g, unsigned int domain, 
                nvml_mem_display_mhz_from_effective_mhz(offsetMHz),
                verify.valid ? "" : "unavailable:",
                verify.value);
-        return !verify.valid ||
-               nvml_clock_offset_verified(domain, offsetMHz, verify.value,
-                                          "setMemClkVfOffset");
+        return (permittedMemMask == 0 && !verify.valid) ||
+               (verify.valid && nvml_clock_offset_verified(domain, offsetMHz, verify.value,
+                                                           "setMemClkVfOffset"));
     }
     return false;
 }
@@ -121,9 +143,21 @@ static bool nvml_set_clock_offset_legacy(LinuxGpuState* g, unsigned int domain, 
 static bool nvml_set_clock_offset(LinuxGpuState* g, unsigned int domain, int offsetMHz,
     gc_u32 exactSurface = CLOCK_OFFSET_SURFACE_UNSPECIFIED) {
     if (!g) return false;
-    if (!exactSurface) return nvml_set_clock_offset_legacy(g, domain, offsetMHz);
+    if (!exactSurface)
+        return nvml_set_clock_offset_legacy(g, domain, offsetMHz,
+            domain == NVML_CLOCK_MEM ? g->permittedApplyMemMask : 0u);
+    if (domain == NVML_CLOCK_MEM && g->permittedApplyMemMask != 0u &&
+        (g->permittedApplyMemMask & (1u << exactSurface)) == 0u) {
+        lb_log("offset: precise domain=%u surface=%u refused (outside permittedApplyMemMask=0x%x)\n",
+            domain, (unsigned)exactSurface, g->permittedApplyMemMask);
+        return false;
+    }
     const NvmlExactClockWrite r = nvml_exact_clock_write(g->nvml, g->nvmlDevice,
         domain, exactSurface, offsetMHz);
+    if (domain == NVML_CLOCK_MEM && r.attempted) {
+        g->memoryAttemptedSurfaces |= graphics_scalar_recovery_bit(exactSurface);
+        g->memoryControlSurfaces |= graphics_scalar_recovery_bit(exactSurface);
+    }
     lb_log("offset: precise domain=%u surface=%u requested=%d attempted=%d write=%d read=%d valid=%d actual=%d verified=%d\n",
         domain, (unsigned)exactSurface, offsetMHz, r.attempted ? 1 : 0,
         (int)r.writeStatus, (int)r.after.status, r.after.valid ? 1 : 0,

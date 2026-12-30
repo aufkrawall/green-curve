@@ -63,6 +63,29 @@ static inline bool linux_reset_preflight_domains_supported(
     return true;
 }
 
+static inline bool linux_reset_owned_domains_supported(
+    unsigned int ownedDomains, unsigned int availableMutationDomains,
+    int powerLimitDefaultmW) {
+    if (ownedDomains == 0) return false;
+    if ((availableMutationDomains & ownedDomains) != ownedDomains) return false;
+    if ((ownedDomains & SERVICE_MUTATION_DOMAIN_POWER) && powerLimitDefaultmW <= 0)
+        return false;
+    return true;
+}
+
+static inline unsigned int linux_reset_phases_for_owned_domains(
+    unsigned int ownedDomains) {
+    unsigned int phases = 0;
+    if (ownedDomains & SERVICE_MUTATION_DOMAIN_LOCK) phases |= LINUX_MUTATION_LOCK;
+    if (ownedDomains & SERVICE_MUTATION_DOMAIN_GPU_OFFSET) phases |= LINUX_MUTATION_GPU_OFFSET;
+    if (ownedDomains & SERVICE_MUTATION_DOMAIN_MEM_OFFSET) phases |= LINUX_MUTATION_MEM_OFFSET;
+    if (ownedDomains & SERVICE_MUTATION_DOMAIN_VF_CURVE) phases |= LINUX_MUTATION_CURVE;
+    if (ownedDomains & SERVICE_MUTATION_DOMAIN_FAN) phases |= LINUX_MUTATION_FAN;
+    if (ownedDomains & SERVICE_MUTATION_DOMAIN_POWER) phases |= LINUX_MUTATION_POWER;
+    phases |= linux_advanced_phases_for_available_domains(ownedDomains);
+    return phases;
+}
+
 static inline unsigned int linux_reset_phases_for_available_domains(
     unsigned int availableMutationDomains) {
     unsigned int phases = LINUX_MUTATION_LOCK | LINUX_MUTATION_GPU_OFFSET |
@@ -82,6 +105,7 @@ struct LinuxMutationResult {
     bool anyWrite;
     bool rollbackAttempted;
     bool rollbackSucceeded;
+    bool memoryReleased;
     unsigned int attemptedPhases;
     unsigned int completedPhases;
     unsigned int failedPhases;

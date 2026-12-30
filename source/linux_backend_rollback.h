@@ -21,6 +21,13 @@ bool linux_backend_restore_snapshot(LinuxGpuState* g, LinuxApplyCeilingTransacti
         gc_strlcpy(err, errSize, "rollback snapshot is invalid");
         return false;
     }
+    // A binding whose write identity was revoked or contradicted may address
+    // another card: nothing is rolled back onto it, and recovery state stays.
+    if (!linux_backend_confirm_write_identity(g, err, errSize)) {
+        if (err && !err[0])
+            gc_strlcpy(err, errSize, "rollback refused: the GPU binding is no longer proven");
+        return false;
+    }
     const unsigned int clockPhases = LINUX_MUTATION_RESET_BASELINE |
         LINUX_MUTATION_GPU_OFFSET | LINUX_MUTATION_CURVE |
         LINUX_MUTATION_LOCK | LINUX_MUTATION_LOCK_CEILING;
@@ -77,6 +84,24 @@ bool linux_backend_restore_snapshot(LinuxGpuState* g, LinuxApplyCeilingTransacti
             lb_log("graphics-offset: exact rollback surface is unavailable\n"); ok = false;
         } else ok &= nvml_set_clock_offset(g, NVML_CLOCK_GRAPHICS, snapshot->gpuOffsetMHz,
             snapshot->gpuOffsetExact ? snapshot->gpuOffsetSurface : 0);
+    } else if ((phaseMask & LINUX_MUTATION_GPU_OFFSET) &&
+               !snapshot->graphicsPreimage.validMask) {
+        lb_log("rollback: GPU offset preimage is unavailable\n");
+        ok = false;
+    }
+    if (phaseMask & LINUX_MUTATION_MEM_OFFSET) {
+        gc_u32 preimageBits = 0u;
+        if (snapshot->resetMemory.validMask & (1u << CLOCK_OFFSET_SURFACE_P0))
+            preimageBits |= GRAPHICS_SCALAR_RECOVERY_P0;
+        if (snapshot->resetMemory.validMask & (1u << CLOCK_OFFSET_SURFACE_GLOBAL))
+            preimageBits |= GRAPHICS_SCALAR_RECOVERY_GLOBAL;
+        if (!snapshot->resetMemory.validMask && snapshot->memOffsetValid && snapshot->memOffsetExact)
+            preimageBits |= graphics_scalar_recovery_bit(snapshot->memOffsetSurface);
+        if (g->memoryAttemptedSurfaces & ~preimageBits) {
+            lb_log("rollback: attempted memory surface(s) 0x%x lack captured preimage 0x%x\n",
+                   (unsigned)g->memoryAttemptedSurfaces, (unsigned)preimageBits);
+            ok = false;
+        }
     }
     if ((phaseMask & LINUX_MUTATION_MEM_OFFSET) && snapshot->resetMemory.validMask) {
         ok &= linux_write_reset_memory(g, snapshot->resetMemory);
@@ -93,6 +118,9 @@ bool linux_backend_restore_snapshot(LinuxGpuState* g, LinuxApplyCeilingTransacti
             ok = false;
         } else ok &= nvml_set_clock_offset(g, NVML_CLOCK_MEM, restoreEffectiveMHz,
             snapshot->memOffsetExact ? snapshot->memOffsetSurface : 0);
+    } else if (phaseMask & LINUX_MUTATION_MEM_OFFSET) {
+        lb_log("rollback: memory offset preimage is unavailable\n");
+        ok = false;
     }
     if (((baseline && (snapshot->availableMutationDomains &
                        SERVICE_MUTATION_DOMAIN_XBAR)) ||
@@ -101,6 +129,9 @@ bool linux_backend_restore_snapshot(LinuxGpuState* g, LinuxApplyCeilingTransacti
         ok &= linux_xbar_write_owned(g, snapshot->xbarOffsetKhz,
                                      snapshot->xbarMsvddOffsetUv,
                                      true, true);
+    } else if (phaseMask & LINUX_MUTATION_XBAR) {
+        lb_log("rollback: XBAR preimage is unavailable\n");
+        ok = false;
     }
     if (((baseline && (snapshot->availableMutationDomains &
                        SERVICE_MUTATION_DOMAIN_SYS_CLK)) ||
@@ -108,6 +139,9 @@ bool linux_backend_restore_snapshot(LinuxGpuState* g, LinuxApplyCeilingTransacti
         snapshot->sysClkValid) {
         ok &= linux_xbar_write_entry(g, XBAR_PINNED_SYS_ENTRY_INDEX,
                                      snapshot->sysClkOffsetKhz);
+    } else if (phaseMask & LINUX_MUTATION_SYS_CLK) {
+        lb_log("rollback: SYS_CLK preimage is unavailable\n");
+        ok = false;
     }
     if (((baseline && (snapshot->availableMutationDomains &
                        SERVICE_MUTATION_DOMAIN_VIDEO_CLK)) ||
@@ -115,37 +149,116 @@ bool linux_backend_restore_snapshot(LinuxGpuState* g, LinuxApplyCeilingTransacti
         snapshot->videoClkValid) {
         ok &= linux_xbar_write_entry(g, XBAR_PINNED_VIDEO_ENTRY_INDEX,
                                      snapshot->videoClkOffsetKhz);
+    } else if (phaseMask & LINUX_MUTATION_VIDEO_CLK) {
+        lb_log("rollback: VIDEO_CLK preimage is unavailable\n");
+        ok = false;
     }
-    if ((phaseMask & LINUX_MUTATION_POWER) && snapshot->powerValid && g->nvml.setPowerLimit) {
-        bool powerOk = g->nvml.setPowerLimit(g->nvmlDevice, snapshot->powerLimitmW) == NVML_SUCCESS;
-        if (powerOk) {
-            unsigned int currentmW = 0;
-            unsigned int defaultmW = 0;
-            powerOk = linux_read_power_limit_pair(g, &currentmW, &defaultmW) &&
-                      currentmW == snapshot->powerLimitmW;
-            g->powerLimitCurrentmW = currentmW > 0 ? (int)currentmW : 0;
-            g->powerLimitDefaultmW = defaultmW > 0 ? (int)defaultmW : 0;
+    if (phaseMask & LINUX_MUTATION_POWER) {
+        if (!snapshot->powerValid || !g->nvml.setPowerLimit) {
+            lb_log("rollback: power preimage or setter is unavailable\n");
+            ok = false;
+        } else {
+            bool powerOk = g->nvml.setPowerLimit(g->nvmlDevice, snapshot->powerLimitmW) == NVML_SUCCESS;
+            if (powerOk) {
+                unsigned int currentmW = 0;
+                unsigned int defaultmW = 0;
+                powerOk = linux_read_power_limit_pair(g, &currentmW, &defaultmW) &&
+                          currentmW == snapshot->powerLimitmW;
+                g->powerLimitCurrentmW = currentmW > 0 ? (int)currentmW : 0;
+                g->powerLimitDefaultmW = defaultmW > 0 ? (int)defaultmW : 0;
+            }
+            ok &= powerOk;
         }
-        ok &= powerOk;
     }
     // Baseline preparation itself writes the VF table, even when failure
     // prevents the later CURVE phase from starting.
     if ((baseline || (phaseMask & (LINUX_MUTATION_CURVE | LINUX_MUTATION_MEM_OFFSET))) && snapshot->curveValid) {
-        bool restoreMask[VF_NUM_POINTS] = {};
-        bool exactRestoreMask[VF_NUM_POINTS] = {};
-        int skippedUnavailable = 0;
-        (void)linux_vf_rollback_masks(g->curve, g->vfMask, snapshot->curveMask,
-            snapshot->curveOffsetsHz, snapshot->curveOffsetsExact,
-            restoreMask, exactRestoreMask, &skippedUnavailable);
-        if (skippedUnavailable > 0)
-            lb_log("rollback: skipped %d captured VF point(s) outside current editable vfMask\n",
-                   skippedUnavailable);
-        ok &= apply_curve_offsets_verified(g, snapshot->curveOffsets, restoreMask, 25,
-            snapshot->curveOffsetsExact ? snapshot->curveOffsetsHz : nullptr,
-            snapshot->curveOffsetsExact ? exactRestoreMask : nullptr);
+        bool curveTopologyOk = true;
+        if (snapshot->curveTopologyCaptured) {
+            if (!linux_rollback_refresh_vf(g)) {
+                lb_log("rollback: live VF snapshot unavailable before curve restore\n");
+                curveTopologyOk = false;
+            } else {
+                for (int i = 0; i < VF_NUM_POINTS; ++i) {
+                    const bool livePopulated = g->curve[i].freq_kHz != 0;
+                    if (livePopulated != snapshot->curvePopulated[i] ||
+                        (livePopulated && g->curve[i].volt_uV != snapshot->curveVoltages[i])) {
+                        lb_log("rollback: live VF topology changed before curve restore at point %d\n", i);
+                        curveTopologyOk = false;
+                        break;
+                    }
+                }
+            }
+        }
+        if (curveTopologyOk && (phaseMask & LINUX_MUTATION_MEM_OFFSET) && !baseline) {
+            for (int i = 0; i < VF_NUM_POINTS; ++i) {
+                if (g->curve[i].freq_kHz != 0 &&
+                    (g->vfMask[i / 8] & (1u << (i % 8))) != 0 &&
+                    !snapshot->curveMask[i]) {
+                    lb_log("rollback: live VF mask expanded beyond memory-reset preimage at point %d\n", i);
+                    curveTopologyOk = false;
+                    break;
+                }
+            }
+        }
+        if (!curveTopologyOk) {
+            ok = false;
+        } else {
+            bool restoreMask[VF_NUM_POINTS] = {};
+            bool exactRestoreMask[VF_NUM_POINTS] = {};
+            int skippedUnavailable = 0;
+            (void)linux_vf_rollback_masks(g->curve, g->vfMask, snapshot->curveMask,
+                snapshot->curveOffsetsHz, snapshot->curveOffsetsExact,
+                restoreMask, exactRestoreMask, &skippedUnavailable);
+            if (skippedUnavailable > 0)
+                lb_log("rollback: skipped %d captured VF point(s) outside current editable vfMask\n",
+                       skippedUnavailable);
+            ok &= apply_curve_offsets_verified(g, snapshot->curveOffsets, restoreMask, 25,
+                snapshot->curveOffsetsExact ? snapshot->curveOffsetsHz : nullptr,
+                snapshot->curveOffsetsExact ? exactRestoreMask : nullptr);
+            bool hasUnrestoredPoint = skippedUnavailable > 0;
+            for (int i = 0; !hasUnrestoredPoint && i < VF_NUM_POINTS; ++i) {
+                if ((snapshot->curvePopulated[i] || snapshot->curveMask[i]) && !restoreMask[i])
+                    hasUnrestoredPoint = true;
+            }
+            if ((phaseMask & LINUX_MUTATION_MEM_OFFSET) && !baseline && hasUnrestoredPoint) {
+                bool allUnrestoredOk = linux_rollback_refresh_vf(g);
+                for (int i = 0; allUnrestoredOk && i < VF_NUM_POINTS; ++i) {
+                    if (!(snapshot->curvePopulated[i] || snapshot->curveMask[i]) || restoreMask[i]) continue;
+                    allUnrestoredOk = g->curve[i].freq_kHz != 0 &&
+                        (!snapshot->curveTopologyCaptured || g->curve[i].volt_uV == snapshot->curveVoltages[i]) &&
+                        (snapshot->curveOffsetsExact
+                            ? (g->vfOffsetsHzValid && g->freqOffsetsHz[i] == snapshot->curveOffsetsHz[i])
+                            : (g->freqOffsets[i] == snapshot->curveOffsets[i]));
+                    if (!allUnrestoredOk)
+                        lb_log("rollback: non-restored VF point %d is not proven unchanged after memory rollback\n", i);
+                }
+                if (!allUnrestoredOk) ok = false;
+            }
+        }
+    } else if (baseline || (phaseMask & LINUX_MUTATION_CURVE)) {
+        lb_log("rollback: VF curve preimage is unavailable\n");
+        ok = false;
     }
-    if ((phaseMask & LINUX_MUTATION_FAN) && snapshot->fanValid) {
-        for (unsigned int i = 0; i < snapshot->fanCount; ++i) {
+    if (phaseMask & LINUX_MUTATION_FAN) {
+        if (snapshot->fanValid && snapshot->fanCount > 0) {
+            bool restoringManual = false;
+            for (unsigned int i = 0; i < snapshot->fanCount && i < MAX_GPU_FANS; ++i)
+                if (snapshot->fanPolicy[i] != NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW)
+                    restoringManual = true;
+            if (restoringManual && snapshot->fanCount > g->ownedFanCount)
+                g->ownedFanCount = snapshot->fanCount;
+        }
+        unsigned int liveFans = 0;
+        const bool fanCountConsistent = snapshot->fanValid && snapshot->fanCount > 0 &&
+            snapshot->fanCount >= g->ownedFanCount &&
+            g->nvml.getNumFans && g->nvml.getNumFans(g->nvmlDevice, &liveFans) == NVML_SUCCESS &&
+            liveFans > 0 && liveFans <= MAX_GPU_FANS && liveFans == snapshot->fanCount;
+        if (!fanCountConsistent) {
+            lb_log("rollback: fan preimage unavailable or count changed (valid=%d captured=%u live=%u owned=%u)\n",
+                   snapshot->fanValid ? 1 : 0, snapshot->fanCount, liveFans, g->ownedFanCount);
+            ok = false;
+        } else for (unsigned int i = 0; i < snapshot->fanCount; ++i) {
             bool fanOk = false;
             if (snapshot->fanPolicy[i] == NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW) {
                 if (g->nvml.setDefaultFanSpeed)
@@ -197,6 +310,10 @@ bool linux_backend_restore_snapshot(LinuxGpuState* g, LinuxApplyCeilingTransacti
     }
     if (!ok) gc_strlcpy(err, errSize, "one or more GPU rollback phases failed");
     linux_backend_refresh(g);
+    if (ok && (phaseMask & LINUX_MUTATION_MEM_OFFSET)) {
+        g->memoryControlSurfaces = snapshot->memoryControlSurfaces;
+        g->memoryAttemptedSurfaces = 0;
+    }
     if (ok && !g->graphicsRecovery.attempted) {
         g->graphicsRecovery.covered = snapshot->graphicsPreimage.covered;
         g->graphicsRecovery.uncertain = snapshot->graphicsPreimage.uncertain;

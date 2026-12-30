@@ -8,8 +8,9 @@ changed underneath them**:
 
 | File | Record | Current version | Frozen predecessor |
 |------|--------|-----------------|--------------------|
-| Linux `active.bin` | `LinuxDaemonStateRecord` (4816 B) | `LINUX_DAEMON_RECORD_VERSION = 11` | schema 7 (4808 B, v10), schema 6 (2472 B, v9), schema 5 (2440 B, v8), schema 4 (1280 B, v7), `LinuxDaemonStateRecordSchema3` (1184 B, versions 5-6), `LinuxDaemonStateRecordSchema2` (1176 B, version 4), `LinuxDaemonStateRecordSchema1` (1048 B, versions 2-3), `LinuxDaemonStateRecordSchema1V1` (1036 B, version 1) |
+| Linux `active.bin` | `LinuxDaemonStateRecord` (4816 B) | `LINUX_DAEMON_RECORD_VERSION = 12` | v11 pre-memory-surface (4816 B, zero `memoryControlSurfaces`), schema 7 (4808 B, v10), schema 6 (2472 B, v9), schema 5 (2440 B, v8), schema 4 (1280 B, v7), `LinuxDaemonStateRecordSchema3` (1184 B, versions 5-6), `LinuxDaemonStateRecordSchema2` (1176 B, version 4), `LinuxDaemonStateRecordSchema1` (1048 B, versions 2-3), `LinuxDaemonStateRecordSchema1V1` (1036 B, version 1) |
 | Linux `startup.bin` | `LinuxDaemonStartupRecord` (4864 B) | `LINUX_DAEMON_STARTUP_VERSION = 9` | schema 6 (2528 B, v8), schema 5 (2496 B, v7), schema 4 (1336 B, v6), `LinuxDaemonStartupRecordSchema3` (1240 B, versions 4-5), `LinuxDaemonStartupRecordSchema2` (1236 B, version 3), `LinuxDaemonStartupRecordSchema1` (1108 B, versions 1-2) |
+| Linux `fan-owned.bin` | `LinuxFanOwnershipMarker` (340 B) | `LINUX_FAN_OWNERSHIP_MARKER_VERSION = 3` | `LinuxFanOwnershipMarkerV2` (336 B, v2), `LinuxFanOwnershipMarkerV1` (56 B, v1) |
 | Windows restart snapshot | `ServiceRestartReapplySnapshot` (4688 B) | `SERVICE_ACTIVE_DESIRED_VERSION = 9u` | schema 4 (2352 B, v8), schema 3 (2320 B, v7), schema 2 (1160 B, v6), `ServiceRestartReapplySnapshotSchema1` (1032 B, version 5) |
 
 Every loader admitted a file only when its byte size equalled the **current**
@@ -290,6 +291,16 @@ the hardware-free fixtures. Native Linux files passed both the ordinary-user
 fixture and real root ownership path. ASan/UBSan, all-target compile checks and
 static analysis passed; disabling preparation fails case 9060. Physical GPU
 recovery remains unverified.
+
+## Several GPUs' journals in active.bin (2026-12-27)
+
+A file whose size is k > 1 times the current `LinuxDaemonStateRecord` is the
+per-GPU journal of a daemon that runs several GPUs (k records back to back).
+SIZE still selects the layout: `linux_daemon_state_set_entry_count()`. This
+daemon still writes one record; it reports such a file as
+`LINUX_DAEMON_STATE_MULTIPLE` and never replaces, removes or deletes it as an
+unknown layout. Which card a single journal belongs to, and when a write may
+replace it, is described in [multi-gpu.md](multi-gpu.md#per-gpu-daemon-journal-on-linux-2026-12-27).
 
 ## The rule
 

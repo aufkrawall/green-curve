@@ -13,7 +13,9 @@
 // takes it (service_runtime_lock_holder.h); ends with the enclosing block.
 ServiceRuntimeLockRoleScope pipeRequestLockRole(
     service_runtime_lock_role_for_command((unsigned int)request->command));
-switch (request->command) {
+if (!service_route_admits(request, response)) {
+    // A route to a GPU this service is not serving; refused and logged.
+} else switch (request->command) {
     case SERVICE_CMD_CAPTURE_CURRENT:
         service_handle_capture_request(request, response);
         break;
@@ -175,17 +177,26 @@ switch (request->command) {
             unlock_service_runtime();
             break;
         }
+        if (enforcePublishedGpuBinding) {
+            gc_u32 bindingStatus = SERVICE_STATUS_ERROR;
+            if (!service_check_published_gpu_binding_before_apply_locked(
+                    request, &publishedGpuBinding, &bindingStatus,
+                    result, sizeof(result))) {
+                response->status = bindingStatus;
+                StringCchCopyA(response->message, ARRAY_COUNT(response->message), result);
+                if (bindingStatus != SERVICE_STATUS_STALE_STATE) {
+                    populate_service_snapshot(&response->snapshot);
+                    service_copy_active_state_for_response(response);
+                }
+                unlock_service_runtime();
+                break;
+            }
+        }
         if (request->expectedControlFingerprint) {
-            GpuAdapterInfo publishedTarget{};
-            const bool bindingMatches = !enforcePublishedGpuBinding ||
-                (service_resolve_configured_gpu_target(&publishedGpuBinding, &publishedTarget,
-                    result, sizeof(result), true) &&
-                 hardware_capture_target_matches(publishedTarget, request->targetGpu));
-            if (!bindingMatches || !service_prepare_requested_gpu(request, false, result, sizeof(result)) ||
+            if (!service_prepare_requested_gpu(request, false, result, sizeof(result)) ||
                 !service_control_preconditions_match_locked(request, result, sizeof(result))) {
                 response->status = SERVICE_STATUS_STALE_STATE;
-                StringCchCopyA(response->message, ARRAY_COUNT(response->message),
-                    bindingMatches ? result : "Published profile GPU binding changed; capture and review again before Apply");
+                StringCchCopyA(response->message, ARRAY_COUNT(response->message), result);
                 unlock_service_runtime();
                 break;
             }
@@ -247,18 +258,8 @@ switch (request->command) {
                 break;
             }
         }
-        bool ok = true;
-        if (enforcePublishedGpuBinding && !request->expectedControlFingerprint) {
-            GpuAdapterInfo publishedTarget = {};
-            ok = service_resolve_configured_gpu_target(
-                &publishedGpuBinding, &publishedTarget,
-                result, sizeof(result));
-            if (ok) request->targetGpu = publishedTarget;
-        }
-        if (ok) {
-            ok = service_prepare_requested_gpu(request, false, result,
-                sizeof(result));
-        }
+        bool ok = service_prepare_requested_gpu(request, false, result,
+            sizeof(result));
         bool hadPreviousIntent = g_serviceHasActiveDesired;
         GpuAdapterInfo previousRestoreTarget =
             g_serviceActiveDesiredGpu;
@@ -393,6 +394,12 @@ switch (request->command) {
         if (!operation.execute()) {
             populate_service_snapshot(&response->snapshot);
             service_copy_active_state_for_response(response);
+            break;
+        }
+        if ((request->flags & SERVICE_REQUEST_FLAG_RESET_OWNED_ONLY) != 0) {
+            response->status = SERVICE_STATUS_ERROR;
+            StringCchCopyA(response->message, ARRAY_COUNT(response->message),
+                "Owned-control Reset is only supported on Linux");
             break;
         }
         char result[512] = {};

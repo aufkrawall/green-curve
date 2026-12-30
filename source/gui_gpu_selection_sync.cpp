@@ -15,6 +15,8 @@
 
 static bool g_guiSelectionChoicePending = false;
 static GpuAdapterInfo g_guiSelectionChoiceTarget = {};
+static bool g_guiSharedSlotSelectPending = false;
+static int g_guiSharedSlotSelectSlot = 0;
 static bool g_guiSelectionReconcilePending = false;
 static GpuSelectionAttemptKey g_guiSelectionLastRefused = {};
 
@@ -70,14 +72,123 @@ static const char* gui_gpu_selection_refusal_reason(
 // startup action that acts on the saved GPU waits instead of being refused
 // one sync before the service shows it.
 static bool gui_gpu_selection_switch_expected() {
-    if (g_guiSelectionChoicePending || g_guiSelectionReconcilePending)
+    if (g_guiSelectionChoicePending || g_guiSharedSlotSelectPending ||
+        g_guiSelectionReconcilePending)
         return true;
+    // Do not auto-reconcile back to per-user [gpu] while a published shared
+    // slot is loaded in the editor or while the shared-only policy restricts
+    // non-admin GPU selection.
+    if ((g_app.loadedSharedSlot >= 1 && !g_app.guiHasUserModifiedValues) ||
+        (g_app.restrictPolicyActive && !g_app.currentUserIsLocalAdmin))
+        return false;
     unsigned int saved = 0;
     const bool savedResolved = gui_gpu_selection_resolve_saved(&saved);
     const GpuSelectionAttemptKey key = gui_gpu_selection_attempt_key(saved);
     return gpu_selection_reconcile_decide(g_app.adapterCount, savedResolved,
         saved, g_app.selectedGpuIndex, &key, &g_guiSelectionLastRefused) ==
         GPU_SELECTION_RECONCILE_REQUEST;
+}
+
+static void gui_apply_loaded_shared_slot_to_editor(int slot,
+    const DesiredSettings* desired) {
+    if (!desired || slot < 1 || slot > CONFIG_NUM_SLOTS) return;
+    // Re-bind the editor draft cleanly to the newly shown READY GPU before
+    // marking dirty, so switching from a dirty draft on another GPU never
+    // leaves guiDraft.detached set and silently blocking Apply.
+    const bool ready = gui_service_model_ready(&g_app.guiServiceModel);
+    if (ready) {
+        gui_draft_bind_current_ready_state();
+        populate_edits();
+        gui_draft_capture_clean_projection();
+    }
+    // Load into the editor and mark dirty so Apply is enabled. We intentionally
+    // do NOT touch the user's selected_slot or per-user config — this is the
+    // admin's read-only profile loaded on demand.
+    populate_desired_into_gui(desired);
+    // Mark the editor as holding this admin shared slot (cleared by populate_*
+    // above, set here AFTER). A clean Apply sends it as an authoritative
+    // "apply shared slot N" so it works under the shared-only policy.
+    g_app.loadedSharedSlot = slot;
+    set_gui_state_dirty(true);
+    gui_draft_capture_desired(desired);
+    gui_editor_base_attach(desired, 0, "shared load");
+    populate_global_controls();
+    gui_pending_changes_refresh();
+    gui_set_editor_enabled(ready);
+    set_profile_status_text(
+        "Loaded shared profile %d into the editor. Click Apply to apply it; use Save to copy it into one of your own slots.",
+        slot);
+    invalidate_main_window();
+}
+
+static void gui_gpu_selection_request_shared_slot(int slot,
+    const GpuAdapterInfo* expectedTarget) {
+    if (slot < 1 || slot > CONFIG_NUM_SLOTS) return;
+    g_guiSharedSlotSelectPending = true;
+    g_guiSharedSlotSelectSlot = slot;
+    g_guiSelectionChoicePending = false;
+    g_guiSelectionReconcilePending = false;
+    gui_service_io_set_full_sync_target(expectedTarget, slot);
+    gui_mutation_advance_gpu_epoch("shared profile GPU selection", false);
+    gui_service_begin_full_sync("shared profile GPU selection");
+    set_profile_status_text("Selecting GPU for shared profile %d...", slot);
+}
+
+static void gui_gpu_selection_finish_shared_slot(
+    const GuiServiceIoCompletion* completion) {
+    const int slot = g_guiSharedSlotSelectSlot;
+    g_guiSharedSlotSelectPending = false;
+    g_guiSharedSlotSelectSlot = 0;
+    gui_service_io_set_full_sync_target(nullptr, 0);
+    const GpuAdapterInfo* shown = gui_gpu_selection_shown();
+    const bool requestedValid = completion && completion->requestedTarget.valid;
+    char bindErr[256] = {};
+    const bool targetAccepted = shown != nullptr &&
+        g_app.serviceSnapshotAuthoritative &&
+        (!requestedValid || gpu_selection_sync_accepted(
+            &completion->requestedTarget, shown, g_app.adapterCount)) &&
+        validate_published_shared_slot_gpu_for_client(
+            slot, bindErr, sizeof(bindErr));
+    if (targetAccepted) {
+        // Load the profile fresh against the newly shown GPU's live topology
+        // so VF points project onto the target card and any recent admin
+        // republish is picked up immediately.
+        char machinePath[MAX_PATH] = {};
+        char loadErr[256] = {};
+        DesiredSettings desired = {};
+        if (!resolve_machine_config_path(machinePath, sizeof(machinePath)) ||
+            !load_profile_from_config(machinePath, slot, &desired,
+                loadErr, sizeof(loadErr))) {
+            const char* errText = loadErr[0] ? loadErr
+                : "Failed to load the shared profile.";
+            write_error_report_log_for_user_failure("Shared profile load failed", errText);
+            set_profile_status_text("Shared profile %d could not be loaded: %s",
+                slot, errText);
+            gc_message_box(g_app.hMainWnd, errText, "Green Curve",
+                MB_OK | MB_ICONERROR);
+        } else {
+            gui_apply_loaded_shared_slot_to_editor(slot, &desired);
+            debug_log("gpu selection: shared slot %d selected nvapi=%u; loaded onto fresh READY snapshot\n",
+                slot, g_app.selectedGpuIndex);
+        }
+    } else {
+        const char* serviceReason = gui_gpu_selection_refusal_reason(completion);
+        const char* reason = (completion && completion->response.message[0] &&
+            strncmp(completion->response.message, "snapshot ", 9) != 0)
+            ? serviceReason
+            : (bindErr[0] ? bindErr : serviceReason);
+        debug_log("gpu selection: shared slot %d GPU selection refused; service shows nvapi=%u: %s\n",
+            slot, g_app.selectedGpuIndex, reason);
+        set_profile_status_text("Shared profile %d GPU was not selected: %s",
+            slot, reason);
+        char text[640] = {};
+        StringCchPrintfA(text, ARRAY_COUNT(text),
+            "Could not select the GPU bound to shared profile %d.\n\n%s",
+            slot, reason);
+        gc_message_box(g_app.hMainWnd, text, "Green Curve",
+            MB_OK | MB_ICONINFORMATION);
+    }
+    populate_gpu_selector();
 }
 
 static void gui_gpu_selection_choose(unsigned int index) {
@@ -110,6 +221,8 @@ static void gui_gpu_selection_choose(unsigned int index) {
     }
     g_guiSelectionChoicePending = true;
     g_guiSelectionChoiceTarget = g_app.adapters[index];
+    g_guiSharedSlotSelectPending = false;
+    g_guiSharedSlotSelectSlot = 0;
     g_guiSelectionReconcilePending = false;
     gui_service_io_set_full_sync_target(&g_guiSelectionChoiceTarget);
     gui_mutation_advance_gpu_epoch("GPU selector", false);
@@ -165,9 +278,21 @@ static void gui_gpu_selection_after_read(
         const GuiServicePhase phase = g_app.guiServiceModel.phase;
         const bool terminalNonReady = phase == GUI_SERVICE_DEGRADED ||
             phase == GUI_SERVICE_DEVICE_MISSING;
-        if (!terminalNonReady || !requested) return;
+        if (!terminalNonReady ||
+            (!requested && completion->requestedSharedSlot <= 0)) return;
         const char* reason = gui_gpu_selection_refusal_reason(completion);
-        if (g_guiSelectionChoicePending &&
+        if (g_guiSharedSlotSelectPending &&
+            completion->requestedSharedSlot == g_guiSharedSlotSelectSlot) {
+            const int slot = g_guiSharedSlotSelectSlot;
+            g_guiSharedSlotSelectPending = false;
+            g_guiSharedSlotSelectSlot = 0;
+            gui_service_io_set_full_sync_target(nullptr, 0);
+            debug_log("gpu selection: shared slot %d landed in non-READY phase=%u; clearing target (%s)\n",
+                slot, (unsigned int)phase, reason);
+            set_profile_status_text(
+                "Shared profile %d GPU is unavailable (%s).", slot, reason);
+            populate_gpu_selector();
+        } else if (g_guiSelectionChoicePending && requested &&
             requested->nvapiIndex == g_guiSelectionChoiceTarget.nvapiIndex &&
             gui_gpu_identity_equal(requested, &g_guiSelectionChoiceTarget)) {
             g_guiSelectionChoicePending = false;
@@ -178,7 +303,7 @@ static void gui_gpu_selection_after_read(
                 "GPU %u is unavailable (%s). Select another GPU to continue.",
                 requested->nvapiIndex, reason);
             populate_gpu_selector();
-        } else if (g_guiSelectionReconcilePending) {
+        } else if (g_guiSelectionReconcilePending && requested) {
             g_guiSelectionReconcilePending = false;
             gui_service_io_set_full_sync_target(nullptr);
             if (!gpu_selection_refusal_is_transient(reason))
@@ -191,6 +316,11 @@ static void gui_gpu_selection_after_read(
                 requested->nvapiIndex, reason);
             populate_gpu_selector();
         }
+        return;
+    }
+    if (g_guiSharedSlotSelectPending) {
+        if (completion->requestedSharedSlot == g_guiSharedSlotSelectSlot)
+            gui_gpu_selection_finish_shared_slot(completion);
         return;
     }
     if (g_guiSelectionChoicePending) {
@@ -227,6 +357,12 @@ static void gui_gpu_selection_after_read(
         populate_gpu_selector();
         return;
     }
+    // Do not auto-reconcile back to per-user [gpu] while a published shared
+    // slot is loaded in the editor or while the shared-only policy restricts
+    // non-admin GPU selection.
+    if ((g_app.loadedSharedSlot >= 1 && !g_app.guiHasUserModifiedValues) ||
+        (g_app.restrictPolicyActive && !g_app.currentUserIsLocalAdmin))
+        return;
     unsigned int saved = 0;
     const bool savedResolved = gui_gpu_selection_resolve_saved(&saved);
     const GpuSelectionAttemptKey key = gui_gpu_selection_attempt_key(saved);

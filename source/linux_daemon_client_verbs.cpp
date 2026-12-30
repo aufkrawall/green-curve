@@ -91,9 +91,12 @@ bool linux_daemon_reset_checked(const GpuAdapterInfo* target,
                                 const ServiceStateEnvelope* expected,
                                 ServiceResponse* response,
                                 char* result, size_t resultSize) {
+    const bool noVfTopology = expected &&
+        expected->topologySignature == 0 &&
+        (expected->validSections & SERVICE_STATE_SECTION_CURVE_TOPOLOGY) == 0;
     if (!target || !target->valid || !expected ||
         !expected->serviceInstanceId || !expected->gpuGeneration ||
-        !expected->topologySignature) {
+        (!expected->topologySignature && !noVfTopology)) {
         if (result) gc_strlcpy(result, resultSize,
             "Reset is not attached to a complete READY daemon/GPU/topology generation");
         return false;

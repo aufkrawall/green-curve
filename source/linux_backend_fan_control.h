@@ -30,6 +30,14 @@ FanFixedMaintenanceDecision linux_backend_fixed_fan_check(LinuxGpuState* g,
         return result;
     }
     if (fanCount > MAX_GPU_FANS) fanCount = MAX_GPU_FANS;
+    const unsigned int ownedFloor =
+        g->ownedFanCount > g->persistedOwnedFanCount
+            ? g->ownedFanCount : g->persistedOwnedFanCount;
+    if (ownedFloor > 0 && fanCount < ownedFloor) {
+        result.failure = true;
+        result.reason = "fan count below owned fan count";
+        return result;
+    }
     // Compare against the duty the write actually sets, after the driver-range
     // clamp, so a fan whose floor is above the request does not look drifted.
     int effective = fan_manual_effective_percent(requestedPercent, g->fanMinPct,
@@ -93,6 +101,10 @@ bool linux_backend_fans_are_auto(LinuxGpuState* g) {
     if (g->nvml.getNumFans(g->nvmlDevice, &fanCount) != NVML_SUCCESS ||
         fanCount == 0) return false;
     if (fanCount > MAX_GPU_FANS) fanCount = MAX_GPU_FANS;
+    const unsigned int ownedFloor =
+        g->ownedFanCount > g->persistedOwnedFanCount
+            ? g->ownedFanCount : g->persistedOwnedFanCount;
+    if (ownedFloor > 0 && fanCount < ownedFloor) return false;
     for (unsigned int fan = 0; fan < fanCount; ++fan) {
         unsigned int policy = 0;
         if (g->nvml.getFanControlPolicy(g->nvmlDevice, fan, &policy) !=

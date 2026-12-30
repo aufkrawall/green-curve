@@ -79,8 +79,18 @@ static int authoring_schema_cases() {
     frozen.desired.authoring.pointFrequencyHz[20]++;
     if (linux_daemon_state_record_widen_schema7(&record, &frozen) ||
         memcmp(&unchangedRecord, &record, sizeof(record))) return 9080;
-    record.recoveryReserved = 1; record.checksum = linux_daemon_record_checksum(&record);
+    // Invalid memoryControlSurfaces mask or v11 record with nonzero reserved slot is rejected.
+    record.memoryControlSurfaces = 4; record.checksum = linux_daemon_record_checksum(&record);
     if (linux_daemon_record_valid(&record)) return 9081;
+    LinuxDaemonStateRecord v11 = {};
+    linux_daemon_record_initialize(&v11, LINUX_DAEMON_RECORD_ACTIVE, &gpu, &d);
+    v11.version = LINUX_DAEMON_RECORD_PRE_MEMORY_SURFACE_VERSION;
+    v11.checksum = linux_daemon_record_checksum(&v11);
+    if (linux_daemon_record_valid(&v11) || !linux_daemon_record_upgrade_v11(&v11) ||
+        !linux_daemon_record_valid(&v11) || v11.memoryControlSurfaces != 0) return 9081;
+    v11.version = LINUX_DAEMON_RECORD_PRE_MEMORY_SURFACE_VERSION;
+    v11.memoryControlSurfaces = 1; v11.checksum = linux_daemon_record_checksum(&v11);
+    if (linux_daemon_record_upgrade_v11(&v11)) return 9081;
     LinuxDaemonStartupRecord startup{};
     linux_daemon_startup_initialize(&startup, SERVICE_STARTUP_POLICY_PROFILE, 2, "Exact", &gpu, &d);
     if (!linux_daemon_startup_valid(&startup) || !desired_settings_equal(&d, &startup.desired)) return 8672;

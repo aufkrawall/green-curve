@@ -1184,6 +1184,9 @@ int run_linux_nvml_lifetime_tests();
 int run_linux_daemon_commit_rollback_tests();
 int run_linux_curve_correction_runtime_tests();
 int run_linux_read_request_tests();
+int run_service_gpu_route_tests();
+int run_service_adapter_summary_tests();
+int run_linux_journal_owner_tests();
 // A polled ClkDomains reader logs a repeated refusal once
 // (tests/xbar_read_log_tests.cpp, 7730-7739).
 int run_xbar_read_log_tests();
@@ -3099,6 +3102,18 @@ static int run_all_tests(int argc, char** argv) {
         return capturedFailure;
     }
     if (int readFailure = run_linux_read_request_tests()) return readFailure;
+    if (int routeFailure = run_service_gpu_route_tests()) {
+        fprintf(stderr, "GPU route regression failed: %d\n", routeFailure);
+        return routeFailure;
+    }
+    if (int summaryFailure = run_service_adapter_summary_tests()) {
+        fprintf(stderr, "adapter summary regression failed: %d\n", summaryFailure);
+        return summaryFailure;
+    }
+    if (int journalFailure = run_linux_journal_owner_tests()) {
+        fprintf(stderr, "journal owner regression failed: %d\n", journalFailure);
+        return journalFailure;
+    }
     if (int xbarLogFailure = run_xbar_read_log_tests()) return xbarLogFailure;
     if (int repeatLogFailure = run_linux_repeat_log_tests()) return repeatLogFailure;
     if (int domainDumpFailure = run_clk_domain_dump_tests()) return domainDumpFailure;
@@ -5010,7 +5025,7 @@ static int run_all_tests(int argc, char** argv) {
     // Protocol-v13 request validation, mutation preconditions, and field layout.
     {
         if (SERVICE_PROTOCOL_MAGIC != 0x47535643u) return 80;
-        if (SERVICE_PROTOCOL_VERSION != 41) return 81;
+        if (SERVICE_PROTOCOL_VERSION != 42) return 81;
         // These are release gates, not incidental layout observations. A field
         // addition that changes a fixed-size IPC structure must bump the wire
         // version; otherwise mixed old/new peers pass the header handshake and
@@ -5018,8 +5033,8 @@ static int run_all_tests(int argc, char** argv) {
         if (sizeof(ServiceRequest) != 5096 ||
             sizeof(ControlState) != 188 ||
             sizeof(DesiredSettings) != 4488 ||
-            sizeof(ServiceSnapshot) != 4616 ||
-            sizeof(ServiceResponse) != 19744) return 4521;
+            sizeof(ServiceSnapshot) != 4936 ||
+            sizeof(ServiceResponse) != 20064) return 4521;
         if (offsetof(ServiceRequest, expectedServiceInstanceId) <=
             offsetof(ServiceRequest, operationId) ||
             offsetof(ServiceResponse, state) <=
@@ -14809,8 +14824,9 @@ static int run_all_tests_final() {
         validate_desired_settings_for_ipc(&roundTripped);
         if (!desired_settings_equal(&roundTripped, &edited)) return 1997;
 
-        // Offline refresh names only the slot. A refresh mapped against a GPU
-        // also carries its complete topology precondition. Both retain the binding.
+        // Offline refresh names the slot and optionally the card its binding
+        // must be. A refresh mapped against a GPU also carries its complete
+        // topology precondition. All retain the binding.
         ServiceRequest refresh = {};
         refresh.magic = SERVICE_PROTOCOL_MAGIC;
         refresh.version = SERVICE_PROTOCOL_VERSION;
@@ -14827,7 +14843,7 @@ static int run_all_tests_final() {
         if (validate_service_request_for_ipc(&refreshBadSlot)) return 2000;
         ServiceRequest refreshWithGpu = refresh;
         refreshWithGpu.targetGpu = boundGpu;
-        if (validate_service_request_for_ipc(&refreshWithGpu)) return 2001;
+        if (!validate_service_request_for_ipc(&refreshWithGpu)) return 2001;
         ServiceRequest attached = refreshWithGpu;
         attached.expectedServiceInstanceId = 5;
         attached.expectedGpuGeneration = 6;

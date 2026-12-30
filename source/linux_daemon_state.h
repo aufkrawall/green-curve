@@ -57,7 +57,8 @@ enum {
     // provenance, 0.26.0).  The layout GREW, which is why the version had to
     // move: see desired_settings_schema.h for why size, not version, now
     // selects the layout a loader decodes with.
-    LINUX_DAEMON_RECORD_VERSION = 11,
+    LINUX_DAEMON_RECORD_VERSION = 12,
+    LINUX_DAEMON_RECORD_PRE_MEMORY_SURFACE_VERSION = 11,
     LINUX_DAEMON_RECORD_PRE_GRAPHICS_RECOVERY_VERSION = 10,
     LINUX_DAEMON_RECORD_PRE_AUTHORING_VERSION = 9,
     LINUX_DAEMON_RECORD_PRE_PRECISE_SCALAR_VERSION = 8,
@@ -88,7 +89,7 @@ struct LinuxDaemonStateRecord {
     gc_u32 targetLocationRole; // GpuLocationRole, part of write authority
     LinuxGpuUuid targetUuid; // optional physical-device identity
     gc_u32 graphicsControlSurfaces;
-    gc_u32 recoveryReserved;
+    gc_u32 memoryControlSurfaces; // bitmask of written NVML memory surfaces (P0/GLOBAL)
     gc_u32 checksum;
 };
 
@@ -198,41 +199,33 @@ static inline gc_u32 linux_daemon_record_checksum(const LinuxDaemonStateRecord* 
 // REQUIRED silently stopped the boot apply of a lone GPU whose PCI bus moved.
 static const GpuLocationRole LINUX_DAEMON_LEGACY_LOCATION_ROLE = GPU_LOCATION_ROLE_UNRECORDED;
 
-static inline void linux_daemon_record_initialize(LinuxDaemonStateRecord* record,
-                                                  LinuxDaemonRecordState state,
-                                                  const GpuAdapterInfo* target,
-                                                  const DesiredSettings* desired,
-                                                  gc_u64 operationId = 0,
-                                                  gc_u32 operationState = SERVICE_OPERATION_NONE,
-                                                  GpuLocationRole role = GPU_LOCATION_ROLE_REQUIRED,
-                                                  const LinuxGpuUuid* uuid = nullptr,
-                                                  gc_u32 graphicsControlSurfaces = 0) {
+static inline void linux_daemon_record_initialize(LinuxDaemonStateRecord* record, LinuxDaemonRecordState state,
+    const GpuAdapterInfo* target, const DesiredSettings* desired, gc_u64 operationId = 0,
+    gc_u32 operationState = SERVICE_OPERATION_NONE, GpuLocationRole role = GPU_LOCATION_ROLE_REQUIRED,
+    const LinuxGpuUuid* uuid = nullptr, gc_u32 graphicsControlSurfaces = 0, gc_u32 memoryControlSurfaces = 0) {
     if (!record) return;
     memset(record, 0, sizeof(*record));
-    record->magic = LINUX_DAEMON_RECORD_MAGIC;
-    record->version = LINUX_DAEMON_RECORD_VERSION;
-    record->size = (gc_u32)sizeof(*record);
-    record->state = (gc_u32)state;
+    record->magic = LINUX_DAEMON_RECORD_MAGIC; record->version = LINUX_DAEMON_RECORD_VERSION;
+    record->size = (gc_u32)sizeof(*record); record->state = (gc_u32)state;
     if (target) record->targetGpu = *target;
     if (desired) record->desired = *desired;
-    record->operationId = operationId;
-    record->operationState = operationState;
+    record->operationId = operationId; record->operationState = operationState;
     record->targetLocationRole = (gc_u32)role;
     record->targetUuid = linux_gpu_uuid_retain(uuid, nullptr);
     record->graphicsControlSurfaces = graphicsControlSurfaces;
+    record->memoryControlSurfaces = memoryControlSurfaces;
     record->checksum = linux_daemon_record_checksum(record);
 }
 
 // Preserve the last durable intent and GPU binding when a failed operation
 // returns to an already uncertain state. Never promote it to ACTIVE.
-static inline LinuxDaemonStateRecord linux_daemon_record_as_uncertain(
-    const LinuxDaemonStateRecord* previous) {
+static inline LinuxDaemonStateRecord linux_daemon_record_as_uncertain(const LinuxDaemonStateRecord* previous) {
     LinuxDaemonStateRecord record = {};
     if (previous)
-        linux_daemon_record_initialize(&record, LINUX_DAEMON_RECORD_UNCERTAIN,
-            &previous->targetGpu, &previous->desired, previous->operationId,
-            previous->operationState, (GpuLocationRole)previous->targetLocationRole,
-            &previous->targetUuid, previous->graphicsControlSurfaces);
+        linux_daemon_record_initialize(&record, LINUX_DAEMON_RECORD_UNCERTAIN, &previous->targetGpu,
+            &previous->desired, previous->operationId, previous->operationState,
+            (GpuLocationRole)previous->targetLocationRole, &previous->targetUuid,
+            previous->graphicsControlSurfaces, previous->memoryControlSurfaces);
     return record;
 }
 
@@ -240,20 +233,29 @@ static inline LinuxDaemonStateRecord linux_daemon_record_as_uncertain(
 // version bytes the record carries: a stored pre-parity checksum was computed
 // over bytes that contained the old version, so it validates only before any
 // migration mutates the copy.
-static inline bool linux_daemon_record_valid_except_version(
-    const LinuxDaemonStateRecord* record) {
-    return record && record->magic == LINUX_DAEMON_RECORD_MAGIC &&
-           record->size == sizeof(*record) &&
-           record->state >= LINUX_DAEMON_RECORD_PREPARED &&
-           record->state <= LINUX_DAEMON_RECORD_UNCERTAIN &&
+static inline bool linux_daemon_record_valid_except_version(const LinuxDaemonStateRecord* record) {
+    return record && record->magic == LINUX_DAEMON_RECORD_MAGIC && record->size == sizeof(*record) &&
+           record->state >= LINUX_DAEMON_RECORD_PREPARED && record->state <= LINUX_DAEMON_RECORD_UNCERTAIN &&
            record->operationState <= SERVICE_OPERATION_OUTCOME_UNKNOWN &&
            desired_curve_intent_valid(&record->desired) && desired_scalar_intent_valid(&record->desired) &&
            desired_authoring_valid(&record->desired) &&
            desired_application_scope_valid(record->desired.applicationScope) &&
            record->targetLocationRole <= GPU_LOCATION_ROLE_REQUIRED &&
-           graphics_scalar_recovery_mask_valid(record->graphicsControlSurfaces) && !record->recoveryReserved &&
+           graphics_scalar_recovery_mask_valid(record->graphicsControlSurfaces) &&
+           graphics_scalar_recovery_mask_valid(record->memoryControlSurfaces) &&
            (!record->graphicsControlSurfaces || record->targetGpu.valid == 1) &&
+           (!record->memoryControlSurfaces || record->targetGpu.valid == 1) &&
            record->checksum == linux_daemon_record_checksum(record);
+}
+
+// v11 shares the 4816-byte layout with reserved zero bytes where v12 stores memoryControlSurfaces.
+static inline bool linux_daemon_record_upgrade_v11(LinuxDaemonStateRecord* record) {
+    if (!record || record->version != LINUX_DAEMON_RECORD_PRE_MEMORY_SURFACE_VERSION ||
+        record->memoryControlSurfaces != 0 || !linux_daemon_record_valid_except_version(record))
+        return false;
+    record->version = LINUX_DAEMON_RECORD_VERSION;
+    record->checksum = linux_daemon_record_checksum(record);
+    return true;
 }
 
 static inline bool linux_daemon_record_valid(const LinuxDaemonStateRecord* record) {
@@ -287,6 +289,7 @@ enum LinuxDaemonRecordGeneration : gc_u32 {
     LINUX_DAEMON_RECORD_GENERATION_SCHEMA5 = 7,
     LINUX_DAEMON_RECORD_GENERATION_SCHEMA6 = 8,
     LINUX_DAEMON_RECORD_GENERATION_SCHEMA7 = 9,
+    LINUX_DAEMON_RECORD_GENERATION_PRE_MEMORY_SURFACE = 10,
     LINUX_DAEMON_RECORD_GENERATION_PRE_TRUSTED_ROLE = 4, // current layout, version 5
 };
 
@@ -700,7 +703,12 @@ enum LinuxDaemonStateLoadResult {
     LINUX_DAEMON_STATE_LEGACY_REMOVED = 2,
     LINUX_DAEMON_STATE_INVALID_REMOVED = 3,
     LINUX_DAEMON_STATE_IO_ERROR = 4,
+    // The file holds the records of several GPUs (linux_daemon_state_set.h):
+    // kept intact, no single record to return; boot treats it as recovery.
+    LINUX_DAEMON_STATE_MULTIPLE = 5,
 };
+
+#include "linux_daemon_state_set.h"
 
 // Hold the protected state directory lock until all daemon cleanup is done.
 int linux_daemon_lock_instance(const char* statePath, char* err, size_t errSize);

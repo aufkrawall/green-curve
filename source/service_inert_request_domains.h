@@ -79,4 +79,25 @@ static inline gc_u32 service_snapshot_missing_mutation_domains(
     return missing;
 }
 
+// Hardware mutation domains a settled ACTIVE intent owns and must reset/verify
+// before releasing ownership on a limited-capability GPU. Respects the same
+// inert board-default power / Auto-fan-without-fan rules, while always
+// requiring FAN when a manual fan ownership marker is still committed.
+static inline gc_u32 service_owned_reset_domains(
+    const DesiredSettings* desired, bool fanMarkerCommitted,
+    bool fanKnownAbsent, bool powerKnownAbsent) {
+    gc_u32 owned = desired
+        ? (service_desired_mutation_domains(desired) & ~(gc_u32)SERVICE_MUTATION_DOMAIN_RESET_BASELINE)
+        : 0u;
+    if (desired && (owned & SERVICE_MUTATION_DOMAIN_POWER) && powerKnownAbsent &&
+        desired_power_request_is_board_default(*desired))
+        owned &= ~(gc_u32)SERVICE_MUTATION_DOMAIN_POWER;
+    if (desired && (owned & SERVICE_MUTATION_DOMAIN_FAN) && !fanMarkerCommitted &&
+        fanKnownAbsent &&
+        fan_request_effective_mode(desired->fanMode, desired->fanAuto != 0) == FAN_MODE_AUTO)
+        owned &= ~(gc_u32)SERVICE_MUTATION_DOMAIN_FAN;
+    if (fanMarkerCommitted) owned |= SERVICE_MUTATION_DOMAIN_FAN;
+    return owned;
+}
+
 #endif  // GREEN_CURVE_SERVICE_INERT_REQUEST_DOMAINS_H

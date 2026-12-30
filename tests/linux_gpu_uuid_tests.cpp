@@ -68,7 +68,11 @@ int run_linux_gpu_uuid_tests() {
         linux_gpu_uuid_valid(&empty)) return 7460;
     const LinuxGpuUuid upper = linux_gpu_uuid_parse("GPU-01234567-89AB-CDEF-0123-456789ABCDEF");
     const LinuxGpuUuid malformed = linux_gpu_uuid_parse("GPU-invalid");
-    if (strcmp(a.text, upper.text) || linux_gpu_uuid_valid(&malformed)) return 7461;
+    const LinuxGpuUuid nilParsed = linux_gpu_uuid_parse("GPU-00000000-0000-0000-0000-000000000000");
+    LinuxGpuUuid nilRaw = {};
+    memcpy(nilRaw.text, "GPU-00000000-0000-0000-0000-000000000000", 41);
+    if (strcmp(a.text, upper.text) || linux_gpu_uuid_valid(&malformed) ||
+        linux_gpu_uuid_valid(&nilParsed) || linux_gpu_uuid_valid(&nilRaw)) return 7461;
     const GpuAdapterInfo selected = adapter(7), moved[] = {adapter(6)};
     const LinuxGpuUuid live[] = {a};
     LinuxGpuUuidVerdict verdict;

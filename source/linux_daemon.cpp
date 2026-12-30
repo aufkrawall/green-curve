@@ -107,28 +107,8 @@ static pl_mutex g_lock;
 // The GPU this daemon binds is a LinuxGpuController owned by
 // daemon_run_owned(); every other function receives it as `ctl`.
 
-static bool persist_daemon_operation(gc_u64 operationId, gc_u32 state,
-    gc_u32 responseStatus, gc_u32 outcomeSeverity, const char* message) {
-    LinuxDaemonOperationRecord record = {};
-    linux_daemon_operation_initialize(&record, operationId, state,
-        responseStatus, outcomeSeverity, message);
-    char err[160] = {};
-    bool ok = linux_daemon_operation_store(GC_DAEMON_OPERATION_FILE,
-        &record, err, sizeof(err));
-    if (!ok) dlog("daemon operation: persistence failed: %s\n",
-        err[0] ? err : "unknown error");
-    return ok;
-}
-
 #include "linux_operation_runtime.h"
 #include "linux_daemon_lifecycle.h"
-
-static GpuLocationRole daemon_target_location_role(LinuxGpuController& ctl, const GpuAdapterInfo* target) {
-    if (ctl.hasActiveDesired && linux_gpu_identity_matches(target, &ctl.activeTarget) &&
-        ctl.activeTargetRole == GPU_LOCATION_ROLE_REQUIRED)
-        return GPU_LOCATION_ROLE_REQUIRED;
-    return linux_gpu_location_role_for_selection(target, ctl.gpu.adapters, ctl.gpu.adapterCount);
-}
 
 static bool store_daemon_record(LinuxGpuController& ctl, LinuxDaemonRecordState state,
                                 const GpuAdapterInfo* target,
@@ -137,17 +117,24 @@ static bool store_daemon_record(LinuxGpuController& ctl, LinuxDaemonRecordState 
                                 gc_u64 operationId = 0,
                                 gc_u32 operationState = SERVICE_OPERATION_NONE,
                                 GpuLocationRole role = GPU_LOCATION_ROLE_UNRECORDED,
-                                const LinuxGpuUuid* uuid = nullptr) {
+                                const LinuxGpuUuid* uuid = nullptr,
+                                gc_u32 preparedMemSurfaces = 0,
+                                bool clearActiveMemSurfaces = false) {
+    if (state == LINUX_DAEMON_RECORD_ACTIVE && !ctl.gpu.writeIdentityResolved) return false;  // never an unproven card
     if (role == GPU_LOCATION_ROLE_UNRECORDED)
-        role = daemon_target_location_role(ctl, target);
+        role = ctl.hasActiveDesired && linux_gpu_identity_matches(target, &ctl.activeTarget) &&
+            ctl.activeTargetRole == GPU_LOCATION_ROLE_REQUIRED
+            ? GPU_LOCATION_ROLE_REQUIRED : linux_gpu_selection_location_role(ctl.gpu, target);
     LinuxDaemonStateRecord record = {};
-    const LinuxGpuUuid* observed = linux_gpu_identity_matches(target, &ctl.gpu.selectedGpu)
-        ? linux_backend_selected_uuid(&ctl.gpu) : nullptr;
-    const LinuxGpuUuid binding = linux_gpu_uuid_retain(observed, uuid);
-    linux_daemon_record_initialize(&record, state, target, desired,
-        operationId, operationState, role, &binding,
+    const LinuxGpuUuid* seen = ctl.gpu.writeIdentityResolved && linux_gpu_identity_matches(target, &ctl.gpu.selectedGpu)
+        ? linux_backend_selected_uuid(&ctl.gpu) : nullptr;  // a revoked binding's read names no card
+    const LinuxGpuUuid binding = uuid ? *uuid : linux_gpu_uuid_retain(seen, nullptr);  // a pinned binding is kept
+    const gc_u32 memSurfaces = target && target->valid == 1
+        ? (state == LINUX_DAEMON_RECORD_ACTIVE && clearActiveMemSurfaces ? 0u
+           : (ctl.gpu.memoryControlSurfaces | (state == LINUX_DAEMON_RECORD_PREPARED ? preparedMemSurfaces : 0u))) : 0u;
+    linux_daemon_record_initialize(&record, state, target, desired, operationId, operationState, role, &binding,
         ctl.gpu.graphicsRecovery.covered | (state == LINUX_DAEMON_RECORD_PREPARED && desired
-            ? graphics_scalar_recovery_bit(desired_named_graphics_surface(*desired)) : 0u));
+            ? graphics_scalar_recovery_bit(desired_named_graphics_surface(*desired)) : 0u), memSurfaces);
     if (state == LINUX_DAEMON_RECORD_PREPARED)
         return graphics_scalar_operation_prepare(ctl.gpu.graphicsRecovery, record.graphicsControlSurfaces,
             [&] { return linux_daemon_state_store(GC_DAEMON_STATE_FILE, &record, err, errSize); });
@@ -160,7 +147,10 @@ static bool restore_committed_record(LinuxGpuController& ctl, bool rollbackOk,
                                      bool wasUncertain, bool hadPrevious,
                                      const GpuAdapterInfo* previousTarget,
                                      const DesiredSettings* previousDesired,
-                                     const LinuxDaemonStateRecord* uncertainRecord) {
+                                     const LinuxDaemonStateRecord* uncertainRecord,
+                                     const LinuxDaemonStateRecord* diskPreimage,
+                                     GpuLocationRole role = GPU_LOCATION_ROLE_UNRECORDED,
+                                     const LinuxGpuUuid* uuid = nullptr) {
     char err[256] = {};
     switch (linux_failed_operation_record(wasUncertain, hadPrevious, rollbackOk)) {
         case LINUX_FAILED_OPERATION_MARK_UNCERTAIN:
@@ -175,25 +165,42 @@ static bool restore_committed_record(LinuxGpuController& ctl, bool rollbackOk,
                      ok ? 1 : 0, err[0] ? ": " : "", err);
                 return ok;
             }
+            const GpuLocationRole keptRole = role != GPU_LOCATION_ROLE_UNRECORDED
+                ? role : (hadPrevious ? ctl.activeTargetRole : GPU_LOCATION_ROLE_UNRECORDED);
+            const LinuxGpuUuid* keptUuid = uuid ? uuid
+                : (hadPrevious ? &ctl.activeTargetUuid : nullptr);
             const bool ok = store_daemon_record(ctl, LINUX_DAEMON_RECORD_UNCERTAIN,
-                hadPrevious ? previousTarget : &ctl.gpu.selectedGpu, previousDesired,
-                err, sizeof(err), 0, SERVICE_OPERATION_NONE,
-                ctl.activeTargetRole, &ctl.activeTargetUuid);
+                hadPrevious ? previousTarget : &ctl.gpu.selectedGpu,
+                hadPrevious ? previousDesired : nullptr,
+                err, sizeof(err), 0, SERVICE_OPERATION_NONE, keptRole, keptUuid);
             dlog("daemon state: failed operation kept the uncertain record ok=%d%s%s\n",
                  ok ? 1 : 0, err[0] ? ": " : "", err);
             return ok;
         }
         case LINUX_FAILED_OPERATION_RESTORE_ACTIVE:
+            if (diskPreimage && diskPreimage->state == LINUX_DAEMON_RECORD_ACTIVE &&
+                linux_gpu_uuid_compatible(&diskPreimage->targetUuid, &ctl.activeTargetUuid) &&
+                (linux_gpu_identity_matches(&diskPreimage->targetGpu, previousTarget) ||
+                 (linux_gpu_uuid_valid(&ctl.activeTargetUuid) &&
+                  linux_gpu_uuid_valid(&diskPreimage->targetUuid))))
+                return linux_daemon_state_store(GC_DAEMON_STATE_FILE, diskPreimage, err, sizeof(err));
             return store_daemon_record(ctl, LINUX_DAEMON_RECORD_ACTIVE, previousTarget,
                                        previousDesired, err, sizeof(err), 0, SERVICE_OPERATION_NONE,
                                        ctl.activeTargetRole, &ctl.activeTargetUuid);
         case LINUX_FAILED_OPERATION_REMOVE_RECORD:
             break;
     }
+    if (diskPreimage) {  // policy "none", no intent in memory: put the replaced journal back intact
+        const bool ok = linux_daemon_state_store(GC_DAEMON_STATE_FILE, diskPreimage, err, sizeof(err));
+        dlog("daemon state: failed operation restored the journal it replaced ok=%d state=%u%s%s\n",
+             ok ? 1 : 0, diskPreimage->state, err[0] ? ": " : "", err);
+        return ok;
+    }
     return linux_daemon_state_remove(GC_DAEMON_STATE_FILE, err, sizeof(err));
 }
 
 #include "linux_daemon_record_recovery.h"
+#include "linux_daemon_journal.h"
 // The fan ownership marker and once-per-crash startup handback.  Before the
 // unattended-write path below, which records ownership through it.
 #include "linux_fan_ownership.h"
@@ -232,6 +239,10 @@ static void handle_request(LinuxGpuController& ctl, const ServiceRequest* wireRe
         validate_service_request_for_ipc(&validatedRequest);
 
     pl_mutex_lock(&g_lock);
+    linux_controller_expire_session_uuids(ctl);  // no handler sees an older session's UUIDs
+    const gc_u64 reqGen = ctl.gpuGeneration;
+    const bool reqResolved = ctl.gpu.writeIdentityResolved;
+    const LinuxGpuUuid reqUuid = linux_gpu_uuid_retain(linux_backend_selected_uuid(&ctl.gpu), nullptr);
     if (!protocolMatches) {
         resp->status = SERVICE_STATUS_VERSION_MISMATCH;
         gc_strlcpy(resp->message, sizeof(resp->message), "protocol version mismatch");
@@ -258,11 +269,13 @@ static void handle_request(LinuxGpuController& ctl, const ServiceRequest* wireRe
              (unsigned long long)req->expectedServiceInstanceId,
              (unsigned long long)req->expectedGpuGeneration,
              (unsigned long long)req->expectedTopologySignature, reason);
-    } else if ((req->command == SERVICE_CMD_APPLY ||
-                req->command == SERVICE_CMD_RESET) &&
-               (!daemon_control_preconditions_match(ctl, req, resp) ||
-                !mutation_preconditions_match(ctl, req, resp))) {
-        // State and message were filled by the fail-closed precondition gate.
+    } else if (((req->command == SERVICE_CMD_APPLY ||
+                 req->command == SERVICE_CMD_RESET) &&
+                (!daemon_control_preconditions_match(ctl, req, resp) ||
+                 !mutation_preconditions_match(ctl, req, resp))) ||
+               !daemon_route_admits(ctl, req, resp)) {
+        // State and message were filled by the fail-closed precondition gate,
+        // or by the route gate for a GPU this daemon is not serving.
     } else switch (req->command) {
         case SERVICE_CMD_PING:
             resp->status = SERVICE_STATUS_OK;
@@ -273,7 +286,16 @@ static void handle_request(LinuxGpuController& ctl, const ServiceRequest* wireRe
             if (!ctl.gpuReady && !req->targetGpu.valid)
                 daemon_retry_backend_for_read(ctl,
                     (req->flags & SERVICE_REQUEST_FLAG_INTERACTIVE) != 0);
-            if (req->targetGpu.valid) {
+            // Only the full state read moves the daemon; a routed telemetry
+            // read already addresses the served GPU (daemon_route_admits).
+            if (req->command == SERVICE_CMD_GET_SNAPSHOT &&
+                (req->flags & SERVICE_REQUEST_FLAG_SHARED_SLOT) != 0) {
+                resp->status = SERVICE_STATUS_ERROR;
+                gc_strlcpy(resp->message, sizeof(resp->message),
+                    "shared-slot GPU selection is not supported on Linux");
+                break;
+            }
+            if (req->targetGpu.valid && req->command == SERVICE_CMD_GET_SNAPSHOT) {
                 char targetErr[256] = {};
                 if (!select_request_gpu(ctl, req, targetErr, sizeof(targetErr))) {
                     resp->status = SERVICE_STATUS_ERROR;
@@ -281,9 +303,12 @@ static void handle_request(LinuxGpuController& ctl, const ServiceRequest* wireRe
                     break;
                 }
             }
-            if (ctl.gpuReady) linux_backend_refresh(&ctl.gpu);
+            if (req->command == SERVICE_CMD_GET_SNAPSHOT &&
+                (req->flags & SERVICE_REQUEST_FLAG_INTERACTIVE) != 0 && ctl.gpuReady)
+                daemon_refresh_incomplete_inventory(ctl);
+            if (ctl.gpuReady) daemon_refresh_gpu(ctl);
             populate_snapshot(ctl, &resp->snapshot, &resp->controlState);
-            if (ctl.hasActiveDesired) resp->desired = ctl.activeDesired;
+            if (daemon_active_intent_on_served(ctl)) resp->desired = ctl.activeDesired;
             resp->status = SERVICE_STATUS_OK;
             break;
 #include "linux_daemon_read_switch.h"
@@ -295,31 +320,10 @@ static void handle_request(LinuxGpuController& ctl, const ServiceRequest* wireRe
         case SERVICE_CMD_REFRESH_STARTUP_PROFILE:
             daemon_handle_startup_policy_command(ctl, req, resp);
             break;
-        case SERVICE_CMD_GET_OPERATION_RESULT: {
-            resp->operationId = req->operationId;
-            const ServiceOperationRecord* record = service_operation_find(
-                &ctl.operationTracker, req->operationId);
-            if (!record) {
-                resp->status = SERVICE_STATUS_ERROR;
-                resp->operationState = SERVICE_OPERATION_OUTCOME_UNKNOWN;
-                gc_strlcpy(resp->message, sizeof(resp->message),
-                    "operation outcome is unknown to this daemon generation");
-            } else {
-                resp->status = record->responseStatus;
-                resp->operationState = record->state;
-                resp->outcomeSeverity = record->outcomeSeverity;
-                gc_strlcpy(resp->message, sizeof(resp->message),
-                    record->message[0] ? record->message :
-                    "operation result available");
-            }
-            if (ctl.hasActiveDesired) resp->desired = ctl.activeDesired;
-            populate_snapshot(ctl, &resp->snapshot, &resp->controlState);
-            break;
-        }
         case SERVICE_CMD_APPLY: {
             LinuxOperationRequestGuard operation(ctl.operationTracker, req, resp, "apply");
             if (!operation.execute()) {
-                if (ctl.hasActiveDesired) resp->desired = ctl.activeDesired;
+                if (daemon_active_intent_on_served(ctl)) resp->desired = ctl.activeDesired;
                 populate_snapshot(ctl, &resp->snapshot, &resp->controlState);
                 break;
             }
@@ -330,120 +334,111 @@ static void handle_request(LinuxGpuController& ctl, const ServiceRequest* wireRe
                 gc_strlcpy(resp->message, sizeof(resp->message), "GPU backend not initialized");
                 break;
             }
-            char targetErr[256] = {};
-            if (!select_request_gpu(ctl, req, targetErr, sizeof(targetErr))) {
-                resp->status = SERVICE_STATUS_ERROR;
-                gc_strlcpy(resp->message, sizeof(resp->message), targetErr);
-                break;
-            }
+            if (!select_mutation_gpu(ctl, req, resp) ||
+                !daemon_control_preconditions_match(ctl, req, resp)) break;
             DesiredSettings d = req->desired;
             validate_desired_settings_for_ipc(&d);
-            if (d.applicationScope == DESIRED_SCOPE_LEGACY && d.hasLock && d.lockMode == LOCK_MODE_NONE) {
-                resp->status = SERVICE_STATUS_ERROR;
-                gc_strlcpy(resp->message, sizeof(resp->message),
-                    "lock mode is required when a VF lock is enabled");
-                dlog("daemon apply: rejected enabled lock without a mode\n");
-                break;
-            }
-            if (d.hasFan && d.fanMode == FAN_MODE_CURVE) {
-                fan_curve_normalize(&d.fanCurve);
-                char fanValidation[160] = {};
-                if (!fan_curve_validate(&d.fanCurve, fanValidation,
-                        sizeof(fanValidation))) {
-                    resp->status = SERVICE_STATUS_ERROR;
-                    gc_snprintf(resp->message, sizeof(resp->message),
-                        "fan curve rejected at daemon boundary: %s",
-                        fanValidation[0] ? fanValidation : "invalid curve");
-                    break;
-                }
-            }
-            bool hadPrevious = ctl.hasActiveDesired;
+            if (!daemon_validate_apply_desired(&d, resp)) break;
+            const bool hadPrevious = daemon_active_intent_on_served(ctl);
             const bool wasUncertain = ctl.stateUncertain;
-            DesiredSettings previousDesired = ctl.activeDesired;
-            GpuAdapterInfo previousTarget = ctl.activeTarget;
-            const GpuLocationRole committedRole = linux_gpu_location_role_for_selection(
-                &ctl.gpu.selectedGpu, ctl.gpu.adapters, ctl.gpu.adapterCount);
+            DesiredSettings previousDesired = hadPrevious ? ctl.activeDesired : DesiredSettings{};
+            GpuAdapterInfo previousTarget = hadPrevious ? ctl.activeTarget : GpuAdapterInfo{};
+            LinuxJournalPin journal = {};
+            const LinuxDaemonStateRecord* journalPreimage = nullptr;
+            LinuxGpuUuid learned = {};
+            if (!daemon_journal_prepare_write(ctl, LINUX_JOURNAL_WRITE_APPLY, hadPrevious,
+                    &ctl.activeTargetUuid, &journal, &journalPreimage, &learned, resp)) break;
+            DesiredSettings diskPrevious = {};
+            const DesiredSettings* effectivePrevious = daemon_effective_apply_previous(
+                ctl, hadPrevious, &previousDesired, journal, &diskPrevious);
+            if (journal.present && journal.owner == LINUX_JOURNAL_OWNER_SERVED)
+                ctl.gpu.memoryControlSurfaces |= journal.record.memoryControlSurfaces;
             DesiredSettings committedDesired{};
-            if (!daemon_prepare_apply_ownership(ctl, hadPrevious ? &previousDesired : nullptr,
-                    &d, &committedDesired, targetErr, sizeof(targetErr))) {
-                resp->status = SERVICE_STATUS_ERROR;
-                gc_strlcpy(resp->message, sizeof(resp->message), targetErr);
-                break;
-            }
+            if (!daemon_prepare_explicit_apply_ownership(ctl, req, effectivePrevious, &d, &committedDesired, resp)) break;
+            const GpuLocationRole committedRole = linux_gpu_selection_location_role(ctl.gpu, &ctl.gpu.selectedGpu);
+            const LinuxGpuUuid* learnedUuid = &learned;
+            ScopedLinuxTransactionUuid transactionUuid(&ctl.gpu, learnedUuid);
+            daemon_fan_ownership_restore_count(ctl);
+            const LinuxFanMarkerSnapshot prevFanMarker = daemon_fan_ownership_snapshot_marker(ctl);
             LinuxHardwareSnapshot before = {};
             char stateErr[256] = {};
             GraphicsScalarOperation graphicsOperation(ctl.gpu.graphicsRecovery);
             LinuxDaemonStateRecord uncertainRecord = {};
             bool capturedUncertain = false;
-            if (!capture_uncertain_record(ctl, wasUncertain, &uncertainRecord,
-                                          &capturedUncertain, stateErr, sizeof(stateErr)) ||
+            if (!capture_uncertain_record(ctl, wasUncertain, &uncertainRecord, &capturedUncertain, stateErr, sizeof(stateErr)) ||
                 !daemon_fan_ownership_allows_selected_write(ctl, stateErr, sizeof(stateErr)) ||
-                !linux_backend_capture_apply_snapshot(&ctl.gpu, &d, &before, stateErr, sizeof(stateErr),
-                                                      hadPrevious ? &previousDesired : nullptr, &committedDesired) ||
-                !daemon_fan_ownership_ensure_before_write(ctl, &committedDesired,
-                                                          stateErr, sizeof(stateErr)) ||
+                !linux_backend_capture_apply_snapshot(&ctl.gpu, &d, &before, stateErr, sizeof(stateErr), effectivePrevious, &committedDesired) ||
+                !daemon_fan_ownership_can_release_on_apply(ctl, &d, &committedDesired, &before, stateErr, sizeof(stateErr)) ||
+                !daemon_fan_ownership_ensure_before_write(ctl, &committedDesired, stateErr, sizeof(stateErr), learnedUuid, before.fanCountReported ? before.fanCount : 0u) ||
                 !daemon_boot_end_note_write(ctl, "explicit apply", stateErr, sizeof(stateErr)) ||
-                !store_daemon_record(ctl, LINUX_DAEMON_RECORD_PREPARED, &ctl.gpu.selectedGpu,
-                                     &committedDesired, stateErr, sizeof(stateErr),
-                                     req->operationId, SERVICE_OPERATION_IN_PROGRESS, committedRole)) {
+                !store_daemon_record(ctl, LINUX_DAEMON_RECORD_PREPARED, &ctl.gpu.selectedGpu, &committedDesired,
+                    stateErr, sizeof(stateErr), req->operationId, SERVICE_OPERATION_IN_PROGRESS,
+                    committedRole, learnedUuid, nvml_reset_memory_surfaces_mask(before.resetMemory.validMask))) {
+                char revErr[128] = {};
+                const bool revOk = daemon_fan_ownership_revert_unwritten(ctl, prevFanMarker, revErr, sizeof(revErr));
                 resp->status = SERVICE_STATUS_ERROR;
-                gc_snprintf(resp->message, sizeof(resp->message),
-                            "Apply aborted before hardware write: %s", stateErr);
+                gc_snprintf(resp->message, sizeof(resp->message), "Apply aborted before hardware write: %s%s%s",
+                    stateErr, revOk ? "" : "; fan marker cleanup failed: ", revOk ? "" : revErr);
                 break;
             }
-            // One ceiling transaction for the apply and any rollback of it.
             LinuxApplyCeilingTransaction ceiling = {};
             LinuxMutationResult mutation = linux_backend_apply(&ctl.gpu, ceiling, &d,
-                hadPrevious ? &previousDesired : nullptr, &committedDesired,
-                resp->message, sizeof(resp->message));
+                effectivePrevious, &committedDesired, resp->message, sizeof(resp->message), &before);
+            const bool hasOwned = service_scoped_has_owned_intent(committedDesired);
+            const bool keepRecovery = (!mutation.memoryReleased && ctl.gpu.memoryControlSurfaces != 0u) ||
+                ctl.gpu.graphicsRecovery.covered != 0u;
             bool committed = false;
             if (mutation.success) {
-                committed = service_scoped_has_owned_intent(committedDesired)
-                    ? store_daemon_record(ctl, LINUX_DAEMON_RECORD_ACTIVE,
-                    &ctl.gpu.selectedGpu, &committedDesired,
-                    stateErr, sizeof(stateErr),
-                    req->operationId, SERVICE_OPERATION_SUCCEEDED, committedRole)
-                    : linux_daemon_state_remove(GC_DAEMON_STATE_FILE, stateErr, sizeof(stateErr));
-                if (!committed) {
-                    char rollbackErr[256] = {};
-                    bool rollbackOk = linux_backend_restore_snapshot(&ctl.gpu, ceiling, &before,
-                        mutation.attemptedPhases, rollbackErr, sizeof(rollbackErr));
-                    const bool recordOk = settle_failed_operation_record(ctl, "apply", rollbackOk,
-                        wasUncertain, hadPrevious, &previousTarget, &previousDesired,
-                        capturedUncertain ? &uncertainRecord : nullptr, &committedDesired);
-                    if (linux_failed_operation_leaves_uncertain(wasUncertain, rollbackOk, recordOk))
-                        daemon_enter_uncertain_state(ctl, "apply persistence failed");
-                    gc_snprintf(resp->message, sizeof(resp->message),
-                        "Apply persistence failed; hardware rollback %s",
-                        rollbackOk ? "succeeded" : "is uncertain");
-                }
-            } else if (mutation.rollbackSucceeded || !mutation.anyWrite) {
-                if (!settle_failed_operation_record(ctl, "apply", true,
-                        wasUncertain, hadPrevious, &previousTarget, &previousDesired,
-                        capturedUncertain ? &uncertainRecord : nullptr, &committedDesired))
+                const bool identityOk = linux_backend_confirm_write_identity(&ctl.gpu, stateErr, sizeof(stateErr));
+                if (!identityOk) dlog("daemon apply: commit refused after write: %s\n", stateErr);
+                committed = identityOk && ((hasOwned || keepRecovery)
+                    ? store_daemon_record(ctl, hasOwned ? LINUX_DAEMON_RECORD_ACTIVE : LINUX_DAEMON_RECORD_UNCERTAIN,
+                        &ctl.gpu.selectedGpu, &committedDesired, stateErr, sizeof(stateErr), req->operationId,
+                        SERVICE_OPERATION_SUCCEEDED, committedRole, learnedUuid, 0u, mutation.memoryReleased)
+                    : linux_daemon_state_remove(GC_DAEMON_STATE_FILE, stateErr, sizeof(stateErr)));
+            }
+            if (!mutation.success && !(mutation.attemptedPhases & LINUX_MUTATION_FAN) &&
+                !daemon_fan_ownership_revert_unwritten(ctl, prevFanMarker, stateErr, sizeof(stateErr))) {
+                const size_t n = strlen(resp->message);
+                gc_snprintf(resp->message + n, sizeof(resp->message) - n, "; fan marker cleanup failed: %s", stateErr);
+            }
+            if (mutation.success && !committed) {
+                char rollbackErr[256] = {};
+                bool rollbackOk = linux_backend_restore_snapshot(&ctl.gpu, ceiling, &before,
+                    mutation.attemptedPhases, rollbackErr, sizeof(rollbackErr));
+                const bool recordOk = settle_failed_operation_record(ctl, "apply", rollbackOk, wasUncertain,
+                    hadPrevious, &previousTarget, &previousDesired, capturedUncertain ? &uncertainRecord : nullptr,
+                    &committedDesired, journalPreimage, committedRole, learnedUuid);
+                if (linux_failed_operation_leaves_uncertain(wasUncertain, rollbackOk, recordOk))
+                    daemon_enter_uncertain_state(ctl, "apply persistence failed");
+                gc_snprintf(resp->message, sizeof(resp->message), "Apply persistence failed; hardware rollback %s",
+                    rollbackOk ? "succeeded" : "is uncertain");
+            } else if (!mutation.success && (mutation.rollbackSucceeded || !mutation.anyWrite)) {
+                if (!settle_failed_operation_record(ctl, "apply", true, wasUncertain, hadPrevious,
+                        &previousTarget, &previousDesired, capturedUncertain ? &uncertainRecord : nullptr,
+                        &committedDesired, journalPreimage, committedRole, learnedUuid))
                     daemon_enter_uncertain_state(ctl, "apply record restore failed");
-            } else {
-                settle_failed_operation_record(ctl, "apply", false,
-                    wasUncertain, hadPrevious, &previousTarget, &previousDesired,
-                    capturedUncertain ? &uncertainRecord : nullptr, &committedDesired);
+            } else if (!mutation.success) {
+                settle_failed_operation_record(ctl, "apply", false, wasUncertain, hadPrevious,
+                    &previousTarget, &previousDesired, capturedUncertain ? &uncertainRecord : nullptr,
+                    &committedDesired, journalPreimage, committedRole, learnedUuid);
                 daemon_enter_uncertain_state(ctl, "apply rollback failed");
             }
             if (committed) {
                 ctl.activeDesired = committedDesired;
                 ctl.activeTargetRole = committedRole;
                 ctl.activeTarget = ctl.gpu.selectedGpu;
-                ctl.activeTargetUuid = linux_gpu_uuid_retain(linux_backend_selected_uuid(&ctl.gpu), nullptr);
-                ctl.hasActiveDesired = service_scoped_has_owned_intent(committedDesired);
-                if (!ctl.hasActiveDesired) {
-                    ctl.activeTarget = {}; ctl.activeTargetUuid = {};
-                    ctl.activeTargetRole = GPU_LOCATION_ROLE_REQUIRED;
-                }
-                ctl.stateUncertain = false;
+                ctl.activeTargetUuid = learned;
+                ctl.hasActiveDesired = hasOwned;
+                if (mutation.memoryReleased) ctl.gpu.memoryControlSurfaces = 0;
+                if (!ctl.hasActiveDesired) { ctl.activeTarget = {}; ctl.activeTargetUuid = {}; ctl.activeTargetRole = GPU_LOCATION_ROLE_REQUIRED; }
                 if (req->desired.hasFan) daemon_fan_runtime_note_commit(ctl, "a committed Apply"); else ctl.fanFailureCount = 0;
-                if (ctl.fanOwnershipMarkerCommitted &&
-                    ((d.hasFan && d.fanMode == FAN_MODE_AUTO) ||
+                if (ctl.fanOwnershipMarkerCommitted && (mutation.completedPhases & LINUX_MUTATION_FAN) != 0 &&
+                    ctl.gpu.ownedFanCount == 0 && ((d.hasFan && d.fanMode == FAN_MODE_AUTO) ||
                      (d.applicationScope != DESIRED_SCOPE_LEGACY && !committedDesired.hasFan)))
                     daemon_fan_ownership_retire(ctl, "committed intent leaves the fan to the driver");
+                if (!hasOwned && keepRecovery) daemon_enter_uncertain_state(ctl, "unreleased recovery coverage remains");
+                else ctl.stateUncertain = false;
                 char guardErr[256] = {};
                 if (!auto_restore_note_explicit_success(ctl, "apply", guardErr,
                                                         sizeof(guardErr))) {
@@ -456,7 +451,7 @@ static void handle_request(LinuxGpuController& ctl, const ServiceRequest* wireRe
                 wake_fan_runtime(ctl);
             }
             populate_snapshot(ctl, &resp->snapshot, &resp->controlState);
-            if (ctl.hasActiveDesired) resp->desired = ctl.activeDesired;
+            if (daemon_active_intent_on_served(ctl)) resp->desired = ctl.activeDesired;
             resp->status = committed ? SERVICE_STATUS_OK : SERVICE_STATUS_ERROR;
             if (ctl.stateUncertain) wake_fan_runtime(ctl);
             break;
@@ -464,7 +459,7 @@ static void handle_request(LinuxGpuController& ctl, const ServiceRequest* wireRe
         case SERVICE_CMD_RESET: {
             LinuxOperationRequestGuard operation(ctl.operationTracker, req, resp, "reset");
             if (!operation.execute()) {
-                if (ctl.hasActiveDesired) resp->desired = ctl.activeDesired;
+                if (daemon_active_intent_on_served(ctl)) resp->desired = ctl.activeDesired;
                 populate_snapshot(ctl, &resp->snapshot, &resp->controlState);
                 break;
             }
@@ -475,48 +470,84 @@ static void handle_request(LinuxGpuController& ctl, const ServiceRequest* wireRe
                 gc_strlcpy(resp->message, sizeof(resp->message), "GPU backend not initialized");
                 break;
             }
-            char targetErr[256] = {};
-            if (!select_request_gpu(ctl, req, targetErr, sizeof(targetErr))) {
+            if (!select_mutation_gpu(ctl, req, resp) ||
+                !daemon_control_preconditions_match(ctl, req, resp)) break;
+            const bool wasUncertain = ctl.stateUncertain;
+            const bool ownsSelected = daemon_active_intent_on_served(ctl);
+            DesiredSettings previousDesired = ownsSelected ? ctl.activeDesired : DesiredSettings{};
+            GpuAdapterInfo previousTarget = ownsSelected ? ctl.activeTarget : GpuAdapterInfo{};
+            const DesiredSettings* previous = ownsSelected ? &previousDesired : nullptr;
+            LinuxJournalPin journal = {};
+            const LinuxDaemonStateRecord* journalPreimage = nullptr;
+            LinuxGpuUuid resetUuid = {};
+            if (!daemon_journal_prepare_write(ctl, LINUX_JOURNAL_WRITE_RESET, ownsSelected,
+                    &ctl.activeTargetUuid, &journal, &journalPreimage, &resetUuid, resp)) break;
+            const LinuxGpuUuid* learnedUuid = &resetUuid;
+            const LinuxGpuUuid resetPin = linux_gpu_uuid_retain(learnedUuid,
+                ownsSelected ? &ctl.activeTargetUuid : linux_backend_selected_uuid(&ctl.gpu));
+            ScopedLinuxTransactionUuid transactionUuid(&ctl.gpu, &resetPin);
+            const DesiredSettings* resetPrevious = previous ? previous
+                : (journal.present && journal.owner == LINUX_JOURNAL_OWNER_SERVED &&
+                   journal.record.state == LINUX_DAEMON_RECORD_ACTIVE
+                   ? &journal.record.desired : nullptr);
+            const bool ownedOnlyReq = (req->flags & SERVICE_REQUEST_FLAG_RESET_OWNED_ONLY) != 0;
+            const LinuxResetOwnershipPlan resetPlan = daemon_reset_ownership_plan(
+                ctl, journal, ownsSelected, previous, wasUncertain, ownedOnlyReq,
+                req->expectedTopologySignature);
+            if (ownedOnlyReq && (!resetPlan.allowOwnedOnlyFallback ||
+                                 (resetPlan.requiredOwnedDomains & SERVICE_MUTATION_DOMAIN_VF_CURVE) != 0 ||
+                                 ((resetPlan.requiredOwnedDomains & SERVICE_MUTATION_DOMAIN_MEM_OFFSET) != 0 &&
+                                  req->expectedTopologySignature == 0))) {
                 resp->status = SERVICE_STATUS_ERROR;
-                gc_strlcpy(resp->message, sizeof(resp->message), targetErr);
+                gc_strlcpy(resp->message, sizeof(resp->message),
+                    "Reset refused: owned-control release without VF topology requires a settled non-VF ACTIVE record");
                 break;
             }
-            bool hadPrevious = ctl.hasActiveDesired;
-            const bool wasUncertain = ctl.stateUncertain;
-            DesiredSettings previousDesired = ctl.activeDesired;
-            GpuAdapterInfo previousTarget = ctl.activeTarget;
-            const bool ownsSelected = hadPrevious && linux_gpu_identity_matches(&previousTarget, &ctl.gpu.selectedGpu);
-            const DesiredSettings* previous = ownsSelected ? &previousDesired : nullptr;
+            daemon_fan_ownership_restore_count(ctl);
+            ctl.gpu.memoryControlSurfaces |= resetPlan.requiredMemorySurfaces;
             LinuxHardwareSnapshot before = {};
             char stateErr[256] = {};
             DesiredSettings empty = {};
             GraphicsScalarOperation graphicsOperation(ctl.gpu.graphicsRecovery);
             LinuxDaemonStateRecord uncertainRecord = {};
             bool capturedUncertain = false;
-            if (!capture_uncertain_record(ctl, wasUncertain, &uncertainRecord,
-                                          &capturedUncertain, stateErr, sizeof(stateErr), true) ||
+            if (!capture_uncertain_record(ctl, wasUncertain, &uncertainRecord, &capturedUncertain, stateErr, sizeof(stateErr), true) ||
                 !daemon_fan_ownership_allows_selected_write(ctl, stateErr, sizeof(stateErr), true) ||
-                !linux_backend_capture_reset_snapshot(&ctl.gpu, previous, &before, stateErr, sizeof(stateErr)) ||
-                !store_daemon_record(ctl, LINUX_DAEMON_RECORD_PREPARED, &ctl.gpu.selectedGpu,
-                                     &empty, stateErr, sizeof(stateErr),
-                                     req->operationId, SERVICE_OPERATION_IN_PROGRESS)) {
+                !linux_backend_capture_reset_snapshot(&ctl.gpu, resetPrevious, &before, stateErr, sizeof(stateErr), resetPlan)) {
                 resp->status = SERVICE_STATUS_ERROR;
                 gc_snprintf(resp->message, sizeof(resp->message),
                             "Reset aborted before hardware write: %s", stateErr);
                 break;
             }
+            if (journal.decision == LINUX_JOURNAL_RELEASE) {
+                if (!daemon_journal_release_for_reset(ctl, journal, resp)) break;
+                journalPreimage = nullptr;
+                capturedUncertain = false;
+            }
+            const GpuLocationRole resetRole = (ctl.gpu.adapterCount > 1 || ctl.gpu.adapterReportedCount > 1) &&
+                !linux_gpu_uuid_valid(learnedUuid) ? GPU_LOCATION_ROLE_REQUIRED : GPU_LOCATION_ROLE_UNRECORDED;
+            if (!store_daemon_record(ctl, LINUX_DAEMON_RECORD_PREPARED, &ctl.gpu.selectedGpu,
+                                     &empty, stateErr, sizeof(stateErr), req->operationId,
+                                     SERVICE_OPERATION_IN_PROGRESS, resetRole, learnedUuid)) {
+                resp->status = SERVICE_STATUS_ERROR;
+                gc_snprintf(resp->message, sizeof(resp->message), "Reset aborted before hardware write: %s", stateErr);
+                break;
+            }
             LinuxApplyCeilingTransaction ceiling = {};
-            LinuxMutationResult mutation = linux_backend_reset(&ctl.gpu, ceiling, previous,
-                resp->message, sizeof(resp->message));
-            bool committed = mutation.success &&
+            LinuxMutationResult mutation = linux_backend_reset(&ctl.gpu, ceiling, resetPrevious,
+                resp->message, sizeof(resp->message), resetPlan, &before);
+            const bool resetIdentityOk = !mutation.success ||
+                linux_backend_confirm_write_identity(&ctl.gpu, stateErr, sizeof(stateErr));
+            if (mutation.success && !resetIdentityOk) dlog("daemon reset: commit refused after write: %s\n", stateErr);
+            bool committed = mutation.success && resetIdentityOk &&
                 linux_daemon_state_remove(GC_DAEMON_STATE_FILE, stateErr, sizeof(stateErr));
             if (mutation.success && !committed) {
                 char rollbackErr[256] = {};
                 bool rollbackOk = linux_backend_restore_snapshot(&ctl.gpu, ceiling, &before,
                     mutation.attemptedPhases, rollbackErr, sizeof(rollbackErr));
-                const bool recordOk = settle_failed_operation_record(ctl, "reset", rollbackOk,
-                    wasUncertain, hadPrevious, &previousTarget, &previousDesired,
-                    capturedUncertain ? &uncertainRecord : nullptr, &empty);
+                const bool recordOk = settle_failed_operation_record(ctl, "reset", rollbackOk, wasUncertain,
+                    ownsSelected, &previousTarget, &previousDesired, capturedUncertain ? &uncertainRecord : nullptr,
+                    &empty, journalPreimage, resetRole, learnedUuid);
                 // The rollback put back the pre-Reset fan, possibly a manual duty.
                 if (linux_failed_operation_leaves_uncertain(wasUncertain, rollbackOk, recordOk))
                     daemon_enter_uncertain_state(ctl, "reset persistence failed");
@@ -524,14 +555,14 @@ static void handle_request(LinuxGpuController& ctl, const ServiceRequest* wireRe
                     "Reset persistence failed; hardware rollback %s",
                     rollbackOk ? "succeeded" : "is uncertain");
             } else if (!mutation.success && !(mutation.rollbackSucceeded || !mutation.anyWrite)) {
-                settle_failed_operation_record(ctl, "reset", false,
-                    wasUncertain, hadPrevious, &previousTarget, &previousDesired,
-                    capturedUncertain ? &uncertainRecord : nullptr, &empty);
+                settle_failed_operation_record(ctl, "reset", false, wasUncertain, ownsSelected,
+                    &previousTarget, &previousDesired, capturedUncertain ? &uncertainRecord : nullptr,
+                    &empty, journalPreimage, resetRole, learnedUuid);
                 daemon_enter_uncertain_state(ctl, "reset rollback failed");
             } else if (!mutation.success) {
-                if (!settle_failed_operation_record(ctl, "reset", true,
-                        wasUncertain, hadPrevious, &previousTarget, &previousDesired,
-                        capturedUncertain ? &uncertainRecord : nullptr, &empty))
+                if (!settle_failed_operation_record(ctl, "reset", true, wasUncertain, ownsSelected,
+                        &previousTarget, &previousDesired, capturedUncertain ? &uncertainRecord : nullptr,
+                        &empty, journalPreimage, resetRole, learnedUuid))
                     daemon_enter_uncertain_state(ctl, "reset record restore failed");
             }
             if (committed) {
@@ -542,6 +573,7 @@ static void handle_request(LinuxGpuController& ctl, const ServiceRequest* wireRe
                 // fail-closed default, like a daemon that never had one.
                 ctl.activeTargetRole = GPU_LOCATION_ROLE_REQUIRED;
                 ctl.activeTargetUuid = {};
+                ctl.gpu.memoryControlSurfaces = 0;
                 ctl.stateUncertain = false;
                 daemon_fan_runtime_note_commit(ctl, "a committed Reset");
                 // Reset returned the fan to the driver: nothing to hand back.
@@ -573,6 +605,7 @@ static void handle_request(LinuxGpuController& ctl, const ServiceRequest* wireRe
     // Stamp every response as one daemon/GPU generation. The envelope derives
     // READY versus DEGRADED from the complete atomic snapshot and advertises
     // only independently rollback-safe mutation domains.
+    daemon_sync_request_identity(ctl, reqGen, reqResolved, &reqUuid);
     daemon_stamp_state_envelope(ctl, resp, req->command == SERVICE_CMD_CAPTURE_CURRENT);
     // The daemon's counterpart of the Windows write-out stamp, and for the same
     // reason: every branch above sets `status` and breaks, so severity is
@@ -737,14 +770,9 @@ static int daemon_run_owned(const char* configPath) {
 #include "linux_service_install.cpp"
 
 int linux_daemon_run(const char* configPath) {
-    // StateDirectory outlives systemd's per-instance RuntimeDirectory.
     char lockError[256] = {};
-    const int lockFd = linux_daemon_lock_instance(GC_DAEMON_STATE_FILE,
-        lockError, sizeof(lockError));
-    if (lockFd < 0) {
-        fprintf(stderr, "greencurve daemon: %s\n", lockError);
-        return 1;
-    }
+    const int lockFd = linux_daemon_lock_instance(GC_DAEMON_STATE_FILE, lockError, sizeof(lockError));
+    if (lockFd < 0) { fprintf(stderr, "greencurve daemon: %s\n", lockError); return 1; }
     const int result = daemon_run_owned(configPath);
     close(lockFd);
     return result;
@@ -754,10 +782,7 @@ int linux_daemon_run(const char* configPath) {
 // touches the GPU or the daemon socket.  The unit's stdout and stderr are the
 // journal, so the one line below is the diagnostic; exit 1 only on a failure.
 int linux_boot_end_shutdown_main() {
-    if (geteuid() != 0) {
-        fprintf(stderr, "greencurve boot end: --boot-end-shutdown requires root\n");
-        return 1;
-    }
+    if (geteuid() != 0) { fprintf(stderr, "greencurve boot end: --boot-end-shutdown requires root\n"); return 1; }
     char bootId[LINUX_BOOT_ID_MAX] = {};
     if (!linux_read_boot_id(bootId, sizeof(bootId))) bootId[0] = 0;
     char message[384] = {};

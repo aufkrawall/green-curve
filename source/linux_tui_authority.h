@@ -6,6 +6,7 @@
 #define GREEN_CURVE_LINUX_TUI_AUTHORITY_H
 
 #include "linux_gpu_selection.h"
+#include "linux_transaction.h"
 #include "service_inert_request_domains.h"
 
 struct LinuxTuiDraftBinding {
@@ -241,6 +242,60 @@ static inline bool linux_tui_draft_binding_matches(
                 SERVICE_STATE_SECTION_CURVE_TOPOLOGY) != 0;
     }
     return true;
+}
+
+// Narrowly scoped Reset phase gate: READY always qualifies once authoritative
+// target identity and generation/topology are attached; DEGRADED qualifies for
+// (a) SERVICE_GPU_HEALTH_STATE_UNCERTAIN once authoritative target identity,
+// curve topology, and control state have returned, or (b) non-uncertain boards
+// without VF topology (loaded=0, topologySignature=0) so owned-control Reset
+// can verify and release a settled non-VF ACTIVE journal across restarts.
+static inline bool linux_tui_reset_phase_allows_recovery(
+    const ServiceResponse* response, const GpuAdapterInfo* shownTarget) {
+    if (!response || !shownTarget || !shownTarget->valid) return false;
+    const GpuAdapterInfo* auth = linux_tui_authoritative_gpu(response);
+    if (!auth || !linux_gpu_identity_matches(shownTarget, auth)) return false;
+    if (!response->state.serviceInstanceId || !response->state.gpuGeneration)
+        return false;
+    if (response->state.gpuPhase == SERVICE_GPU_PHASE_READY)
+        return response->state.topologySignature != 0;
+    if (response->state.gpuPhase != SERVICE_GPU_PHASE_DEGRADED) return false;
+    if (response->snapshot.health.reason == SERVICE_GPU_HEALTH_STATE_UNCERTAIN) {
+        return response->state.topologySignature != 0 &&
+            (response->state.validSections & SERVICE_STATE_SECTION_READY_REQUIRED) ==
+                SERVICE_STATE_SECTION_READY_REQUIRED &&
+            response->snapshot.initialized &&
+            response->snapshot.loaded &&
+            response->snapshot.numPopulated > 0;
+    }
+    return response->snapshot.initialized &&
+        !response->snapshot.loaded &&
+        response->state.topologySignature == 0 &&
+        (response->state.validSections & SERVICE_STATE_SECTION_CURVE_TOPOLOGY) == 0 &&
+        (response->snapshot.health.availableMutationDomains &
+            ~(gc_u32)SERVICE_MUTATION_DOMAIN_VF_CURVE) != 0;
+}
+
+// Reset domain pre-check in the TUI: full Reset domains always qualify; on a
+// READY limited-capability GPU or a non-uncertain no-VF GPU with at least one
+// non-VF mutable domain, allow the Reset request to reach the daemon so its
+// settled owned-control release path can verify and release owned controls.
+// Uncertain recovery still requires full Reset domains.
+static inline bool linux_tui_reset_domains_allow_attempt(
+    const ServiceResponse* response, bool fanKnownAbsent) {
+    if (!response) return false;
+    if (linux_reset_preflight_domains_supported(
+            response->snapshot.health.availableMutationDomains,
+            response->snapshot.powerLimitDefaultmW, fanKnownAbsent))
+        return true;
+    if (response->state.gpuPhase == SERVICE_GPU_PHASE_READY)
+        return response->snapshot.health.availableMutationDomains != 0;
+    return response->state.gpuPhase == SERVICE_GPU_PHASE_DEGRADED &&
+        response->snapshot.health.reason != SERVICE_GPU_HEALTH_STATE_UNCERTAIN &&
+        !response->snapshot.loaded &&
+        response->state.topologySignature == 0 &&
+        (response->snapshot.health.availableMutationDomains &
+            ~(gc_u32)SERVICE_MUTATION_DOMAIN_VF_CURVE) != 0;
 }
 
 static inline const char* linux_tui_gpu_phase_name(gc_u32 phase) {

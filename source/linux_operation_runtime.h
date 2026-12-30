@@ -1,6 +1,19 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 aufkrawall
 // SPDX-License-Identifier: MIT
 
+static bool persist_daemon_operation(gc_u64 operationId, gc_u32 state,
+    gc_u32 responseStatus, gc_u32 outcomeSeverity, const char* message) {
+    LinuxDaemonOperationRecord record = {};
+    linux_daemon_operation_initialize(&record, operationId, state,
+        responseStatus, outcomeSeverity, message);
+    char err[160] = {};
+    bool ok = linux_daemon_operation_store(GC_DAEMON_OPERATION_FILE,
+        &record, err, sizeof(err));
+    if (!ok) dlog("daemon operation: persistence failed: %s\n",
+        err[0] ? err : "unknown error");
+    return ok;
+}
+
 class LinuxOperationRequestGuard {
 public:
     // The tracker belongs to the GPU controller the request is executed on.

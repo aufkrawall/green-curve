@@ -20,6 +20,10 @@ static inline bool linux_mutation_authority_matches(
         request->expectedGpuGeneration != currentGpuGeneration ||
         !linux_gpu_identity_matches(&request->targetGpu, currentGpu))
         return false;
+    const bool resetOwnedOnly = request->command == SERVICE_CMD_RESET &&
+        (request->flags & SERVICE_REQUEST_FLAG_RESET_OWNED_ONLY) != 0;
+    if (resetOwnedOnly)
+        return request->expectedTopologySignature == currentTopologySignature;
     bool topologyRequired = request->command == SERVICE_CMD_RESET ||
         service_mutation_domains_require_vf(requestedDomains);
     return !topologyRequired ||
