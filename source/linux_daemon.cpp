@@ -138,7 +138,9 @@ static bool store_daemon_record(LinuxGpuController& ctl, LinuxDaemonRecordState 
     if (state == LINUX_DAEMON_RECORD_PREPARED)
         return graphics_scalar_operation_prepare(ctl.gpu.graphicsRecovery, record.graphicsControlSurfaces,
             [&] { return linux_daemon_state_store(GC_DAEMON_STATE_FILE, &record, err, errSize); });
-    return linux_daemon_state_store(GC_DAEMON_STATE_FILE, &record, err, errSize);
+    const bool stored = linux_daemon_state_store(GC_DAEMON_STATE_FILE, &record, err, errSize);
+    if (stored && state == LINUX_DAEMON_RECORD_ACTIVE) ctl.savedIntentFromEarlierBoot = false;
+    return stored;
 }
 
 // False when nothing was restored: the write failed, or a failed hardware
@@ -351,8 +353,7 @@ static void handle_request(LinuxGpuController& ctl, const ServiceRequest* wireRe
             DesiredSettings diskPrevious = {};
             const DesiredSettings* effectivePrevious = daemon_effective_apply_previous(
                 ctl, hadPrevious, &previousDesired, journal, &diskPrevious);
-            if (journal.present && journal.owner == LINUX_JOURNAL_OWNER_SERVED)
-                ctl.gpu.memoryControlSurfaces |= journal.record.memoryControlSurfaces;
+            daemon_adopt_journal_memory_surfaces(ctl, journal);
             DesiredSettings committedDesired{};
             if (!daemon_prepare_explicit_apply_ownership(ctl, req, effectivePrevious, &d, &committedDesired, resp)) break;
             const GpuLocationRole committedRole = linux_gpu_selection_location_role(ctl.gpu, &ctl.gpu.selectedGpu);

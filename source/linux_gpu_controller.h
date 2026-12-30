@@ -76,6 +76,10 @@ struct LinuxGpuController {
     // shutdown recorded (linux_boot_end_policy.h); the persisted copy lives in
     // GC_DAEMON_BOOT_END_FILE.  Never touched by the fan worker.
     LinuxBootEndTracker bootEnd = {};
+    // active.bin still holds settings an earlier boot applied; the reboot
+    // cleared them from the GPU. Set at start, cleared by the next committed
+    // ACTIVE record.
+    bool savedIntentFromEarlierBoot = false;
     // Captured by the guard load before it adopts this boot: the guard an
     // older build left shows an unclean boot (linux_boot_end_guard_shows_unclean_boot).
     bool bootEndGuardShowsUncleanBoot = false;

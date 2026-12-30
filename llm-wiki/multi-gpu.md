@@ -343,6 +343,17 @@ being overwritten by B's first write. A single unchanged card behaves as
 before; a single replaced card (a different model in the slot) needs one
 Reset before its first Apply, which releases the old card's journal.
 
+A daemon restart under policy `none` carries the served card's settled journal
+into the next partial Apply, but only within the boot that applied it. After a
+reboot the GPU is at stock, so the start marks the saved settings as an earlier
+boot's (`linux_boot_end_saved_settings_from_earlier_boot()`,
+`ctl.savedIntentFromEarlierBoot`) and an Apply neither merges them nor adopts
+their memory surfaces; otherwise the next resume would write settings nobody
+asked for since. The next committed `ACTIVE` record clears the mark, and a failed
+Apply keeps it (16084-16087). Limit: if a daemon restarts in the same boot after
+such a failed Apply, the boot-end record already names this boot and the old
+settings count as applied.
+
 Recovery paths for single-owner multi-GPU hosts:
 - Incomplete adapter inventory (such as a sibling's one-shot UUID read failure
   during same-PCI recovery): an explicit interactive Refresh
@@ -355,6 +366,15 @@ Recovery paths for single-owner multi-GPU hosts:
   whenever maintenance authority is lost (including missing PCI metadata or a
   different selected GPU), retaining the marker, latching handback-incomplete
   lockout, publishing the fault, and issuing zero fan writes (15833).
+- A bound UUID that cannot be read right now is not lost authority, because it
+  contradicts nothing (`daemon_fan_confirm_live_identity()` reports it apart
+  from a different UUID). The poll writes nothing and counts as failed
+  (`daemon_fan_note_unreadable_uuid()`); a later good poll clears the count, and
+  `FAN_RUNTIME_DEFAULT_FAILURE_LIMIT` in a row hand the fan back through the
+  ordinary lockout, so the standby stash still applies. A graceful stop returns
+  the fan to the driver all the same (15833, 16080-16083). With several GPUs a
+  replaced NVML session drops the cached UUIDs, and a failed first read there
+  still counts as lost authority.
 - TUI recovery Reset: `linux_tui_reset_phase_allows_recovery()` permits Reset
   from `DEGRADED` + `SERVICE_GPU_HEALTH_STATE_UNCERTAIN` once authoritative
   target identity, topology, and controls return, keeping unresolved targets

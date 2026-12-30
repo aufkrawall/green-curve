@@ -841,6 +841,34 @@ static int run() {
     start_process("boot-b", false, "boot-a");
     daemon_boot_end_check_at_start(ctl);
     if (!ctl.autoRestoreGuard.lockedOut || disk.state != LINUX_BOOT_END_RELEASED) return 15125;
+
+    // 16087: which starts know that the saved settings are an earlier boot's.
+    const auto savedFromEarlierBoot = [](const char* recorded, gc_u32 state, const char* current) {
+        reset_disk();
+        disk = make_record(recorded, state);
+        diskLoad = 1;
+        activeSettings = true;
+        start_process(current);
+        daemon_boot_end_check_at_start(ctl);
+        return ctl.savedIntentFromEarlierBoot;
+    };
+    // Another boot, whether it ended in order or not.
+    if (!savedFromEarlierBoot("boot-a", LINUX_BOOT_END_SHUTDOWN, "boot-b") ||
+        !savedFromEarlierBoot("boot-a", LINUX_BOOT_END_APPLIED, "boot-b")) return 16087;
+    // That pause consumed the record; a daemon restart still knows.
+    start_process("boot-b");
+    daemon_boot_end_check_at_start(ctl);
+    if (!ctl.savedIntentFromEarlierBoot) return 16087;
+    // This boot applied them, or nothing says which boot did.
+    if (savedFromEarlierBoot("boot-a", LINUX_BOOT_END_APPLIED, "boot-a") ||
+        savedFromEarlierBoot("boot-a", LINUX_BOOT_END_SHUTDOWN, "boot-a") ||
+        savedFromEarlierBoot("", LINUX_BOOT_END_SHUTDOWN, "boot-b") ||
+        savedFromEarlierBoot("boot-a", LINUX_BOOT_END_SHUTDOWN, "")) return 16087;
+    reset_disk();
+    activeSettings = true;
+    start_process("boot-a");
+    daemon_boot_end_check_at_start(ctl);
+    if (ctl.savedIntentFromEarlierBoot) return 16087;
     return 0;
 }
 } // namespace linux_boot_end_fixture

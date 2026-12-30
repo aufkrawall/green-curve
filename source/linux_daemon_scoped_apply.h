@@ -131,6 +131,9 @@ static bool daemon_validate_apply_desired(DesiredSettings* d, ServiceResponse* r
 // journal into sparse Apply merging so partial Applies do not drop earlier
 // domains. Strip a retired manual fan when no fan-ownership marker is active
 // (graceful stop, crash handback, or reboot already returned the fan to Auto).
+// Only for a restart within the boot that applied them: a reboot returned the
+// GPU to stock, and claiming those settings again would let the next resume
+// write what the user has not asked for since.
 static const DesiredSettings* daemon_effective_apply_previous(
     const LinuxGpuController& ctl, bool hadPrevious,
     const DesiredSettings* previousDesired, const LinuxJournalPin& journal,
@@ -139,8 +142,21 @@ static const DesiredSettings* daemon_effective_apply_previous(
     if (!journal.present || journal.owner != LINUX_JOURNAL_OWNER_SERVED ||
         journal.record.state != LINUX_DAEMON_RECORD_ACTIVE)
         return nullptr;
+    if (ctl.savedIntentFromEarlierBoot) {
+        dlog("daemon apply: saved settings are from an earlier boot; not merged into this Apply\n");
+        return nullptr;
+    }
     *diskPreviousOut = journal.record.desired;
     daemon_strip_retired_manual_fan(ctl, diskPreviousOut);
     return diskPreviousOut;
+}
+
+// Memory surfaces the served card's journal says are written stay tracked until
+// released, except a settled record of an earlier boot: the reboot cleared them.
+static void daemon_adopt_journal_memory_surfaces(LinuxGpuController& ctl,
+                                                 const LinuxJournalPin& journal) {
+    if (!journal.present || journal.owner != LINUX_JOURNAL_OWNER_SERVED) return;
+    if (ctl.savedIntentFromEarlierBoot && journal.record.state == LINUX_DAEMON_RECORD_ACTIVE) return;
+    ctl.gpu.memoryControlSurfaces |= journal.record.memoryControlSurfaces;
 }
 #endif

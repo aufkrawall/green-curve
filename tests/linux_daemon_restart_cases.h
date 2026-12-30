@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 // Included by linux_daemon_commit_rollback_tests.cpp: a single GPU whose UUID is
 // briefly unreadable while a manual fan runs, also right after a wake
-// (16082-16083).
+// (16082-16083), and which saved settings a later partial Apply may take over
+// (16084-16086).
 #pragma once
 
 static bool restart_case_uuid_fails = false;
@@ -69,5 +70,50 @@ static int run_linux_daemon_restart_cases(LinuxGpuController& ctl, ServiceReques
     if (failedPoll() || !ctl.stateUncertain || fixture.fanAutoCalls != 1 ||
         ctl.autoRestoreGuard.lockedOut || !ctl.standbyFanStash.valid) return 16083;
     if (!resumeRestores()) return 16083;
+
+    DesiredSettings saved = {};
+    saved.hasPowerLimit = 1; saved.powerLimitPct = 85;
+    saved.hasMemOffset = 1; saved.memOffsetMHz = 900;
+    const auto startWithSaved = [&](bool earlierBoot) {
+        makeSingleGpu();
+        fixture.diskPresent = true;
+        linux_daemon_record_initialize(&fixture.disk, LINUX_DAEMON_RECORD_ACTIVE,
+            &ctl.gpu.adapters[0], &saved, 210, SERVICE_OPERATION_SUCCEEDED,
+            GPU_LOCATION_ROLE_REQUIRED, &uuidA, 0u, GRAPHICS_SCALAR_RECOVERY_P0);
+        ctl.savedIntentFromEarlierBoot = earlierBoot;
+    };
+    const auto applyPowerOnly = [&](gc_u64 operationId) {
+        fixture_request(req, ctl, SERVICE_CMD_APPLY, operationId, fixture_observe(ctl));
+        req.desired = {};
+        req.desired.hasPowerLimit = 1;
+        req.desired.powerLimitPct = 90;
+        resp = ServiceResponse{};
+        handle_request(ctl, &req, &resp);
+        return resp.status == SERVICE_STATUS_OK;
+    };
+    // 16084: settings of an earlier boot are not on the GPU any more: a
+    // power-only Apply owns power alone, and a resume writes nothing else.
+    startWithSaved(true);
+    if (!applyPowerOnly(211) || ctl.activeDesired.hasMemOffset || fixture.disk.desired.hasMemOffset ||
+        fixture.disk.memoryControlSurfaces || fixture.disk.desired.powerLimitPct != 90 ||
+        ctl.savedIntentFromEarlierBoot) return 16084;
+    req = fixture_resume_req();
+    resp = ServiceResponse{};
+    handle_request(ctl, &req, &resp);
+    if (resp.status != SERVICE_STATUS_OK || fixture.lastApplied.hasMemOffset ||
+        fixture.lastApplied.powerLimitPct != 90) return 16084;
+    // 16085: a daemon restart within the boot still keeps what is applied.
+    startWithSaved(false);
+    if (!applyPowerOnly(212) || !ctl.activeDesired.hasMemOffset ||
+        fixture.disk.desired.memOffsetMHz != 900 ||
+        fixture.disk.memoryControlSurfaces != GRAPHICS_SCALAR_RECOVERY_P0) return 16085;
+    // 16086: a failed Apply puts the earlier boot's record back, and the next
+    // Apply still does not take it over.
+    startWithSaved(true);
+    fixture.activeStoreFailures = 1;  // the commit; putting the old record back succeeds
+    if (applyPowerOnly(213) || !fixture.diskPresent || !fixture.disk.desired.hasMemOffset ||
+        !ctl.savedIntentFromEarlierBoot) return 16086;
+    if (!applyPowerOnly(214) || ctl.activeDesired.hasMemOffset ||
+        fixture.disk.desired.hasMemOffset) return 16086;
     return 0;
 }

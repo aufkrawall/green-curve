@@ -393,6 +393,22 @@ static inline LinuxBootEndStartPlan linux_boot_end_start_plan(
     return plan;
 }
 
+// Whether the settings saved on disk are known to come from an earlier boot, so
+// the reboot already returned the GPU to stock and nothing of them is applied.
+// Both boots must be known. A RELEASED record of this boot over saved settings is
+// a start that consumed an earlier boot's record after pausing (a Reset removes
+// the saved settings with it). Every other verdict proves nothing.
+static inline bool linux_boot_end_saved_settings_from_earlier_boot(
+    const LinuxBootEndStartPlan* plan, const LinuxBootEndRecord* record,
+    const char* currentBootId) {
+    if (!plan || !record || !record->bootId[0] || !currentBootId || !currentBootId[0])
+        return false;
+    return plan->verdict == LINUX_BOOT_END_VERDICT_PREVIOUS_BOOT_CLEAN ||
+           plan->verdict == LINUX_BOOT_END_VERDICT_PREVIOUS_BOOT_APPLIED ||
+           (plan->verdict == LINUX_BOOT_END_VERDICT_SAME_BOOT &&
+            plan->adoptedState == LINUX_BOOT_END_RELEASED);
+}
+
 // Each planner fills `out` and returns true when the record must be stored;
 // false means the record on disk already says it.  The caller updates
 // tracker->state only once the store committed (linux_boot_end_note_stored).

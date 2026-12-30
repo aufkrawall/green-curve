@@ -5,6 +5,17 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2026-12-30: Linux fan polls and saved settings after a restart
+
+- One unreadable GPU UUID no longer ends manual fan control: it is a failed poll
+  like lost telemetry, so a driver still waking up recovers, and repeated failures
+  use the ordinary handback and standby stash. A different UUID still stops the
+  fan worker at once with zero writes (`15833`, `16080-16083`).
+- A partial Apply after a reboot under policy `none` no longer takes over the
+  settings an earlier boot saved; a daemon restart within the boot still does
+  (`16084-16087`). See [multi-gpu.md](../multi-gpu.md).
+- Not run on hardware: how NVML answers a UUID query right after a wake.
+
 ## 2026-12-27: Linux daemon journal kept per GPU
 
 - `daemon_journal_admit()` attributes `active.bin` to a card through the

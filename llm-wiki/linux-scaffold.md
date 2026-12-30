@@ -1783,7 +1783,8 @@ The fan worker keeps its place across a suspend (its waits use
 `CLOCK_MONOTONIC`, which stops during sleep), so its first polls after the wake
 can reach a driver that `nvidia-resume.service` has not finished restoring;
 the resume unit is ordered after that service, the worker is not. Three failed
-polls lock the worker out: driver auto fan, the curve leaves the owned intent,
+polls (a failed temperature or fan call, or a bound GPU UUID that cannot be read)
+lock the worker out: driver auto fan, the curve leaves the owned intent,
 UNCERTAIN record, uncertain state. The uncertain gate then refused the resume
 restore, so clocks stayed at stock too until an explicit Apply/Reset.
 
@@ -2756,6 +2757,10 @@ escaped" was true only of the shell layer; read it that way.
 
 ## Last verified
 
+- 2026-12-30: Unreadable GPU UUID counted as a failed fan poll, and saved
+  settings of an earlier boot kept out of a partial Apply. Cases 15833,
+  16080-16087 executed in the complete Linux harness under WSL; each fix undone
+  fails them (16081, 16084). Not run across a real suspend.
 - 2026-11-28: Resume restore after a fan lockout during the wake (suspended-time
   window, one-shot stash, waiver of only that lockout's uncertainty; follow-up
   fixes closing the suspend window on explicit Apply/Reset, excluding confirmed
