@@ -102,8 +102,11 @@ static bool daemon_active_intent_on_served(LinuxGpuController& ctl) {
 
 // Confirm the selected handle's live UUID against its cached/pinned binding
 // before any fan worker maintenance write or shutdown handback, synchronizing
-// any contradiction into ctl.gpuGeneration.
-static bool daemon_fan_confirm_live_identity(LinuxGpuController& ctl) {
+// any contradiction into ctl.gpuGeneration. False only for a contradiction or
+// a lost binding; a UUID that merely cannot be read now sets `liveUuidUnreadable`.
+static bool daemon_fan_confirm_live_identity(LinuxGpuController& ctl,
+                                             bool* liveUuidUnreadable = nullptr) {
+    if (liveUuidUnreadable) *liveUuidUnreadable = false;
     const LinuxGpuUuid* markerUuid = daemon_known_fan_marker_uuid(ctl,
         ctl.hasActiveDesired ? &ctl.activeTarget : &ctl.gpu.selectedGpu);
     const LinuxGpuUuid* activeUuid = ctl.hasActiveDesired &&
@@ -115,7 +118,8 @@ static bool daemon_fan_confirm_live_identity(LinuxGpuController& ctl) {
     const LinuxGpuUuid* expected = activeUuid ? activeUuid : markerUuid;
     ScopedLinuxTransactionUuid pin(&ctl.gpu, expected);
     char identityErr[192] = {};
-    const bool ok = linux_backend_confirm_write_identity(&ctl.gpu, identityErr, sizeof(identityErr), true);
+    const bool ok = linux_backend_confirm_write_identity(&ctl.gpu, identityErr, sizeof(identityErr),
+                                                          liveUuidUnreadable);
     linux_controller_sync_identity_generation(ctl);
     if (!ok) {
         dlog("daemon fan: live GPU identity confirmation failed: %s\n",

@@ -276,23 +276,25 @@ static int run_linux_daemon_recovery_cases(LinuxGpuController& ctl, ServiceReque
         if (ctl.gpu.writeIdentityResolved || fixture.fanAutoCalls != 0 ||
             !ctl.stateUncertain || !fixture.fanMarkerPresent) return 15833;
     }
-    // Live UUID getter failure (when handle + getter are present and a UUID is
-    // bound) also blocks both fan worker and shutdown handback instead of
-    // trusting cached same-session evidence (Astra S3).
+    // A live UUID that cannot be read contradicts nothing: the worker keeps its
+    // authority and reports a failed poll (16082 follows it to the lockout), and
+    // the shutdown still returns the fan to the driver.
     if (!armManualFan(FAN_MODE_FIXED)) return 15833;
     ctl.gpu.nvmlDevice = reinterpret_cast<nvmlDevice_t>(0xA101);
     ctl.gpu.getUuid = fakeGetUuid;
     fixture.fanAutoCalls = 0;
-    pollMs = 999u;
-    if (daemon_fan_worker_evaluate_state(ctl, &pollMs) || pollMs != 0 ||
-        fixture.fanAutoCalls != 0 || !ctl.stateUncertain) return 15833;
+    pollMs = 0;
+    bool uuidUnreadable = false;
+    if (!daemon_fan_worker_evaluate_state(ctl, &pollMs, &uuidUnreadable) || !uuidUnreadable ||
+        pollMs == 0 || fixture.fanAutoCalls != 0 || ctl.stateUncertain ||
+        ctl.autoRestoreGuard.lockedOut) return 15833;
     if (!armManualFan(FAN_MODE_FIXED)) return 15833;
     ctl.gpu.nvmlDevice = reinterpret_cast<nvmlDevice_t>(0xA101);
     ctl.gpu.getUuid = fakeGetUuid;
     fixture.fanAutoCalls = 0;
     daemon_release_fan_to_driver(ctl);
-    if (fixture.fanAutoCalls != 0 || !ctl.stateUncertain || !fixture.fanMarkerPresent)
-        return 15833;
+    if (fixture.fanAutoCalls != 1 || ctl.stateUncertain || fixture.fanMarkerPresent ||
+        ctl.autoRestoreGuard.lockedOut) return 15833;
     // Failed uncertainty handback (e.g. sustained fan undercount) retains the
     // marker, latches fanOwnershipHandbackPending + lockout, and publishes the
     // fan fault instead of silently idling the worker (Astra Should-fix).

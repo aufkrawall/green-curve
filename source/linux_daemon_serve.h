@@ -314,8 +314,9 @@ static void daemon_release_fan_to_driver(LinuxGpuController& ctl) {
     if (!activeManual && !pendingMarker) return;
     const bool activeOwned = !ctl.hasActiveDesired || daemon_active_intent_on_served(ctl);
     char ownershipErr[192] = {};
+    bool uuidUnreadable = false;
     if (!ctl.gpuReady || !activeOwned ||
-        !daemon_fan_confirm_live_identity(ctl) ||
+        !daemon_fan_confirm_live_identity(ctl, &uuidUnreadable) ||
         !daemon_fan_ownership_allows_selected_write(ctl, ownershipErr, sizeof(ownershipErr))) {
         static const char kShutdownUnproven[] =
             "shutdown fan handback skipped: GPU ownership cannot be confirmed";
@@ -329,9 +330,11 @@ static void daemon_release_fan_to_driver(LinuxGpuController& ctl) {
         dlog("daemon: %s; no fan write, ownership retained for Reset\n", detail);
         return;
     }
+    // Nothing tracks temperature after this process, so an unreadable UUID that
+    // contradicts nothing must not strand the fan at its manual duty.
     bool autoOk = linux_backend_set_fan_auto(&ctl.gpu);
-    dlog("daemon: shutdown fan handback: driver auto restore ok=%d\n",
-         autoOk ? 1 : 0);
+    dlog("daemon: shutdown fan handback: driver auto restore ok=%d uuidUnreadable=%d\n",
+         autoOk ? 1 : 0, uuidUnreadable ? 1 : 0);
     // Only a confirmed handback retires the marker; a forced emergency duty is
     // still a manual fan the next start should return.
     if (autoOk) daemon_fan_ownership_retire(ctl, "shutdown fan handback");

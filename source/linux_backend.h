@@ -264,11 +264,14 @@ static inline bool linux_backend_uuid_matches_binding(const LinuxGpuState* g,
 // Verifies the selected handle's live UUID (when readable) agrees with both
 // the current session's cached reading and any transaction-pinned UUID. A
 // positive contradiction revokes writeIdentityResolved immediately so no
-// setter, rollback or commit touches a swapped card.
+// setter, rollback or commit touches a swapped card. A failed read contradicts
+// nothing: `liveUuidUnreadable` reports it when a UUID is bound, for callers
+// that count it as a failed poll.
 static inline bool linux_backend_confirm_write_identity(LinuxGpuState* g,
                                                         char* err = nullptr,
                                                         size_t errSize = 0,
-                                                        bool requireLiveUuid = false) {
+                                                        bool* liveUuidUnreadable = nullptr) {
+    if (liveUuidUnreadable) *liveUuidUnreadable = false;
     if (!g || !g->writeIdentityResolved) {
         if (err && errSize) gc_strlcpy(err, errSize, "GPU write target is unavailable or not uniquely resolved");
         return false;
@@ -295,10 +298,7 @@ static inline bool linux_backend_confirm_write_identity(LinuxGpuState* g,
         }
         const bool hasBoundUuid = linux_gpu_uuid_valid(&g->pinnedTransactionUuid) ||
             (cached && linux_gpu_uuid_valid(cached));
-        if (requireLiveUuid && hasBoundUuid && !linux_gpu_uuid_valid(&fresh)) {
-            if (err && errSize) gc_strlcpy(err, errSize, "live GPU UUID could not be confirmed");
-            return false;
-        }
+        if (liveUuidUnreadable) *liveUuidUnreadable = hasBoundUuid && !linux_gpu_uuid_valid(&fresh);
         if (sel < g->adapterCount && sel < MAX_GPU_ADAPTERS && linux_gpu_uuid_valid(&fresh))
             g->adapterUuids[sel] = fresh;
     }

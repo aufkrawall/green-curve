@@ -352,9 +352,10 @@ static void populate_snapshot(LinuxGpuController& ctl, ServiceSnapshot* s, Contr
 
 #include "linux_daemon_identity.cpp"
 
-static bool daemon_fan_maintenance_authority_ok(LinuxGpuController& ctl) {
+static bool daemon_fan_maintenance_authority_ok(LinuxGpuController& ctl,
+                                                bool* liveUuidUnreadable) {
     char err[192] = {};
-    return daemon_fan_confirm_live_identity(ctl) &&
+    return daemon_fan_confirm_live_identity(ctl, liveUuidUnreadable) &&
         daemon_active_intent_on_served(ctl) &&
         daemon_fan_ownership_allows_selected_write(ctl, err, sizeof(err));
 }

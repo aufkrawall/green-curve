@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <initializer_list>
 
 namespace fan_runtime_fixture {
 struct LinuxGpuState {
@@ -54,6 +55,8 @@ static bool lockOrderValid, autoRefused, lockoutAutoOk;
 static int waits, polls, writes, lastDuty, iterations, lockouts;
 static unsigned long long nowMs, lockoutAtMs;
 static int stallSamples;
+// Polls whose bound GPU UUID cannot be read (the worker asks once per due poll).
+static int unreadableUuidPolls;
 
 static bool stall_schedule() { return schedule >= STALL_FIXED; }
 static void commit_fixed(int duty) {
@@ -166,7 +169,11 @@ static bool linux_gpu_identity_matches(const GpuAdapterInfo*, const GpuAdapterIn
 static bool daemon_active_intent_on_served(LinuxGpuController& ctl) {
     return ctl.hasActiveDesired && ctl.gpu.writeIdentityResolved;
 }
-static bool daemon_fan_maintenance_authority_ok(LinuxGpuController& ctl) {
+static bool daemon_fan_maintenance_authority_ok(LinuxGpuController& ctl, bool* liveUuidUnreadable) {
+    if (liveUuidUnreadable && unreadableUuidPolls > 0) {
+        --unreadableUuidPolls;
+        *liveUuidUnreadable = true;
+    }
     return ctl.gpu.writeIdentityResolved;
 }
 static bool daemon_fan_ownership_ensure_live_count(LinuxGpuController&, const char** = nullptr) {
@@ -284,6 +291,7 @@ static void initialize(Schedule next) {
     waits = polls = writes = lastDuty = iterations = lockouts = 0;
     nowMs = lockoutAtMs = 0;
     stallSamples = 0;
+    unreadableUuidPolls = 0;
     incompleteLatches = 0;
     storedUncertainDesired = {};
     storeUncertainCalls = 0;
@@ -476,6 +484,30 @@ static int run() {
     fan_reassert_thread(&fixture);
     if (lockouts != 1 || stashNote.calls != 1 || stashNote.recordPersisted ||
         !stashNote.driverTookFan) return 14372;
+    // 16080: one poll that cannot read the GPU's UUID writes nothing and is
+    // forgotten by the next good one; the curve keeps running.
+    initialize(NORMAL);
+    commit_curve(30);
+    unreadableUuidPolls = 1;
+    fan_reassert_thread(&fixture);
+    if (unreadableUuidPolls || polls != 1 || writes != 1 || lastDuty != 30 || lockouts ||
+        incompleteLatches || fixture.stateUncertain || fixture.fanFailureCount ||
+        !lockOrderValid) return 16080;
+    // 16081: a UUID that stays unreadable ends in the ordinary lockout after the
+    // usual number of polls: driver automatic fan, and a stash for the resume.
+    for (int fanMode : {FAN_MODE_CURVE, FAN_MODE_FIXED}) {
+        initialize(TELEMETRY_LOST);
+        if (fanMode == FAN_MODE_CURVE) commit_curve(30); else commit_fixed(40);
+        unreadableUuidPolls = 100;
+        fan_reassert_thread(&fixture);
+        if (unreadableUuidPolls != 100 - (int)FAN_RUNTIME_DEFAULT_FAILURE_LIMIT || polls || writes ||
+            lockouts != 1 || !lockoutAutoOk || incompleteLatches || stashNote.calls != 1 ||
+            !stashNote.driverTookFan || !stashNote.previous.hasFan ||
+            stashNote.previous.fanMode != fanMode ||
+            fixture.fanFault.handback != SERVICE_FAN_HANDBACK_DRIVER_AUTO ||
+            !std::strstr(fixture.fanFault.detail, "UUID could not be read") ||
+            !service_fan_fault_wire_valid(&fixture.fanFault)) return 16081;
+    }
     // A committed Apply or Reset ends the lockout's bookkeeping.
     fixture.fanFailureCount = 2;
     daemon_fan_runtime_note_commit(fixture, "test");

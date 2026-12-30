@@ -452,6 +452,7 @@ static ServiceRequest fixture_resume_req() {
 #include "linux_daemon_journal_cases.h"
 #include "linux_daemon_identity_cases.h"
 #include "linux_daemon_recovery_cases.h"
+#include "linux_daemon_restart_cases.h"
 
 int run_linux_daemon_commit_rollback_tests() {
     // daemon_run_owned() initializes the request lock; this fixture is the caller.
@@ -784,7 +785,8 @@ int run_linux_daemon_commit_rollback_tests() {
     if (int r = run_linux_daemon_route_cases(ctl, req, resp)) return r;
     if (int r = run_linux_daemon_journal_cases(ctl, req, resp)) return r;
     if (int r = run_linux_daemon_identity_cases(ctl, req, resp)) return r;
-    return run_linux_daemon_recovery_cases(ctl, req, resp);
+    if (int failure = run_linux_daemon_recovery_cases(ctl, req, resp)) return failure;
+    return run_linux_daemon_restart_cases(ctl, req, resp);
 }
 #else
 // The Linux daemon is not built for Windows.

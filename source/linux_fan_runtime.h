@@ -220,8 +220,12 @@ static void daemon_fan_report_unproven(LinuxGpuController& ctl) {
 // on the served GPU. Whenever a previously owned manual fan loses maintenance
 // authority (missing PCI metadata, revoked write identity, swapped/different
 // GPU, or offline backend), accounts for it explicitly without touching hardware.
-// Caller holds g_lock.
-static bool daemon_fan_worker_evaluate_state(LinuxGpuController& ctl, unsigned int* pollMsOut) {
+// A bound UUID that cannot be read right now is not lost authority: the worker
+// stays active and `liveUuidUnreadable` makes the poll a failed one
+// (daemon_fan_note_unreadable_uuid). Caller holds g_lock.
+static bool daemon_fan_worker_evaluate_state(LinuxGpuController& ctl, unsigned int* pollMsOut,
+                                             bool* liveUuidUnreadable = nullptr) {
+    if (liveUuidUnreadable) *liveUuidUnreadable = false;
     // The intent must be proven on the served card (a revoked binding, lost
     // PCI metadata, or another card at its old location is not the card it was
     // written for).
@@ -233,7 +237,7 @@ static bool daemon_fan_worker_evaluate_state(LinuxGpuController& ctl, unsigned i
     // Confirm the live NVML handle's UUID and fan-marker authority before
     // allowing maintenance writes: a hot-swapped GPU or conflicting marker must
     // be caught even before the next telemetry refresh.
-    if (active && !daemon_fan_maintenance_authority_ok(ctl)) active = false;
+    if (active && !daemon_fan_maintenance_authority_ok(ctl, liveUuidUnreadable)) active = false;
     if (!active && linux_daemon_fan_runtime_active(true, ctl.hasActiveDesired, ctl.stateUncertain, true,
             ctl.activeDesired.hasFan != 0, ctl.activeDesired.fanMode, ctl.activeDesired.fanAuto != 0))
         daemon_fan_report_unproven(ctl);
@@ -248,6 +252,26 @@ static bool daemon_fan_worker_evaluate_state(LinuxGpuController& ctl, unsigned i
         }
     }
     return active;
+}
+
+// A poll whose bound GPU UUID could not be read writes nothing and counts like
+// lost telemetry: a driver still waking up recovers on a later poll, and
+// FAN_RUNTIME_DEFAULT_FAILURE_LIMIT failures in a row hand the fan back through
+// the ordinary lockout, so a lockout after a suspend keeps the intent the resume
+// restore replays (linux_standby_fan_stash.h). Caller holds g_lock.
+static void daemon_fan_note_unreadable_uuid(LinuxGpuController& ctl) {
+    const FanRuntimeFailureDecision failure = fan_runtime_observe_result(
+        ctl.fanFailureCount, FAN_RUNTIME_OUTCOME_TELEMETRY_FAILED,
+        FAN_RUNTIME_DEFAULT_FAILURE_LIMIT);
+    ctl.fanFailureCount = failure.failureCount;
+    if (failure.shouldLogFailure) {
+        dlog("daemon: fan poll skipped (%u/%u): the GPU's UUID could not be read\n",
+             failure.failureCount, FAN_RUNTIME_DEFAULT_FAILURE_LIMIT);
+    }
+    if (failure.escalation == FAN_RUNTIME_ESCALATION_RESTORE_AUTO) {
+        daemon_fan_runtime_lockout(ctl, SERVICE_FAN_FAULT_REPEATED_FAILURES,
+            "fan control locked out: the GPU's UUID could not be read", 0, 0, 0);
+    }
 }
 
 static pl_thread_ret fan_reassert_thread(void* arg) {
@@ -344,8 +368,11 @@ static pl_thread_ret fan_reassert_thread(void* arg) {
                  observedGeneration);
             continue;
         }
-        active = daemon_fan_worker_evaluate_state(ctl, nullptr);
-        if (active && ctl.activeDesired.fanMode == FAN_MODE_FIXED) {
+        bool uuidUnreadable = false;
+        active = daemon_fan_worker_evaluate_state(ctl, nullptr, &uuidUnreadable);
+        if (active && uuidUnreadable) {
+            daemon_fan_note_unreadable_uuid(ctl);
+        } else if (active && ctl.activeDesired.fanMode == FAN_MODE_FIXED) {
             const char* reason = "";
             FanRuntimeOutcome outcome = daemon_fixed_fan_maintain(ctl, &reason);
             FanRuntimeFailureDecision failure = fan_runtime_observe_result(
