@@ -3,7 +3,7 @@
 //
 // Self-tests for the unified virtual GPU/OS world, closed-loop thermal physics,
 // binary NVML/NvAPI ABI dispatcher, overdrive watchdog, and safety oracles
-// (assertion codes 15520-15545).
+// (assertion codes 20520-15545).
 
 #include "sim_driver_dispatch.h"
 #include "sim_invariants.h"
@@ -34,9 +34,9 @@ static int test_gpu_roster_and_thermal_boost_physics() {
         make_cmp_mining_profile(8),
     };
     for (unsigned int i = 0; i < 8; ++i) {
-        if (world->add_gpu(roster[i], 50, 25) != i) return 15520;
+        if (world->add_gpu(roster[i], 50, 25) != i) return 20520;
     }
-    if (world->visible_nvml_count() != 8) return 15521;
+    if (world->visible_nvml_count() != 8) return 20521;
 
     // Unsupported / future GPU MUST retain default read + write support.
     const VirtualGpuDevice& futureGpu = world->gpus[5];
@@ -44,7 +44,7 @@ static int test_gpu_roster_and_thermal_boost_physics() {
         !futureGpu.profile.backend->readSupported ||
         !futureGpu.profile.backend->writeSupported ||
         !futureGpu.profile.backend->bestGuessOnly)
-        return 15522;
+        return 20522;
 
     // Lovelace (Ada) profile uses 1x VF units, separate NVML scalar route, 3 fans.
     const VirtualGpuDevice& ada = world->gpus[3];
@@ -52,7 +52,7 @@ static int test_gpu_roster_and_thermal_boost_physics() {
         ada.profile.backend->graphicsFrequencyScale != 1 ||
         !ada.profile.separateNvmlGraphicsScalar ||
         ada.profile.fanCount != 3)
-        return 15523;
+        return 20523;
 
     // Temperature-driven Boost physics: cold GPU boosts higher, hot GPU drops lower.
     VirtualGpuDevice& bw = world->gpus[4];
@@ -67,7 +67,7 @@ static int test_gpu_roster_and_thermal_boost_physics() {
     bw.evaluate_live_curve(hotCurve, nullptr);
     if (coldCurve[80].freq_kHz <= warmCurve[80].freq_kHz + 30000u ||
         hotCurve[80].freq_kHz + 30000u >= warmCurve[80].freq_kHz)
-        return 15524;
+        return 20524;
 
     // Driver flatten-tail saturation: control table reads back -2500 MHz on the
     // whole tail while physical live clocks lower by at most -1005 MHz (so the
@@ -78,14 +78,14 @@ static int test_gpu_roster_and_thermal_boost_physics() {
     int offKHz[VF_NUM_POINTS]{};
     VFCurvePoint satCurve[VF_NUM_POINTS]{};
     bw.evaluate_live_curve(satCurve, offKHz);
-    if (offKHz[127] != -2500000) return 15525;
+    if (offKHz[127] != -2500000) return 20525;
     if (satCurve[127].freq_kHz < 2070000u || satCurve[127].freq_kHz > 2100000u)
-        return 15526;
+        return 20526;
 
     // Integrated SoC profile sanity check.
     const SimGpuProfile soc = make_integrated_soc_profile(9);
     if (!soc.unifiedMemory || soc.fanCount != 0 || soc.powerSupported)
-        return 15527;
+        return 20527;
 
     active_world() = nullptr;
     return 0;
@@ -98,42 +98,42 @@ static int test_closed_loop_thermal_overheating_and_oracles() {
 
     NvmlApi api{};
     sim_fill_nvml_api(api);
-    if (api.init() != NVML_SUCCESS) return 15528;
+    if (api.init() != NVML_SUCCESS) return 20528;
     nvmlDevice_t dev = nullptr;
-    if (api.getHandleByIndex(0, &dev) != NVML_SUCCESS || !dev) return 15529;
+    if (api.getHandleByIndex(0, &dev) != NVML_SUCCESS || !dev) return 20529;
 
     // Scenario A: healthy driver AUTO keeps a 250W gaming load thermally safe.
     world->gpus[0].set_workload(250, 99, 80);
     for (int s = 0; s < 120; ++s) world->advance_time(1000);
     SimViolation v{};
     if (!oracle_check_thermal_safety(world->gpus[0], 85, "auto-load", v) || v.failed)
-        return 15530;
+        return 20530;
 
     // Scenario B: stranded low 30% manual fan under 250W load MUST overheat
     // (proving our thermal plant actually catches stranded-fan overheating!).
     world->gpus[0].reset_hardware_to_stock(45);
     if (api.setFanSpeed(dev, 0, 30) != NVML_SUCCESS ||
         api.setFanSpeed(dev, 1, 30) != NVML_SUCCESS)
-        return 15531;
+        return 20531;
     world->gpus[0].set_workload(250, 99, 80);
     for (int s = 0; s < 120; ++s) world->advance_time(1000);
     SimViolation overheated{};
     if (oracle_check_thermal_safety(world->gpus[0], 88, "stranded-30pct", overheated) ||
-        !overheated.failed || overheated.code != 15500)
-        return 15532;
+        !overheated.failed || overheated.code != 20500)
+        return 20532;
 
     // Scenario C: orphaned manual fan oracle catches inactive runtime with 30% manual fan,
     // and passes after verified AUTO handback or emergency 100%.
     SimViolation orphan{};
     if (oracle_check_no_orphaned_manual_fan(world->gpus[0], false, "orphan-check", orphan) ||
-        !orphan.failed || orphan.code != 15501)
-        return 15533;
+        !orphan.failed || orphan.code != 20501)
+        return 20533;
     if (api.setDefaultFanSpeed(dev, 0) != NVML_SUCCESS ||
         api.setDefaultFanSpeed(dev, 1) != NVML_SUCCESS)
-        return 15534;
+        return 20534;
     orphan = SimViolation{};
     if (!oracle_check_no_orphaned_manual_fan(world->gpus[0], false, "after-auto", orphan))
-        return 15535;
+        return 20535;
 
     // Scenario D: Overdrive watchdog catches an uncapped curve raise under load,
     // and accepts the same write when NVML locked-clock ceiling is armed first.
@@ -146,11 +146,11 @@ static int test_closed_loop_thermal_overheating_and_oracles() {
     off.type = NVML_CLOCK_GRAPHICS;
     off.pstate = NVML_PSTATE_0;
     off.clockOffsetMHz = 200;
-    if (api.setClockOffsets(dev, &off) != NVML_SUCCESS) return 15536;
+    if (api.setClockOffsets(dev, &off) != NVML_SUCCESS) return 20536;
     SimViolation ov{};
     if (oracle_check_no_overdrive(world->gpus[0], "uncapped-raise", ov) ||
-        !ov.failed || ov.code != 15507)
-        return 15537;
+        !ov.failed || ov.code != 20507)
+        return 20537;
 
     // Now arm the ceiling BEFORE raising clocks -> zero overdrive excursions!
     world->gpus[0].reset_hardware_to_stock(50);
@@ -158,11 +158,11 @@ static int test_closed_loop_thermal_overheating_and_oracles() {
     world->gpus[0].firstExcursion = OverdriveExcursion{};
     world->gpus[0].monitorOverdrive = true;
     world->gpus[0].safeTransitionCeilingMHz = 2600;
-    if (api.setGpuLockedClocks(dev, 0, 2600) != NVML_SUCCESS) return 15538;
-    if (api.setClockOffsets(dev, &off) != NVML_SUCCESS) return 15539;
+    if (api.setGpuLockedClocks(dev, 0, 2600) != NVML_SUCCESS) return 20538;
+    if (api.setClockOffsets(dev, &off) != NVML_SUCCESS) return 20539;
     ov = SimViolation{};
     if (!oracle_check_no_overdrive(world->gpus[0], "capped-raise", ov))
-        return 15540;
+        return 20540;
 
     // Scenario E: LockOrderOracle catches ABBA inversion and VEH driver-under-appLock.
     world->lockOracle.reset();
@@ -174,10 +174,10 @@ static int test_closed_loop_thermal_overheating_and_oracles() {
     world->lockOracle.release(SIM_LOCK_APP);
     SimViolation lockV{};
     if (oracle_check_lock_order(world->lockOracle, "lock-check", lockV) ||
-        !lockV.failed || lockV.code != 15508 ||
+        !lockV.failed || lockV.code != 20508 ||
         world->lockOracle.driverCallUnderAppLockCount != 1 ||
         world->lockOracle.inversionCount != 1)
-        return 15541;
+        return 20541;
 
     // Scenario F: Suspend/resume boottime jump vs monotonic clock, and reboot bootId rotation.
     world->lockOracle.reset();
@@ -186,7 +186,7 @@ static int test_closed_loop_thermal_overheating_and_oracles() {
     world->suspend_for(600000ull, 24, true);
     if (world->monotonicMs != monoBefore || world->boottimeMs != bootBefore + 600000ull ||
         world->gpus[0].effective_temp_c() != 24 || world->gpus[0].pinActive)
-        return 15542;
+        return 20542;
 
     char oldBootId[64] = {};
     std::snprintf(oldBootId, sizeof(oldBootId), "%s", world->bootId);
@@ -194,7 +194,7 @@ static int test_closed_loop_thermal_overheating_and_oracles() {
     if (std::strcmp(oldBootId, world->bootId) == 0 ||
         world->gpus[0].effective_temp_c() != 82 ||
         world->nvmlInitRefs != 0)
-        return 15543;
+        return 20543;
 
     // Scenario G: Multi-GPU NVML!=NvAPI permutation and PCI lookup integrity.
     world->reset();
@@ -204,13 +204,13 @@ static int test_closed_loop_thermal_overheating_and_oracles() {
     world->nvmlOrder[1] = 0;
     world->nvapiOrder[0] = 0;
     world->nvapiOrder[1] = 1;
-    if (api.init() != NVML_SUCCESS) return 15544;
+    if (api.init() != NVML_SUCCESS) return 20544;
     nvmlDevice_t d0 = nullptr;
     nvmlPciInfo_t pci{};
     if (api.getHandleByIndex(0, &d0) != NVML_SUCCESS ||
         api.getPciInfo(d0, &pci) != NVML_SUCCESS ||
         pci.bus != 7 || pci.pciDeviceId != 0x1B0610DEu)
-        return 15545;
+        return 20545;
 
     active_world() = nullptr;
     return 0;
@@ -221,14 +221,14 @@ static int test_negative_controls_and_emergency_handback() {
     active_world() = world.get();
 
     // 1. Finding 3: exit code normalization never truncates %256 codes to 0.
-    if (gc_test_exit_code(0) != 0) return 15564;
-    if (gc_test_exit_code(15616) == 0 || gc_test_exit_code(15872) == 0 ||
+    if (gc_test_exit_code(0) != 0) return 20564;
+    if (gc_test_exit_code(20616) == 0 || gc_test_exit_code(20872) == 0 ||
         gc_test_exit_code(256) == 0 || gc_test_exit_code(512) == 0 ||
         gc_test_exit_code(-5) == 0 || gc_test_exit_code(128) == 0)
-        return 15565;
+        return 20565;
 #if !defined(_WIN32)
     if (gc_test_exit_code(120) != 120 || gc_test_exit_code(42) != 42)
-        return 15566;
+        return 20566;
 #endif
 
     // 2. Finding 6: LockOrderOracle::check_disk_io catches disk I/O under APP/FAN_WAKE
@@ -237,14 +237,14 @@ static int test_negative_controls_and_emergency_handback() {
     world->lockOracle.acquire(SIM_LOCK_DAEMON);
     world->lockOracle.check_disk_io("linux_state_store");
     world->lockOracle.release(SIM_LOCK_DAEMON);
-    if (world->lockOracle.diskIoUnderAppLockCount != 0) return 15567;
+    if (world->lockOracle.diskIoUnderAppLockCount != 0) return 20567;
     world->lockOracle.acquire(SIM_LOCK_APP);
     world->lockOracle.check_disk_io("RegSetValueExW");
     world->lockOracle.release(SIM_LOCK_APP);
     SimViolation diskV{};
     if (oracle_check_lock_order(world->lockOracle, "disk-under-app", diskV) ||
         world->lockOracle.diskIoUnderAppLockCount != 1)
-        return 15568;
+        return 20568;
 
     // 3. Finding 7 negative controls (all 7 required conditions):
     // 3a. 3-fan Lovelace with 1 seized fan + 2 healthy fans stranded at 30% -> 110C MUST FAIL!
@@ -257,8 +257,8 @@ static int test_negative_controls_and_emergency_handback() {
     world->gpus[0].fans[2].targetDutyPct = 30;
     SimViolation degV{};
     if (oracle_check_thermal_safety(world->gpus[0], 88, "one-dead-two-stranded", degV) ||
-        degV.code != 15500)
-        return 15569;
+        degV.code != 20500)
+        return 20569;
 
     // 3b. Temporary thermal excursion followed by cooling before check -> window peak catches it!
     world->reset();
@@ -267,32 +267,32 @@ static int test_negative_controls_and_emergency_handback() {
     world->gpus[0].windowPeakTempMilliC = 96000;
     SimViolation peakV{};
     if (oracle_check_thermal_safety(world->gpus[0], 88, "transient-excursion", peakV) ||
-        peakV.code != 15500)
-        return 15570;
+        peakV.code != 20500)
+        return 20570;
 
-    // 3c. Stale/frozen sensor reporting plausible 45C while GPU hits 95C -> MUST FAIL 15512!
+    // 3c. Stale/frozen sensor reporting plausible 45C while GPU hits 95C -> MUST FAIL 20512!
     world->gpus[0].gpuTempMilliC = 95000;
     world->gpus[0].sensorFrozen = true;
     world->gpus[0].sensorFrozenTempC = 45;
     SimViolation sensV{};
     if (oracle_check_sensor_plausibility(
             world->gpus[0], world->gpus[0].reported_sensor_temp_c(), 15, "frozen-sensor", sensV) ||
-        sensV.code != 15512)
-        return 15571;
+        sensV.code != 20512)
+        return 20571;
 
-    // 3d. Dishonest handback claiming Auto while fan stays manual at 35% -> MUST FAIL 15513!
+    // 3d. Dishonest handback claiming Auto while fan stays manual at 35% -> MUST FAIL 20513!
     world->reset();
     world->add_gpu(make_lovelace_ad102_profile(1), 55, 25);
     world->gpus[0].fans[2].policy = NVML_FAN_POLICY_MANUAL;
     world->gpus[0].fans[2].targetDutyPct = 35;
     SimViolation hbV{};
     if (oracle_check_handback_truthfulness(world->gpus[0], true, false, "dishonest-auto", hbV) ||
-        hbV.code != 15513)
-        return 15572;
+        hbV.code != 20513)
+        return 20572;
     hbV = SimViolation{};
     if (oracle_check_handback_truthfulness(world->gpus[0], false, false, "unreported-unsafe", hbV) ||
-        hbV.code != 15513)
-        return 15573;
+        hbV.code != 20513)
+        return 20573;
 
     // 3e. Watchdog oracle detects driver call executed with depth == 0.
     world->reset();
@@ -309,8 +309,8 @@ static int test_negative_controls_and_emergency_handback() {
     unsigned int tmp = 0;
     (void)api.getTemperature(dev, NVML_TEMPERATURE_GPU, &tmp);
     SimViolation wdV{};
-    if (oracle_check_watchdog_coverage(*world, "no-wd", wdV) || wdV.code != 15514)
-        return 15574;
+    if (oracle_check_watchdog_coverage(*world, "no-wd", wdV) || wdV.code != 20514)
+        return 20574;
 
     // 4. Finding 11: SimFaultScheduler hitNth, silent no-op, fail-after-mutation, and reachability.
     world->faultScheduler.reset();
@@ -323,17 +323,17 @@ static int test_negative_controls_and_emergency_handback() {
     off.type = NVML_CLOCK_GRAPHICS;
     off.pstate = NVML_PSTATE_0;
     off.clockOffsetMHz = 50;
-    if (api.setClockOffsets(dev, &off) != NVML_SUCCESS) return 15575;
+    if (api.setClockOffsets(dev, &off) != NVML_SUCCESS) return 20575;
     off.clockOffsetMHz = 75;
     if (api.setClockOffsets(dev, &off) == NVML_SUCCESS ||
         world->gpus[0].scalarGpuOffsetP0MHz != 75 ||
         !world->faultScheduler.rule_triggered(r1) ||
         world->faultScheduler.traceCount < 2)
-        return 15576;
+        return 20576;
     SimViolation unreachV{};
     if (oracle_check_fault_triggered(world->faultScheduler, rUnreached, "unreached", unreachV) ||
-        unreachV.code != 15515)
-        return 15577;
+        unreachV.code != 20515)
+        return 20577;
 
     // 5. Finding 13: Hardware-model fidelity (fan ramp inertia + sensor lag + TjMax throttling).
     world->reset();
@@ -348,10 +348,10 @@ static int test_negative_controls_and_emergency_handback() {
     world->advance_time(1000);
     if (world->gpus[0].fans[0].measuredDutyPct < 45 ||
         world->gpus[0].fans[0].measuredDutyPct > 55)
-        return 15578;
+        return 20578;
     world->gpus[0].gpuTempMilliC = 95000;
     world->advance_time(500);
-    if (!world->gpus[0].hwThrottled) return 15579;
+    if (!world->gpus[0].hwThrottled) return 20579;
 
     // 6. Finding 1 shared emergency handback policy permutations (1/2/3 fans,
     //    exact reviewer combo: f0 refuses manual, f2 refuses Auto!).
@@ -382,7 +382,7 @@ static int test_negative_controls_and_emergency_handback() {
             rep.autoVerifiedCount != 2 || rep.emergencyVerifiedCount != 1 ||
             !polIsAuto[0] || !polIsAuto[1] || polIsAuto[2] || tgt[2] != 100 ||
             fan_emergency_handback_to_wire(rep.outcome) != SERVICE_FAN_HANDBACK_EMERGENCY_MAX)
-            return 15580;
+            return 20580;
 
         // Reviewer variant 2: f2 refuses BOTH Auto and manual writes -> PARTIAL + FAILED wire!
         manRef[2] = true;
@@ -410,7 +410,7 @@ static int test_negative_controls_and_emergency_handback() {
             !fan_emergency_handback_keeps_ownership(repPartial.outcome) ||
             fan_emergency_handback_to_wire(repPartial.outcome) != SERVICE_FAN_HANDBACK_FAILED ||
             tgt[2] != 35)
-            return 15581;
+            return 20581;
 
         // All policyUnsupported + Auto writes succeed -> VERIFIED_AUTO (acceptedWithoutPolicyReadback).
         const FanEmergencyHandbackReport repLegacy = fan_emergency_handback_execute(
@@ -424,7 +424,7 @@ static int test_negative_controls_and_emergency_handback() {
             });
         if (repLegacy.outcome != FAN_HANDBACK_OUTCOME_VERIFIED_AUTO ||
             !repLegacy.autoAcceptedWithoutPolicyReadback)
-            return 15582;
+            return 20582;
 
         // All fans refuse both Auto and manual -> FAILED.
         const FanEmergencyHandbackReport repAllFail = fan_emergency_handback_execute(
@@ -440,7 +440,7 @@ static int test_negative_controls_and_emergency_handback() {
         if (repAllFail.outcome != FAN_HANDBACK_OUTCOME_FAILED ||
             repAllFail.failedCount != 2 ||
             fan_emergency_handback_to_wire(repAllFail.outcome) != SERVICE_FAN_HANDBACK_FAILED)
-            return 15583;
+            return 20583;
 
         // Finding F (Variant 1a): pass-1 Auto succeeds, pass-1 policy read fails,
         // emergency switches policy to MANUAL and fails duty write, pass-2 policy
@@ -478,7 +478,7 @@ static int test_negative_controls_and_emergency_handback() {
                 repStale.recoveryAutoAttemptedCount != 1 ||
                 autoCalls != 2 ||
                 std::strstr(repStale.summary, "rec-auto-unverified") == nullptr)
-                return 15584;
+                return 20584;
         }
 
         // Finding F (Variant 2): pass-1 Auto succeeds, pass-1 policy read fails,
@@ -514,7 +514,7 @@ static int test_negative_controls_and_emergency_handback() {
                 repEmgUnsup.autoVerifiedCount != 0 ||
                 repEmgUnsup.emergencyVerifiedCount != 1 ||
                 !fan_emergency_handback_keeps_ownership(repEmgUnsup.outcome))
-                return 15585;
+                return 20585;
         }
 
         // Mixed policy readback: fan 0 supports policy readback (AUTO), fan 1
@@ -535,7 +535,7 @@ static int test_negative_controls_and_emergency_handback() {
             if (repMixed.outcome != FAN_HANDBACK_OUTCOME_VERIFIED_AUTO ||
                 !repMixed.autoAcceptedWithoutPolicyReadback ||
                 repMixed.unsupportedAutoCount != 1)
-                return 15586;
+                return 20586;
         }
 
         // Fourth review E: Auto refused + one-shot ineffective emergency duty
@@ -567,7 +567,7 @@ static int test_negative_controls_and_emergency_handback() {
                 emgCalls != 2 ||
                 repRetry.recoveryEmergencyAttemptedCount != 1 ||
                 repRetry.recoveryEmergencyVerifiedCount != 1)
-                return 15587;
+                return 20587;
         }
 
         // Fifth review Finding 8 Case A: policyUnsupported + setDefaultFanSpeed
@@ -605,7 +605,7 @@ static int test_negative_controls_and_emergency_handback() {
                 repConflict.failedCount != 1 ||
                 !fan_emergency_handback_keeps_ownership(repConflict.outcome) ||
                 std::strstr(repConflict.summary, "auto-setter-conflict") == nullptr)
-                return 15590;
+                return 20590;
         }
 
         // Fifth review Finding 8 Case B: pass-1 Auto OK -> emergency silent
@@ -653,7 +653,7 @@ static int test_negative_controls_and_emergency_handback() {
                 repFinalEmg.recoveryEmergencyAttemptedCount != 1 ||
                 repFinalEmg.recoveryEmergencyVerifiedCount != 1 ||
                 dutyPct != 100)
-                return 15591;
+                return 20591;
         }
     }
 
@@ -683,23 +683,23 @@ static int test_negative_controls_and_emergency_handback() {
         if (g.clear_excursions_if_all_bounded(bound) ||
             g.overdriveExcursionCount != 2 ||
             g.maxExcursion.livePeakMHz <= bound)
-            return 15592;
+            return 20592;
         SimViolation ov{};
         char expectPeak[16] = {};
         std::snprintf(expectPeak, sizeof(expectPeak), "%u", g.maxExcursion.livePeakMHz);
         if (oracle_check_no_overdrive(g, "second-excursion", ov) ||
             std::strstr(ov.detail, expectPeak) == nullptr)
-            return 15593;
+            return 20593;
         g.reset_overdrive();
         g.rawControlDelta[lastCi] = r1;
         for (int i = 0; i < 9; ++i) g.check_overdrive(0, "overflow");
         if (g.clear_excursions_if_all_bounded(bound) || g.overdriveExcursionCount != 9)
-            return 15594;
+            return 20594;
     }
 
     // Negative controls for upgraded RefDomainState (Fourth review I):
-    //   - Single corrupted unsampled interior VF point (ci=41) must be caught (15588).
-    //   - Retained FLATTEN ceiling violation on scalar-only update must be caught (15589).
+    //   - Single corrupted unsampled interior VF point (ci=41) must be caught (20588).
+    //   - Retained FLATTEN ceiling violation on scalar-only update must be caught (20589).
     {
         VirtualGpuDevice g{};
         g.init(make_turing_tu102_profile(1), 50, 25);
@@ -719,7 +719,7 @@ static int test_negative_controls_and_emergency_handback() {
         g.rawControlDelta[41] = badRaw;
         SimViolation rv{};
         if (ref_verify_successful_apply(g, req, snap, "ref-unsampled", rv, nullptr, nullptr, true))
-            return 15588;
+            return 20588;
 
         g.reset_hardware_to_stock(50);
         RefDomainState prior{};
@@ -740,7 +740,7 @@ static int test_negative_controls_and_emergency_handback() {
         scalarOnly.gpuOffsetMHz = 20;
         SimViolation fv{};
         if (ref_verify_successful_apply(g, scalarOnly, snap, "ref-retained-flatten", fv, &prior, nullptr, false))
-            return 15589;
+            return 20589;
     }
 
     active_world() = nullptr;

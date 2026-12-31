@@ -86,7 +86,7 @@ inline bool ref_stats_check_acceptance_rate(const RefWalkStats& s,
                       "ref acceptance rate too low: accepted=%d/%d valid ops (gfx=%d/%d)",
                       s.validOpsAccepted, s.validOpsAttempted,
                       s.graphicsOpsAccepted, s.graphicsOpsAttempted);
-        out.fail(15567, buf, ctx);
+        out.fail(20567, buf, ctx);
         return false;
     }
     if (s.graphicsOpsAttempted >= 10 && s.graphicsOpsAccepted * 2 < s.graphicsOpsAttempted) {
@@ -94,7 +94,7 @@ inline bool ref_stats_check_acceptance_rate(const RefWalkStats& s,
         std::snprintf(buf, sizeof(buf),
                       "ref graphics acceptance rate too low: gfx=%d/%d",
                       s.graphicsOpsAccepted, s.graphicsOpsAttempted);
-        out.fail(15567, buf, ctx);
+        out.fail(20567, buf, ctx);
         return false;
     }
     return true;
@@ -301,16 +301,16 @@ inline bool ref_model_verify_retired_intent(const RefDomainState& m,
                           internalHasActive ? 1 : 0, internalActive.hasFan ? 1 : 0,
                           internalActive.hasGpuOffset ? 1 : 0, internalActive.hasMemOffset ? 1 : 0,
                           internalActive.hasPowerLimit ? 1 : 0, internalActive.hasLock ? 1 : 0);
-            out.fail(15564, buf, ctx);
+            out.fail(20564, buf, ctx);
             return false;
         }
     }
     if (!m.hasGpuOffset && internalHasActive && internalActive.hasGpuOffset) {
-        out.fail(15565, "ref model violation: rolled-back/absent GPU offset resurrected in activeDesired", ctx);
+        out.fail(20565, "ref model violation: rolled-back/absent GPU offset resurrected in activeDesired", ctx);
         return false;
     }
     if (!m.hasPowerLimit && internalHasActive && internalActive.hasPowerLimit) {
-        out.fail(15566, "ref model violation: rolled-back/absent power limit resurrected in activeDesired", ctx);
+        out.fail(20566, "ref model violation: rolled-back/absent power limit resurrected in activeDesired", ctx);
         return false;
     }
     return true;
@@ -325,7 +325,7 @@ inline bool ref_model_check_acceptance_rate(const RefDomainState& m,
         std::snprintf(buf, sizeof(buf),
                       "ref acceptance rate too low: accepted=%d/%d valid ops",
                       m.validOpsAccepted, m.validOpsAttempted);
-        out.fail(15567, buf, ctx);
+        out.fail(20567, buf, ctx);
         return false;
     }
     return true;
@@ -341,7 +341,7 @@ inline bool ref_verify_prewrite_refusal(int writesBefore,
         std::snprintf(buf, sizeof(buf),
                       "ref pre-write refusal mutated hardware: +%d write(s)",
                       writesAfter - writesBefore);
-        out.fail(15568, buf, ctx);
+        out.fail(20568, buf, ctx);
         return false;
     }
     return true;
@@ -418,7 +418,20 @@ inline bool ref_in_flat_floor(const VirtualGpuDevice& gpu, int ci) {
         if (gpu.profile.stockBaseKHz[end] != gpu.profile.stockBaseKHz[first]) break;
         ++run;
     }
-    return run >= 4 && ci < end;
+    if (run >= 4 && ci < end) return true;
+    // Temperature moves the end of the floor: what the driver shows counts, too.
+    VFCurvePoint live[VF_NUM_POINTS]{};
+    int offsets[VF_NUM_POINTS]{};
+    gpu.evaluate_live_curve(live, offsets, nullptr);
+    if (ci >= gpu.profile.pointCount || !live[ci].freq_kHz) return false;
+    const auto base = [&](int i) { return ((int)live[i].freq_kHz - offsets[i] + 500) / 1000; };
+    run = 0;
+    for (int i = first; i < gpu.profile.pointCount; ++i) {
+        if (!live[i].freq_kHz) continue;
+        if (base(i) != base(first)) return false;
+        if (++run >= 4 && i >= ci) return true;
+    }
+    return false;
 }
 
 // Verify hardware registers independently after an Apply returned OK.
@@ -504,7 +517,7 @@ inline bool ref_verify_successful_apply(const VirtualGpuDevice& gpu,
             std::snprintf(buf, sizeof(buf),
                           "ref mismatch mem offset: actual=%d effMHz expected=%d effMHz",
                           actual, exp.memEffMHz);
-            out.fail(15550, buf, ctx);
+            out.fail(20550, buf, ctx);
             return false;
         }
     } else if (priorHwTrusted && priorState->hasMemOffset && !replacesProfile) {
@@ -515,7 +528,7 @@ inline bool ref_verify_successful_apply(const VirtualGpuDevice& gpu,
             std::snprintf(buf, sizeof(buf),
                           "ref untouched mem clobbered: actual=%d effMHz expected=%d effMHz",
                           actual, priorState->memEffMHz);
-            out.fail(15550, buf, ctx);
+            out.fail(20550, buf, ctx);
             return false;
         }
     }
@@ -528,7 +541,7 @@ inline bool ref_verify_successful_apply(const VirtualGpuDevice& gpu,
             std::snprintf(buf, sizeof(buf),
                           "ref mismatch power limit: actual=%u mW expected=%d mW",
                           gpu.powerLimitMw, exp.powerMw);
-            out.fail(15551, buf, ctx);
+            out.fail(20551, buf, ctx);
             return false;
         }
     } else if (priorHwTrusted && priorState->hasPowerLimit &&
@@ -540,7 +553,7 @@ inline bool ref_verify_successful_apply(const VirtualGpuDevice& gpu,
             std::snprintf(buf, sizeof(buf),
                           "ref untouched power clobbered: actual=%u mW expected=%d mW",
                           gpu.powerLimitMw, priorState->powerMw);
-            out.fail(15551, buf, ctx);
+            out.fail(20551, buf, ctx);
             return false;
         }
     }
@@ -552,7 +565,7 @@ inline bool ref_verify_successful_apply(const VirtualGpuDevice& gpu,
             std::snprintf(buf, sizeof(buf),
                           "ref mismatch hard pin: active=%d max=%u MHz expected=%u MHz",
                           gpu.pinActive ? 1 : 0, gpu.pinMaxMHz, effLockMHz);
-            out.fail(15552, buf, ctx);
+            out.fail(20552, buf, ctx);
             return false;
         }
     }
@@ -563,7 +576,7 @@ inline bool ref_verify_successful_apply(const VirtualGpuDevice& gpu,
                 std::snprintf(buf, sizeof(buf),
                               "ref mismatch fan AUTO: allAuto=%d snapMode=%d",
                               gpu.all_fans_auto() ? 1 : 0, snap.activeFanMode);
-                out.fail(15553, buf, ctx);
+                out.fail(20553, buf, ctx);
                 return false;
             }
         } else if (exp.expectedFanMode == FAN_MODE_FIXED) {
@@ -572,7 +585,7 @@ inline bool ref_verify_successful_apply(const VirtualGpuDevice& gpu,
                 std::snprintf(buf, sizeof(buf),
                               "ref mismatch fan FIXED: snapMode=%d expected=%d",
                               snap.activeFanMode, FAN_MODE_FIXED);
-                out.fail(15554, buf, ctx);
+                out.fail(20554, buf, ctx);
                 return false;
             }
             for (unsigned int f = 0; f < gpu.profile.fanCount && f < MAX_GPU_FANS; ++f) {
@@ -585,7 +598,7 @@ inline bool ref_verify_successful_apply(const VirtualGpuDevice& gpu,
                                   "ref mismatch fan[%u] FIXED: policy=%u duty=%u%% expected=%d%%",
                                   f, gpu.fans[f].policy,
                                   gpu.fans[f].targetDutyPct, exp.expectedFanPct);
-                    out.fail(15554, buf, ctx);
+                    out.fail(20554, buf, ctx);
                     return false;
                 }
             }
@@ -595,7 +608,7 @@ inline bool ref_verify_successful_apply(const VirtualGpuDevice& gpu,
                 std::snprintf(buf, sizeof(buf),
                               "ref mismatch fan CURVE: snapMode=%d",
                               snap.activeFanMode);
-                out.fail(15555, buf, ctx);
+                out.fail(20555, buf, ctx);
                 return false;
             }
         }
@@ -609,7 +622,7 @@ inline bool ref_verify_successful_apply(const VirtualGpuDevice& gpu,
                               "ref composed-VF leaked nonzero NVML scalar: scalar=%d MHz (req=%d excl=%d lock=%d)",
                               gpu.active_scalar_gpu_offset_mhz(), req.gpuOffsetMHz,
                               req.gpuOffsetExcludeLowCount, effLockMode);
-                out.fail(15556, buf, ctx);
+                out.fail(20556, buf, ctx);
                 return false;
             }
         } else if (gpu.profile.separateNvmlGraphicsScalar && !expectComposedGpuInVf) {
@@ -629,7 +642,7 @@ inline bool ref_verify_successful_apply(const VirtualGpuDevice& gpu,
                         std::snprintf(buf, sizeof(buf),
                                       "ref split-backend stacking: scalar=%d MHz left %+d kHz VF delta at ci=%d",
                                       gpu.active_scalar_gpu_offset_mhz(), vfKHz, ci);
-                        out.fail(15556, buf, ctx);
+                        out.fail(20556, buf, ctx);
                         return false;
                     }
                 }
@@ -657,7 +670,7 @@ inline bool ref_verify_successful_apply(const VirtualGpuDevice& gpu,
                               "ref mismatch gpu offset at ci=%d: actual=%d MHz expected=%d MHz (scalar=%d tol=%d)",
                               ci, actualOff, req.gpuOffsetMHz,
                               gpu.active_scalar_gpu_offset_mhz(), binTol);
-                out.fail(15556, buf, ctx);
+                out.fail(20556, buf, ctx);
                 return false;
             }
         }
@@ -685,7 +698,7 @@ inline bool ref_verify_successful_apply(const VirtualGpuDevice& gpu,
                         std::snprintf(buf, sizeof(buf),
                                       "ref mismatch exclude-low leaked onto ci=%d: offset=%d MHz (exclude=%d)",
                                       lowCi, lowOff, req.gpuOffsetExcludeLowCount);
-                        out.fail(15557, buf, ctx);
+                        out.fail(20557, buf, ctx);
                         return false;
                     }
                 } else if (preApplyOffsetsMHz && !(replacesProfile && !(priorState && priorState->active))) {
@@ -697,7 +710,7 @@ inline bool ref_verify_successful_apply(const VirtualGpuDevice& gpu,
                         std::snprintf(buf, sizeof(buf),
                                       "ref unowned exclude-low mutated ci=%d: before=%d MHz after=%d MHz (exclude=%d)",
                                       lowCi, preOff, lowOff, req.gpuOffsetExcludeLowCount);
-                        out.fail(15557, buf, ctx);
+                        out.fail(20557, buf, ctx);
                         return false;
                     }
                 }
@@ -717,7 +730,7 @@ inline bool ref_verify_successful_apply(const VirtualGpuDevice& gpu,
                               "ref explicit VF point mismatch at ci=%d: live=%u kHz target=%u kHz (scalar=%d)",
                               ci, liveCurve[ci].freq_kHz, targetKHz,
                               gpu.active_scalar_gpu_offset_mhz());
-                out.fail(15556, buf, ctx);
+                out.fail(20556, buf, ctx);
                 return false;
             }
         }
@@ -747,7 +760,7 @@ inline bool ref_verify_successful_apply(const VirtualGpuDevice& gpu,
                 std::snprintf(buf, sizeof(buf),
                               "ref flatten tail exceeded target at ci=%d: live=%u kHz > max=%u kHz (retained=%d)",
                               ci, liveCurve[ci].freq_kHz, maxTailKHz, retainedLock ? 1 : 0);
-                out.fail(15556, buf, ctx);
+                out.fail(20556, buf, ctx);
                 return false;
             }
         }
@@ -760,24 +773,24 @@ inline bool ref_verify_reset_to_stock(const VirtualGpuDevice& gpu,
                                       const char* ctx,
                                       SimViolation& out) {
     if (!gpu.all_fans_auto()) {
-        out.fail(15558, "ref reset mismatch: hardware fans not AUTO after Reset OK", ctx);
+        out.fail(20558, "ref reset mismatch: hardware fans not AUTO after Reset OK", ctx);
         return false;
     }
     if (gpu.pinActive) {
-        out.fail(15559, "ref reset mismatch: hard pin still active after Reset OK", ctx);
+        out.fail(20559, "ref reset mismatch: hard pin still active after Reset OK", ctx);
         return false;
     }
     if (gpu.scalarMemOffsetP0EffMHz != 0 || gpu.scalarMemOffsetGlobalEffMHz != 0) {
-        out.fail(15560, "ref reset mismatch: memory offset non-zero after Reset OK", ctx);
+        out.fail(20560, "ref reset mismatch: memory offset non-zero after Reset OK", ctx);
         return false;
     }
     if (gpu.profile.powerSupported &&
         gpu.powerLimitMw != gpu.profile.powerDefaultMw) {
-        out.fail(15561, "ref reset mismatch: power limit not default after Reset OK", ctx);
+        out.fail(20561, "ref reset mismatch: power limit not default after Reset OK", ctx);
         return false;
     }
     if (snap.activeFanMode != FAN_MODE_AUTO) {
-        out.fail(15562, "ref reset mismatch: snapshot activeFanMode not AUTO after Reset OK", ctx);
+        out.fail(20562, "ref reset mismatch: snapshot activeFanMode not AUTO after Reset OK", ctx);
         return false;
     }
     // Verify EVERY populated VF point returned to zero offset after Reset OK.
@@ -788,7 +801,7 @@ inline bool ref_verify_reset_to_stock(const VirtualGpuDevice& gpu,
             std::snprintf(buf, sizeof(buf),
                           "ref reset mismatch: VF offset at ci=%d is %d MHz after Reset OK",
                           ci, ptOff);
-            out.fail(15563, buf, ctx);
+            out.fail(20563, buf, ctx);
             return false;
         }
     }

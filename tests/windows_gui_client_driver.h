@@ -352,8 +352,9 @@ public:
     }
     bool dirty() const { return link->dirty != 0; }
     const char* status() const {
-        std::snprintf(statusText, sizeof(statusText), "%s %s%s%s%s", link->status, link->serviceError, link->boxes ? " | last message: " : "",
-                      link->boxes ? link->box : "", link->shownValid ? "" : link->captureError);
+        std::snprintf(statusText, sizeof(statusText), "%s %s%s%s%s%s%s", link->status, link->serviceError, link->boxes ? " | last message: " : "",
+                      link->boxes ? link->box : "", link->shownValid ? "" : link->captureError,
+                      link->blockedCalls ? " | refused: " : "", link->blockedCalls ? link->blocked : "");
         return statusText;
     }
     bool retained(DesiredSettings* out) const {

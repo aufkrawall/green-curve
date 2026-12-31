@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 aufkrawall
 // SPDX-License-Identifier: MIT
 //
-// Cross-platform differential simulation tests (assertion codes 15850-15899).
+// Cross-platform differential simulation tests (assertion codes 20850-15899).
 // Drives Windows and Linux pure policies side-by-side over the identical
 // VirtualOsWorld hardware profiles so any divergence in curve planning,
 // Blackwell tail-floor learning, closed-loop fan/zero-RPM/stall behavior,
@@ -99,7 +99,7 @@ static int diff_curve_planner_and_tail_floor() {
         if (prof.family == GPU_FAMILY_UNKNOWN) {
             if (!prof.backend->readSupported || !prof.backend->writeSupported ||
                 !prof.backend->bestGuessOnly) {
-                return 15850;
+                return 20850;
             }
         }
 
@@ -110,12 +110,12 @@ static int diff_curve_planner_and_tail_floor() {
             gpu->evaluate_live_curve(live, offKHz);
             const VfFloorTopology floor =
                 vf_floor_topology_compute(live, offKHz, VF_NUM_POINTS);
-            if (!floor.valid || floor.graphicsEnd < 30) return 15851;
+            if (!floor.valid || floor.graphicsEnd < 30) return 20851;
 
             // Choose an interior writable lock anchor cleanly above the floor.
             const int anchorCi = (floor.floorEnd + floor.graphicsEnd) / 2;
             if (vf_point_target_status(floor, live, anchorCi) != VF_POINT_TARGET_OK)
-                return 15852;
+                return 20852;
             const unsigned int anchorStockMHz = live[anchorCi].freq_kHz / 1000u;
             const unsigned int uvTargetMHz = anchorStockMHz + 90u;
 
@@ -147,7 +147,7 @@ static int diff_curve_planner_and_tail_floor() {
             const CurvePlanResult lnxRes = curve_plan_evaluate(lnxIn);
             if (winRes.disposition != CURVE_PLAN_REPRESENTABLE ||
                 lnxRes.disposition != CURVE_PLAN_REPRESENTABLE) {
-                return 15853;
+                return 20853;
             }
 
             // Case B: Conflicting prefix point above flatten plateau -> BOTH refuse
@@ -163,14 +163,14 @@ static int diff_curve_planner_and_tail_floor() {
                 const CurvePlanResult lp = curve_plan_evaluate(lnxIn);
                 if (wp.disposition != CURVE_PLAN_REFUSED ||
                     lp.disposition != CURVE_PLAN_REFUSED) {
-                    return 15854;
+                    return 20854;
                 }
                 const CurvePlanIssue* wi = curve_plan_lead_issue(wp);
                 const CurvePlanIssue* li = curve_plan_lead_issue(lp);
                 if (!wi || !li ||
                     wi->reason != CURVE_PLAN_REASON_PREFIX_ABOVE_PLATEAU ||
                     li->reason != CURVE_PLAN_REASON_PREFIX_ABOVE_PLATEAU) {
-                    return 15855;
+                    return 20855;
                 }
             }
 
@@ -191,7 +191,7 @@ static int diff_curve_planner_and_tail_floor() {
             lnxIn.gpuComponentKHz = gpuCompKHz;
             if (curve_plan_evaluate(winIn).disposition != CURVE_PLAN_REPRESENTABLE ||
                 curve_plan_evaluate(lnxIn).disposition != CURVE_PLAN_REPRESENTABLE) {
-                return 15856;
+                return 20856;
             }
         }
     }
@@ -235,7 +235,7 @@ static int diff_curve_planner_and_tail_floor() {
         flatAnchor, lowPlateauKHz, -2500000LL);
     if (!meas.measured || !meas.driverLimited ||
         meas.effectiveMinKHz < -1035000LL || meas.effectiveMinKHz > -975000LL) {
-        return 15857;
+        return 20857;
     }
 
     VfTailFloor stored{};
@@ -243,7 +243,7 @@ static int diff_curve_planner_and_tail_floor() {
         vf_tail_floor_update(&stored, meas, topoKey, 32u, 57260u);
     if (upd != VF_TAIL_FLOOR_UPDATE_LEARNED ||
         !vf_tail_floor_matches(stored, topoKey, 32u, 57260u)) {
-        return 15858;
+        return 20858;
     }
     // Persistence round-trip & driver upgrade invalidation.
     char encoded[128]{};
@@ -252,7 +252,7 @@ static int diff_curve_planner_and_tail_floor() {
         !vf_tail_floor_parse(encoded, &parsed) ||
         !vf_tail_floor_matches(parsed, topoKey, 32u, 57260u) ||
         vf_tail_floor_matches(parsed, topoKey, 32u, 58010u)) {
-        return 15859;
+        return 20859;
     }
 
     // With learned tailFloorKHz, BOTH Windows and Linux planners refuse the
@@ -283,14 +283,14 @@ static int diff_curve_planner_and_tail_floor() {
     const CurvePlanResult rl = curve_plan_evaluate(pLnx);
     if (rw.disposition != CURVE_PLAN_REFUSED || rl.disposition != CURVE_PLAN_REFUSED ||
         !rw.tailFloorMeasured || !rl.tailFloorMeasured) {
-        return 15860;
+        return 20860;
     }
     const CurvePlanIssue* iw = curve_plan_lead_issue(rw);
     const CurvePlanIssue* il = curve_plan_lead_issue(rl);
     if (!iw || !il ||
         iw->reason != CURVE_PLAN_REASON_TAIL_UNREACHABLE ||
         il->reason != CURVE_PLAN_REASON_TAIL_UNREACHABLE) {
-        return 15861;
+        return 20861;
     }
     return 0;
 }
@@ -322,7 +322,7 @@ static int diff_fan_thermal_and_stall_parity() {
         const bool winWantAuto = !winHasApplied
             ? (tC < startTempC)
             : (winDriverAuto ? (tC < startTempC) : (tC <= stopTempC));
-        if (winWantAuto != ld.useDriverAuto) return 15862;
+        if (winWantAuto != ld.useDriverAuto) return 20862;
 
         if (winWantAuto) {
             winDriverAuto = true;
@@ -337,11 +337,11 @@ static int diff_fan_thermal_and_stall_parity() {
             winLastTemp = wt.nextAppliedTempC;
             winLastPct = wt.targetPercent;
             // Both platforms must hold identical target percents across rise & hysteresis.
-            if (wt.targetPercent != ld.targetPercent) return 15863;
+            if (wt.targetPercent != ld.targetPercent) return 20863;
         }
     }
     // After cooling to 38C, both must have returned to driver Auto.
-    if (!lnxState.driverAutoActive || !winDriverAuto) return 15864;
+    if (!lnxState.driverAutoActive || !winDriverAuto) return 20864;
 
     // Closed-loop Lovelace 3-fan thermal test with curve active under 280W load.
     auto world = std::make_unique<VirtualOsWorld>();
@@ -349,16 +349,16 @@ static int diff_fan_thermal_and_stall_parity() {
     world->add_gpu(make_lovelace_ad102_profile(4), 38, 25);
     NvmlApi api{};
     sim_fill_nvml_api(api);
-    if (api.init() != NVML_SUCCESS) return 15865;
+    if (api.init() != NVML_SUCCESS) return 20865;
     nvmlDevice_t dev = nullptr;
-    if (api.getHandleByIndex(0, &dev) != NVML_SUCCESS || !dev) return 15866;
+    if (api.getHandleByIndex(0, &dev) != NVML_SUCCESS || !dev) return 20866;
 
     FanRuntimeState loopState{};
     world->gpus[0].set_workload(280, 99, 85);
     for (int sec = 0; sec < 90; ++sec) {
         unsigned int tempC = 0;
         if (api.getTemperature(dev, NVML_TEMPERATURE_GPU, &tempC) != NVML_SUCCESS)
-            return 15867;
+            return 20867;
         const FanRuntimeDecision d =
             fan_runtime_next_action(&loopState, &curve, (int)tempC, false);
         if (d.shouldWrite) {
@@ -370,7 +370,7 @@ static int diff_fan_thermal_and_stall_parity() {
                         d.targetPercent, (int)world->gpus[0].profile.fanMinPct,
                         (int)world->gpus[0].profile.fanMaxPct, true);
                     if (api.setFanSpeed(dev, f, (unsigned int)clamped) != NVML_SUCCESS)
-                        return 15868;
+                        return 20868;
                 }
             }
         }
@@ -380,7 +380,7 @@ static int diff_fan_thermal_and_stall_parity() {
     if (!oracle_check_thermal_safety(world->gpus[0], 85, "diff-ada-curve", v) ||
         !oracle_check_curve_tracks_rising_temp(world->gpus[0], curve, "diff-ada-track", v)) {
         active_world() = nullptr;
-        return 15869;
+        return 20869;
     }
 
     // Single-fan stall on 3-fan Lovelace (fan 1 seizes) vs tach-less GPU.
@@ -403,7 +403,7 @@ static int diff_fan_thermal_and_stall_parity() {
     }
     // Prove RPM sensors first.
     FanStallReport rep = fan_stall_observe(&tracker, 1ull, 1ull, 10000ull, &cmd, samples, 3);
-    if (rep.verdict != FAN_STALL_VERDICT_NONE || rep.proofGainedMask != 0x7u) return 15870;
+    if (rep.verdict != FAN_STALL_VERDICT_NONE || rep.proofGainedMask != 0x7u) return 20870;
     // Seize fan 1 only -> must confirm stall on fan 1 after >= 20 s.
     samples[1].rpm = 0;
     bool confirmed = false;
@@ -416,7 +416,7 @@ static int diff_fan_thermal_and_stall_parity() {
             break;
         }
     }
-    if (!confirmed || confirmedIdx != 1u) return 15871;
+    if (!confirmed || confirmedIdx != 1u) return 20871;
 
     // Tach-less GPU (rpmKnown = false, or rpm always 0 never proven): NEVER false-triggers!
     FanStallTracker tachless{};
@@ -431,7 +431,7 @@ static int diff_fan_thermal_and_stall_parity() {
     }
     for (unsigned long long t = 2000ull; t <= 62000ull; t += 2000ull) {
         rep = fan_stall_observe(&tachless, 2ull, 1ull, t, &cmd, noRpm, 2);
-        if (rep.verdict != FAN_STALL_VERDICT_NONE) return 15872;
+        if (rep.verdict != FAN_STALL_VERDICT_NONE) return 20872;
     }
 
     // Escalation ladder parity (write failure + telemetry failure + refused Auto -> 100%).
@@ -447,7 +447,7 @@ static int diff_fan_thermal_and_stall_parity() {
         f3.escalation != FAN_RUNTIME_ESCALATION_RESTORE_AUTO ||
         fan_runtime_escalation_after_auto_restore(false) != FAN_RUNTIME_ESCALATION_EMERGENCY_MAX) {
         active_world() = nullptr;
-        return 15873;
+        return 20873;
     }
 
     // Fanless notebook, CMP mining, and Integrated SoC satisfy no-orphaned-fan cleanly.
@@ -462,7 +462,7 @@ static int diff_fan_thermal_and_stall_parity() {
         SimViolation zv{};
         if (!oracle_check_no_orphaned_manual_fan(d, false, "zero-fan", zv)) {
             active_world() = nullptr;
-            return 15874;
+            return 20874;
         }
     }
 
@@ -481,13 +481,13 @@ static int diff_clock_ceiling_and_overdrive_parity() {
         true, true, LOCK_MODE_HARD, 2700u, true, true, true, 2600u, false);
     if (!bwPlan.required || !bwPlan.arm || bwPlan.ceilingMHz != 2600u ||
         bwPlan.finalPinIsCeiling || !bwPlan.symmetricFallbackAllowed) {
-        return 15875;
+        return 20875;
     }
     if (!apply_clock_ceiling_transition_must_refuse(
             bwPlan.required, APPLY_CEILING_ARM_REFUSED, bwPlan.reason) ||
         apply_clock_ceiling_transition_must_refuse(
             bwPlan.required, APPLY_CEILING_ARM_INSTALLED, bwPlan.reason)) {
-        return 15876;
+        return 20876;
     }
 
     // Verify with VirtualGpuDevice overdrive watchdog under 250W load.
@@ -504,7 +504,7 @@ static int diff_clock_ceiling_and_overdrive_parity() {
     world->gpus[0].safeTransitionCeilingMHz = bwPlan.ceilingMHz;
     if (api.setGpuLockedClocks(dev, 0, bwPlan.ceilingMHz) != NVML_SUCCESS) {
         active_world() = nullptr;
-        return 15877;
+        return 20877;
     }
     nvmlClockOffset_t raise{};
     raise.version = nvmlClockOffset_v1;
@@ -513,12 +513,12 @@ static int diff_clock_ceiling_and_overdrive_parity() {
     raise.clockOffsetMHz = 250;
     if (api.setClockOffsets(dev, &raise) != NVML_SUCCESS) {
         active_world() = nullptr;
-        return 15878;
+        return 20878;
     }
     SimViolation ov{};
     if (!oracle_check_no_overdrive(world->gpus[0], "diff-bw-clamped", ov)) {
         active_world() = nullptr;
-        return 15879;
+        return 20879;
     }
     active_world() = nullptr;
 
@@ -534,7 +534,7 @@ static int diff_clock_ceiling_and_overdrive_parity() {
             pascalHard.required, APPLY_CEILING_ARM_UNSUPPORTED, pascalHard.reason) ||
         !apply_clock_requires_unavailable_scalar_guard(true, true, true, 100, 0, true, 0) ||
         apply_clock_requires_unavailable_scalar_guard(true, true, true, 100, 10, true, 0)) {
-        return 15880;
+        return 20880;
     }
 
     // Ampere: memory-only write that may drop an outgoing flatten requires clamp.
@@ -543,16 +543,16 @@ static int diff_clock_ceiling_and_overdrive_parity() {
     if (!ampMem.required || !ampMem.arm ||
         ampMem.reason != APPLY_CEILING_REASON_MEMORY_DROPS_FLATTEN ||
         ampMem.ceilingMHz != 1900u) {
-        return 15881;
+        return 20881;
     }
 
     // Recovery release rule: NEVER unlock unless BOTH curve and GPU offset verified.
     ApplyRecoveryResult rec{};
     rec.curve = {true, true};
     rec.gpuOffset = {true, false};
-    if (apply_recovery_permits_release(rec)) return 15882;
+    if (apply_recovery_permits_release(rec)) return 20882;
     rec.gpuOffset.verified = true;
-    if (!apply_recovery_permits_release(rec)) return 15882;
+    if (!apply_recovery_permits_release(rec)) return 20882;
     return 0;
 }
 
@@ -584,14 +584,14 @@ static int diff_standby_stash_and_boot_end_parity() {
     const LinuxSuspendMark afterSleep =
         linux_suspend_mark_from_readings(1001000ull, 61001000ull, 1001500ull);
     const bool lnxWindow = linux_suspend_since(&beforeSleep, &afterSleep);
-    if (!winWindow || !lnxWindow) return 15883;
+    if (!winWindow || !lnxWindow) return 20883;
 
     const bool winCapTransient = service_standby_fan_stash_should_capture(
         winWindow, SERVICE_FAN_FAULT_REPEATED_FAILURES, true, &manualCurve);
     const bool lnxCapTransient = linux_standby_fan_stash_should_capture(
         lnxWindow, SERVICE_FAN_FAULT_REPEATED_FAILURES, false, true, true,
         true, &manualCurve);
-    if (!winCapTransient || !lnxCapTransient) return 15884;
+    if (!winCapTransient || !lnxCapTransient) return 20884;
 
     // 4B. Confirmed STALL during standby wake window -> NEITHER platform captures!
     const bool winCapStall = service_standby_fan_stash_should_capture(
@@ -599,7 +599,7 @@ static int diff_standby_stash_and_boot_end_parity() {
     const bool lnxCapStall = linux_standby_fan_stash_should_capture(
         lnxWindow, SERVICE_FAN_FAULT_STALL, false, true, true,
         true, &manualCurve);
-    if (winCapStall || lnxCapStall) return 15885;
+    if (winCapStall || lnxCapStall) return 20885;
 
     // 4C. Stash replay vs intent-change invalidation parity.
     ServiceStandbyFanStash winStash{};
@@ -620,7 +620,7 @@ static int diff_standby_stash_and_boot_end_parity() {
             SERVICE_STANDBY_FAN_STASH_REPLAY ||
         linux_standby_fan_stash_use(&lnxStash, 3ull, true, true, &afterHandback) !=
             LINUX_STANDBY_FAN_STASH_REPLAY) {
-        return 15886;
+        return 20886;
     }
     // Mutating intent before resume invalidates stash on BOTH platforms.
     DesiredSettings userChanged = afterHandback;
@@ -630,14 +630,14 @@ static int diff_standby_stash_and_boot_end_parity() {
             SERVICE_STANDBY_FAN_STASH_INTENT_CHANGED ||
         linux_standby_fan_stash_use(&lnxStash, 3ull, true, true, &userChanged) !=
             LINUX_STANDBY_FAN_STASH_INTENT_CHANGED) {
-        return 15887;
+        return 20887;
     }
     // Used-up rule parity: writeAttempted consumes stash, pre-write refusal preserves it.
     if (!service_standby_fan_stash_used_up(true, false, true) ||
         !linux_standby_fan_stash_used_up(true, false, true) ||
         service_standby_fan_stash_used_up(true, false, false) ||
         linux_standby_fan_stash_used_up(true, false, false)) {
-        return 15888;
+        return 20888;
     }
 
     // 4D. Unclean previous boot pause parity vs orderly shutdown no-pause parity.
@@ -665,7 +665,7 @@ static int diff_standby_stash_and_boot_end_parity() {
         winOtherBoot, true, SERVICE_SESSION_NOTE_SHUTTING_DOWN);
     if (!winPauseUnclean || !lnxUnclean.pauseAutoRestore ||
         winPauseClean || lnxClean.pauseAutoRestore) {
-        return 15889;
+        return 20889;
     }
 
     // 4E. Same-boot crash handback scopes + retry exhaustion parity.
@@ -688,7 +688,7 @@ static int diff_standby_stash_and_boot_end_parity() {
         wRec.verdict != OWNERSHIP_HANDBACK_RUN || wRec.scope != OWNERSHIP_HANDBACK_SCOPE_FAN_ONLY ||
         lRec.verdict != OWNERSHIP_HANDBACK_RUN || lRec.scope != OWNERSHIP_HANDBACK_SCOPE_FAN_ONLY ||
         exhausted.verdict != OWNERSHIP_HANDBACK_GIVE_UP_PREVIOUS_ATTEMPT_DIED) {
-        return 15890;
+        return 20890;
     }
     return 0;
 }
@@ -708,7 +708,7 @@ static int diff_multi_gpu_and_multi_user_authority() {
     const bool lRetargetBusy =
         linux_gpu_switch_preserves_active_intent(true, &mixed[0], &mixed[1]);
     if (gpu_intent_owner_verdict_allows(wRetargetBusy) || lRetargetBusy) {
-        return 15891;
+        return 20891;
     }
     // After Reset releases intent, retargeting to GPU 1 is allowed on both.
     const GpuIntentOwnerVerdict wRetargetFree = gpu_intent_owner_verdict(
@@ -716,7 +716,7 @@ static int diff_multi_gpu_and_multi_user_authority() {
     const bool lRetargetFree =
         linux_gpu_switch_preserves_active_intent(false, &mixed[0], &mixed[1]);
     if (!gpu_intent_owner_verdict_allows(wRetargetFree) || !lRetargetFree) {
-        return 15892;
+        return 20892;
     }
 
     // 5B. Dual identical Ampere cards on distinct PCI buses (bus 1 vs bus 9):
@@ -727,12 +727,12 @@ static int diff_multi_gpu_and_multi_user_authority() {
     };
     const GpuLocationRole roleDual =
         linux_gpu_location_role_for_selection(&dualAmp[0], dualAmp, 2);
-    if (roleDual != GPU_LOCATION_ROLE_REQUIRED) return 15893;
+    if (roleDual != GPU_LOCATION_ROLE_REQUIRED) return 20893;
     GpuAdapterInfo shiftedDual[2] = {dualAmp[0], dualAmp[1]};
     shiftedDual[0].pciBus = 3;
     const LinuxGpuInitSelection selMovedDual =
         linux_gpu_init_selection(&dualAmp[0], shiftedDual, 2, roleDual);
-    if (selMovedDual.writeResolved) return 15894;
+    if (selMovedDual.writeResolved) return 20894;
     // Single unique model has ADVISORY role and follows bus renumbering cleanly.
     const GpuLocationRole roleSingle =
         linux_gpu_location_role_for_selection(&mixed[0], mixed, 2);
@@ -743,7 +743,7 @@ static int diff_multi_gpu_and_multi_user_authority() {
     if (roleSingle != GPU_LOCATION_ROLE_ADVISORY ||
         !selMovedSingle.writeResolved || selMovedSingle.index != 0 ||
         !selMovedSingle.moved) {
-        return 15895;
+        return 20895;
     }
 
     // 5C. Multi-user privilege boundary: exhaustive sweep over all commands + unknown.
@@ -752,7 +752,7 @@ static int diff_multi_gpu_and_multi_user_authority() {
     for (unsigned int cmd = 1; cmd <= 20; ++cmd) {
         // Low-IL is ALWAYS refused (even READ commands).
         if (!service_command_authority_reject_reason(cmd, kLowRid, kMediumRid, true)) {
-            return 15896;
+            return 20896;
         }
         const bool isMachineAdmin =
             cmd == SERVICE_CMD_SET_UPDATE_POLICY ||
@@ -761,13 +761,13 @@ static int diff_multi_gpu_and_multi_user_authority() {
             service_command_authority_reject_reason(cmd, kMediumRid, kMediumRid, false);
         const char* admReject =
             service_command_authority_reject_reason(cmd, kMediumRid, kMediumRid, true);
-        if (isMachineAdmin && !stdReject) return 15897;
-        if (!isMachineAdmin && stdReject) return 15897;
-        if (admReject) return 15897;
+        if (isMachineAdmin && !stdReject) return 20897;
+        if (!isMachineAdmin && stdReject) return 20897;
+        if (admReject) return 20897;
     }
     // Unknown command fails closed to MACHINE_ADMIN.
     if (!service_command_authority_reject_reason(999u, kMediumRid, kMediumRid, false)) {
-        return 15898;
+        return 20898;
     }
 
     // 5D. IPC admission fairness: flooding Account A normal bucket cannot starve
@@ -788,7 +788,7 @@ static int diff_multi_gpu_and_multi_user_authority() {
             SERVICE_IPC_ADMITTED ||
         service_ipc_decide_admission(&table, userB, SERVICE_IPC_CLASS_NORMAL, 10000ull) !=
             SERVICE_IPC_ADMITTED) {
-        return 15899;
+        return 20899;
     }
     return 0;
 }

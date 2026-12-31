@@ -59,6 +59,13 @@ static inline bool gc_module_mapped_version(HMODULE module, DWORD* outMs, DWORD*
 #define WinMain gc_sim_unused_WinMain
 #define GetTickCount64 win_sim_rt::sim_GetTickCount64
 #define Sleep win_sim_rt::sim_Sleep
+// A simulated power loss works on the files' content, not on the disk's cache, so
+// nothing here needs the data on the platter; forcing it took most of the run time.
+#define FlushFileBuffers(file) ((file) != INVALID_HANDLE_VALUE && (file) != nullptr ? TRUE : FALSE)
+#undef FILE_FLAG_WRITE_THROUGH
+#define FILE_FLAG_WRITE_THROUGH 0
+#undef MOVEFILE_WRITE_THROUGH
+#define MOVEFILE_WRITE_THROUGH 0
 #define LoadLibraryA win_sim_rt::sim_LoadLibraryA
 #define LoadLibraryW win_sim_rt::sim_LoadLibraryW
 #define FreeLibrary win_sim_rt::sim_FreeLibrary
@@ -96,8 +103,10 @@ static inline bool gc_module_mapped_version(HMODULE module, DWORD* outMs, DWORD*
 #define EnterCriticalSection win_sim_rt::sim_EnterCriticalSection
 #define LeaveCriticalSection win_sim_rt::sim_LeaveCriticalSection
 #define WaitForSingleObject win_sim_rt::sim_WaitForSingleObject
+#define WaitForMultipleObjects win_sim_rt::sim_WaitForMultipleObjects
 #define ReleaseMutex win_sim_rt::sim_ReleaseMutex
 #define SetServiceStatus win_sim_rt::sim_SetServiceStatus
+#define ExitProcess win_sim_rt::sim_ExitProcess
 #define CreateFileW win_sim_rt::sim_CreateFileW
 #define MoveFileExW win_sim_rt::sim_MoveFileExW
 #define DeleteFileW win_sim_rt::sim_DeleteFileW
@@ -113,8 +122,10 @@ static inline bool gc_module_mapped_version(HMODULE module, DWORD* outMs, DWORD*
 #undef DeleteFileW
 #undef MoveFileExW
 #undef CreateFileW
+#undef ExitProcess
 #undef SetServiceStatus
 #undef ReleaseMutex
+#undef WaitForMultipleObjects
 #undef WaitForSingleObject
 #undef LeaveCriticalSection
 #undef EnterCriticalSection
@@ -175,8 +186,10 @@ struct SimServiceHost {
     bool serviceStarted = false;
     gc_u64 nextOpId = 1000;
     gc_u64 expectedControlRevision = 0;  // 0: not an editor
+    bool lastStopSecuredCooling = true;
     gc_u32 answeredFanFault = 0;         // 0: the current one, as a client that just read it
-    unsigned long long nextFanPulseDueMs = 0;
+    unsigned long long watchdogDueMs = 0;
+    bool lifecycleWorkerDied = false;
 
     // Session slot indices registered by default.
     static constexpr int kSlotAdminA = 0;  // Session 1, Console, Admin, High IL
@@ -190,7 +203,6 @@ struct SimServiceHost {
         win_sim_rt::rt().trackedAppLock = &g_appLock;
         win_sim_rt::rt().trackedRuntimeLockPtr = &g_serviceRuntimeLock;
         win_sim_rt::rt().fanThreadProcAddr = service_fan_runtime_thread_proc;
-        win_sim_rt::rt().fanStopEventPtr = &g_serviceFanStopEvent;
         world.faultScheduler.externalWatchdogDepthPtr = &g_serviceHardwareWorkDepth;
         world.faultScheduler.externalPhasePtr = g_lastApplyPhase;
         locksInitialized = true;
@@ -290,12 +302,13 @@ struct SimServiceHost {
         g_serviceFanFault = ServiceFanFault{};
         g_serviceFanFaultSerial = 0;
         g_serviceUnverifiedDomains = 0;
+        g_serviceCurveInDoubt = false;
         g_sharedBankContentTrusted = 1;
         s_vfTailFloorLoadedFrom[0] = 0;
         gc_pipe_dispatch::service_admission_table().reset(world.monotonicMs);
         g_pipeTransportLeases = ServicePipeTransportLeases{};
         serviceStarted = false;
-        nextFanPulseDueMs = 0;
+        watchdogDueMs = 0;
     }
 
     // Complete clean reset: new virtual world, new virtual registry, new sandbox disk.
@@ -337,6 +350,7 @@ struct SimServiceHost {
         gc_sim::active_world() = &world;
         g_app.isServiceProcess = true;
         g_serviceStatusHandle = win_sim_rt::sim_status_handle();
+        g_serviceMainThreadId = GetCurrentThreadId();  // decides how a lost driver thread ends the process
         win_sim_rt::rt().scmStartReason = scmStartReason;
         if (!ensure_service_runtime_lock()) return false;
         if (!g_serviceStopEvent) g_serviceStopEvent = CreateEventA(nullptr, TRUE, FALSE, nullptr);
@@ -386,7 +400,7 @@ struct SimServiceHost {
         unlock_service_runtime();
 
         serviceStarted = true;
-        nextFanPulseDueMs = world.monotonicMs;
+        watchdogDueMs = world.monotonicMs + SERVICE_FAN_WATCHDOG_INTERVAL_MS;
         return hwOk;
     }
 
@@ -396,13 +410,12 @@ struct SimServiceHost {
                                  const wchar_t* nonceArg = nullptr,
                                  DWORD scmStartReason = SERVICE_START_REASON_AUTO) {
         if (cleanStop) {
-            // Orderly SCM stop: stop fan worker and reset hardware to stock if owned.
+            // Orderly SCM stop: the same two halves service_main runs.
+            service_session_note_sync("service stop");
             lock_service_runtime();
-            stop_service_fan_runtime_thread();
-            if (g_serviceHasActiveDesired) {
-                char msg[256] = {};
-                service_reset_all(msg, sizeof(msg));
-            }
+            bool hadOwnedIntent = false;
+            const bool cooling = service_main_secure_fan_for_stop_locked(false, &hadOwnedIntent);
+            lastStopSecuredCooling = service_main_reset_for_stop(hadOwnedIntent, cooling);
             unlock_service_runtime();
         }
         // Reset ALL in-process RAM globals (preserving disk sandbox + virtual registry!).
@@ -423,38 +436,26 @@ struct SimServiceHost {
         return start_service(false, nullptr, SERVICE_START_REASON_AUTO);
     }
 
-    // Advance virtual time deterministically, running real service_runtime_pulse()
-    // at every fan poll boundary while stepping thermal physics continuously.
+    // Virtual time passes: the thermal plant moves on, the service's fan worker
+    // wakes whenever its own wait is over and the main loop's watchdog ticks.
     void step_time(unsigned long long durationMs) {
+        auto& st = win_sim_rt::rt();
         const unsigned long long endMs = world.monotonicMs + durationMs;
-        while (world.monotonicMs < endMs) {
-            EnterCriticalSection(&g_appLock);
-            const bool curveActive = g_app.fanCurveRuntimeActive;
-            const bool fixedActive = g_app.fanFixedRuntimeActive;
-            unsigned long long pollMs = FAN_FIXED_RUNTIME_INTERVAL_MS;
-            if (curveActive) {
-                pollMs = (unsigned long long)g_app.activeFanCurve.pollIntervalMs;
-                if (pollMs < 250ull) pollMs = 250ull;
+        for (;;) {
+            const bool workerAlive = win_sim_rt::fan_worker_settle();
+            const unsigned long long fanDueMs = workerAlive ? st.fanDueMs : ~0ull;
+            if (!serviceStarted) watchdogDueMs = ~0ull;
+            unsigned long long next = fanDueMs < watchdogDueMs ? fanDueMs : watchdogDueMs;
+            if (next > endMs) next = endMs;
+            if (next > world.monotonicMs) world.advance_time(next - world.monotonicMs);
+            if (fanDueMs <= world.monotonicMs) {
+                win_sim_rt::fan_worker_tick();
+            } else if (watchdogDueMs <= world.monotonicMs) {
+                lifecycleWorkerDied = !service_main_watchdog_pass() || lifecycleWorkerDied;
+                watchdogDueMs = world.monotonicMs + SERVICE_FAN_WATCHDOG_INTERVAL_MS;
+            } else if (world.monotonicMs >= endMs) {
+                return;
             }
-            LeaveCriticalSection(&g_appLock);
-
-            if (!curveActive && !fixedActive) {
-                world.advance_time(endMs - world.monotonicMs);
-                nextFanPulseDueMs = world.monotonicMs;
-                break;
-            }
-            if (nextFanPulseDueMs < world.monotonicMs) nextFanPulseDueMs = world.monotonicMs;
-            if (nextFanPulseDueMs > endMs) {
-                world.advance_time(endMs - world.monotonicMs);
-                break;
-            }
-            if (nextFanPulseDueMs > world.monotonicMs) {
-                world.advance_time(nextFanPulseDueMs - world.monotonicMs);
-            }
-            lock_service_runtime();
-            service_runtime_pulse();
-            unlock_service_runtime();
-            nextFanPulseDueMs = world.monotonicMs + pollMs;
         }
     }
 
@@ -530,7 +531,6 @@ struct SimServiceHost {
         if (extraFlags & SERVICE_REQUEST_FLAG_FAN_RECOVERY)
             req.expectedFanFaultSerial = answeredFanFault ? answeredFanFault : fan_recovery_shown_serial(snap.snapshot.fanFault);
         ServiceResponse resp = exec_request(req, caller);
-        if (resp.status == SERVICE_STATUS_OK) nextFanPulseDueMs = world.monotonicMs;
         return resp;
     }
 
@@ -552,49 +552,13 @@ struct SimServiceHost {
         return exec_request(req, caller);
     }
 
-    // Synchronously drain the real lifecycle inbox and run pending lifecycle actions.
+    // The lifecycle worker's own wake, as often as it would wake itself again.
     void drain_lifecycle() {
-        ServiceLifecycleInbox inbox = {};
-        EnterCriticalSection(&g_appLock);
-        inbox = g_serviceLifecycleInbox;
-        memset(&g_serviceLifecycleInbox, 0, sizeof(g_serviceLifecycleInbox));
-        LeaveCriticalSection(&g_appLock);
-        if (inbox.suspendDiagnosticPending || inbox.resumeDiagnosticPending) {
-            service_session_note_sync(inbox.resumeDiagnosticPending ? "resume" : "suspend");
-        }
-        if (inbox.logoffPending &&
-            (!inbox.sessionEventPending ||
-             inbox.sessionEventType != WTS_SESSION_LOGOFF ||
-             inbox.sessionEventSessionId != inbox.logoffSessionId)) {
-            ServiceLifecycleIdentity id = {};
-            service_logoff_identity_from_cached_state(inbox.logoffSessionId, &id);
-            service_lifecycle_worker_reduce_logoff(&id, inbox.logoffSessionId);
-        }
-        if (inbox.logonSessionEventPending &&
-            (!inbox.sessionEventPending ||
-             inbox.sessionEventType != WTS_SESSION_LOGON ||
-             inbox.sessionEventSessionId != inbox.logonSessionEventSessionId)) {
-            service_handle_session_change(WTS_SESSION_LOGON, inbox.logonSessionEventSessionId);
-        }
-        if (inbox.sessionEventPending) {
-            service_handle_session_change(inbox.sessionEventType, inbox.sessionEventSessionId);
-        }
-        if (inbox.taskHandoffPending) {
-            service_lifecycle_worker_queue_logon(&inbox.taskHandoffIdentity,
-                SERVICE_LIFECYCLE_TRIGGER_TASK_HANDOFF, "authenticated scheduled-task handoff");
-        }
-        for (int pass = 0; pass < 4; ++pass) {
+        for (int wake = 0; wake < 8; ++wake) {
             ResetEvent(g_serviceLifecycleWakeEvent);
-            service_lifecycle_attempt_ownership_handback();
-            service_lifecycle_attempt_logon();
-            service_lifecycle_attempt_standby_restore();
-            service_lifecycle_attempt_driver_restore();
+            service_lifecycle_process_wake(true, false, false, false);
             if (WaitForSingleObject(g_serviceLifecycleWakeEvent, 0) != WAIT_OBJECT_0) break;
         }
-        if (!service_has_pending_logon_apply()) {
-            service_lifecycle_close_config_watches();
-        }
-        nextFanPulseDueMs = world.monotonicMs;
     }
 
     void suspend_and_resume(unsigned long long sleepMs, int wakeTempC = 32,

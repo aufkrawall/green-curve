@@ -271,6 +271,34 @@ inline SimGpuProfile make_blackwell_gb205_profile(unsigned int bus = 1) {
     return p;
 }
 
+// The table a real RTX 5070 reported at stock (2026-12-08), reduced to the points
+// the maintainer recorded and straight lines between them; the same numbers are
+// in curve_plan_fixtures.h.  What the even table above cannot show: 45 points on
+// one floor frequency, steps of up to 87 MHz, a separate last point at 540 mV and
+// a tail the driver lowers by no more than 1005 MHz.  Fan, power and heat values
+// stay synthetic.
+inline SimGpuProfile make_blackwell_recorded_profile(unsigned int bus = 1) {
+    SimGpuProfile p = make_blackwell_gb205_profile(bus);
+    fill_identity(p, "NVIDIA GeForce RTX 5070 (Sim, recorded curve)", 0x2F0410DEu, 0x89E71043u, bus,
+                  "GPU-50705070-1111-2222-3333-000000000015");
+    p.driverFlattenTailCapKHz = -1005000;
+    struct Anchor { int ci; unsigned int khz; };
+    static const Anchor anchors[] = {{45, 202000u}, {56, 1162000u}, {68, 2205000u}, {75, 2452000u}, {126, 3187000u}};
+    unsigned int millivolt = 450;
+    for (int i = 0; i < 127; ++i) {
+        if (i) millivolt += (i % 4 == 1) ? 10u : 5u;
+        p.baseVoltUv[i] = millivolt * 1000u;
+        p.stockBaseKHz[i] = 180000u;
+        for (int a = 0; a + 1 < 5; ++a)
+            if (i >= anchors[a].ci && i <= anchors[a + 1].ci)
+                p.stockBaseKHz[i] = anchors[a].khz + (unsigned int)((long long)(anchors[a + 1].khz - anchors[a].khz) *
+                    (i - anchors[a].ci) / (anchors[a + 1].ci - anchors[a].ci));
+    }
+    p.baseVoltUv[127] = 540000u;
+    p.stockBaseKHz[127] = 0u;
+    return p;
+}
+
 // Unsupported / future architecture: MUST retain read + write support by default!
 inline SimGpuProfile make_unsupported_future_profile(unsigned int bus = 1) {
     SimGpuProfile p = make_blackwell_gb205_profile(bus);

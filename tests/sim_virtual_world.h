@@ -54,6 +54,7 @@ struct OverdriveExcursion {
 struct VirtualGpuDevice {
     SimGpuProfile profile{};
     bool present = true;
+    unsigned int handleGeneration = 1;
 
     // Clock / VF / power / lock registers.
     int rawControlDelta[VF_NUM_POINTS] = {};
@@ -118,6 +119,7 @@ struct VirtualGpuDevice {
     int tjMaxMilliC = 93000;
     bool hwThrottled = false;
     int lastReadTempC = 38;
+    int writeDelayMs = 0;  // a graphics offset is accepted now and takes effect this much later
     bool delayedWritePending = false;
     unsigned long long delayedWriteApplyAtMs = 0;
     int delayedWriteScalarGpuMHz = 0;
@@ -135,6 +137,7 @@ struct VirtualGpuDevice {
         maxExcursion = OverdriveExcursion{};
         std::memset(excursions, 0, sizeof(excursions));
         overdriveExcursionCount = 0;
+        std::memset(pointPeakKHz, 0, sizeof(pointPeakKHz));
     }
 
     // Return true and clear excursions ONLY when every recorded excursion fits
@@ -320,7 +323,30 @@ struct VirtualGpuDevice {
         return mhz;
     }
 
+    // What each voltage point could run at after a write, a clock limit
+    // included.  Also on GPUs that have no clock limit to protect them.
+    void capped_curve_khz(unsigned int out[VF_NUM_POINTS]) const {
+        VFCurvePoint live[VF_NUM_POINTS]{};
+        evaluate_live_curve(live, nullptr, nullptr);
+        for (int ci = 0; ci < VF_NUM_POINTS; ++ci) {
+            out[ci] = live[ci].freq_kHz;
+            if (pinActive && pinMaxMHz > 0 && out[ci] > pinMaxMHz * 1000u) out[ci] = pinMaxMHz * 1000u;
+        }
+    }
+    unsigned int pointPeakKHz[VF_NUM_POINTS] = {};
+    char pointPeakPhase[VF_NUM_POINTS][32] = {};
+    void note_point_peaks(const char* phase) {
+        unsigned int now[VF_NUM_POINTS] = {};
+        capped_curve_khz(now);
+        for (int ci = 0; ci < VF_NUM_POINTS; ++ci) {
+            if (now[ci] <= pointPeakKHz[ci]) continue;
+            pointPeakKHz[ci] = now[ci];
+            std::snprintf(pointPeakPhase[ci], sizeof(pointPeakPhase[ci]), "%s", phase ? phase : "write");
+        }
+    }
+
     void check_overdrive(unsigned int gpuIdx, const char* phase) {
+        if (monitorOverdrive && loadWatts >= 100) note_point_peaks(phase);
         if (!monitorOverdrive || !profile.supportsHardPin || loadWatts < 100 ||
             safeTransitionCeilingMHz == 0) {
             return;
@@ -559,14 +585,15 @@ enum SimLockId : int {
 };
 
 struct LockOrderOracle {
-    int stack[16] = {};
-    int depth = 0;
+    // Which locks a thread holds belongs to that thread; the findings are shared.
+    static inline thread_local int stack[16] = {};
+    static inline thread_local int depth = 0;
     int inversionCount = 0;
     int driverCallUnderAppLockCount = 0;
     int diskIoUnderAppLockCount = 0;
     char firstViolation[192] = {};
 
-    void reset() { *this = LockOrderOracle{}; }
+    void reset() { *this = LockOrderOracle{}; depth = 0; }
 
     void note_violation(const char* msg) {
         if (!firstViolation[0] && msg) {
@@ -638,6 +665,7 @@ struct VirtualOsWorld {
     // Hardware bus.
     VirtualGpuDevice gpus[MAX_GPU_ADAPTERS] = {};
     unsigned int gpuCount = 0;
+    int staleHandleCalls = 0;
     unsigned int nvmlOrder[MAX_GPU_ADAPTERS] = {};
     unsigned int nvapiOrder[MAX_GPU_ADAPTERS] = {};
 
@@ -661,6 +689,13 @@ struct VirtualOsWorld {
     char bootId[64] = "sim-boot-0001";
 
     LockOrderOracle lockOracle{};
+    // Runs on the calling thread before the driver call does anything: a test
+    // holds the call there, or ends the thread in it.  Kept across reset().
+    void (*onDriverCall)(const char* apiName) = nullptr;
+    void enter_driver(const char* apiName) {
+        lockOracle.check_driver_call(apiName);
+        if (onDriverCall) onDriverCall(apiName);
+    }
     SimFaultScheduler faultScheduler{};
 
     void reset() {
@@ -672,6 +707,7 @@ struct VirtualOsWorld {
         }
         nvmlInstalled = true;
         nvapiInstalled = true;
+        staleHandleCalls = 0;
         nvmlInitRefs = 0;
         nvmlForceUninitialized = false;
         nvapiInitialized = false;
@@ -763,6 +799,7 @@ struct VirtualOsWorld {
             gpus[i].reset_hardware_to_stock(bootTempC);
             gpus[i].gpuLost = false;
             gpus[i].nvapiHandleInvalidated = false;
+            ++gpus[i].handleGeneration;
         }
     }
 
@@ -787,20 +824,27 @@ struct VirtualOsWorld {
             if (resetHardware) gpus[i].reset_hardware_to_stock(-1);
             gpus[i].gpuLost = false;
             gpus[i].nvapiHandleInvalidated = false;
+            ++gpus[i].handleGeneration;
         }
     }
 
     // Lookup physical GPU index from opaque NVML/NvAPI handles (encoded as 1-based).
     VirtualGpuDevice* gpu_from_handle(void* h, unsigned int* idxOut = nullptr) {
+        // A handle belongs to one driver session: after a driver upgrade, a
+        // reboot or the return of a removed GPU the old one names nothing.
         const uintptr_t raw = reinterpret_cast<uintptr_t>(h);
-        if (raw == 0 || raw > gpuCount) return nullptr;
-        const unsigned int idx = (unsigned int)(raw - 1u);
+        if ((raw & 0xFFu) == 0 || (raw & 0xFFu) > gpuCount) return nullptr;
+        const unsigned int idx = (unsigned int)((raw & 0xFFu) - 1u);
+        if ((raw >> 8) != gpus[idx].handleGeneration) {
+            ++staleHandleCalls;
+            return nullptr;
+        }
         if (idxOut) *idxOut = idx;
         return &gpus[idx];
     }
 
-    static void* handle_for_gpu(unsigned int idx) {
-        return reinterpret_cast<void*>(static_cast<uintptr_t>(idx + 1u));
+    void* handle_for_gpu(unsigned int idx) const {
+        return reinterpret_cast<void*>(((uintptr_t)gpus[idx].handleGeneration << 8) | (idx + 1u));
     }
 
     unsigned int visible_nvml_count() const {

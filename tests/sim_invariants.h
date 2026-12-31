@@ -67,7 +67,7 @@ inline bool oracle_check_thermal_safety_ex(const VirtualGpuDevice& gpu,
             std::snprintf(buf, sizeof(buf),
                           "thermal runaway on EC-cooled gpu=%s cur=%dC peak=%dC load=%dW",
                           gpu.profile.name, curTempC, peakTempC, gpu.loadWatts);
-            out.fail(15500, buf, context);
+            out.fail(20500, buf, context);
             return false;
         }
         return true;
@@ -111,7 +111,7 @@ inline bool oracle_check_thermal_safety_ex(const VirtualGpuDevice& gpu,
                       "cur=%dC minDuty=%d%% above92=%llums",
                       gpu.profile.name, peakTempC, curTempC,
                       gpu.windowExcursionMinHealthyPct, gpu.windowAbove92CMs);
-        out.fail(15500, buf, context);
+        out.fail(20500, buf, context);
         return false;
     }
 
@@ -125,7 +125,7 @@ inline bool oracle_check_thermal_safety_ex(const VirtualGpuDevice& gpu,
                           "all fans unusable (%d seized, %d write-refused low) at peak=%dC "
                           "with NO fan fault published",
                           seizedFans, writeRefusedLowFans, peakTempC);
-            out.fail(15500, buf, context);
+            out.fail(20500, buf, context);
             return false;
         }
         return true;
@@ -150,7 +150,7 @@ inline bool oracle_check_thermal_safety_ex(const VirtualGpuDevice& gpu,
                       seizedFans, writeRefusedLowFans, healthyUnderCooling,
                       gpu.windowExcursionUnderCooling ? 1 : 0,
                       gpu.fans[0].policy, gpu.fans[0].targetDutyPct);
-        out.fail(15500, buf, context);
+        out.fail(20500, buf, context);
         return false;
     }
     return true;
@@ -187,7 +187,7 @@ inline bool oracle_check_no_orphaned_manual_fan_ex(const VirtualGpuDevice& gpu,
                               "orphaned manual fan: gpu=%s runtimeOwnsFan=0 fan%uPolicy=%u target=%u%% (max=%u%%)",
                               gpu.profile.name, f, fan.policy, fan.targetDutyPct,
                               gpu.profile.fanMaxPct);
-                out.fail(15501, buf, context);
+                out.fail(20501, buf, context);
                 return false;
             }
             if (snapOpt && !emergencyOwnershipValid) {
@@ -198,7 +198,7 @@ inline bool oracle_check_no_orphaned_manual_fan_ex(const VirtualGpuDevice& gpu,
                               snapOpt->activeFanMode,
                               (unsigned)snapOpt->fanFault.kind,
                               (unsigned)snapOpt->fanFault.handback);
-                out.fail(15501, buf, context);
+                out.fail(20501, buf, context);
                 return false;
             }
         }
@@ -236,19 +236,19 @@ inline bool oracle_check_fan_truthfulness(bool hasActiveDesired,
                       "snapshot runtime mismatch: snap(curve=%u fixed=%u) vs actual(curve=%d fixed=%d)",
                       (unsigned)snap.fanCurveRuntimeActive, (unsigned)snap.fanFixedRuntimeActive,
                       runtimeCurveActive ? 1 : 0, runtimeFixedActive ? 1 : 0);
-        out.fail(15502, buf, context);
+        out.fail(20502, buf, context);
         return false;
     }
     if (intentCurve && !runtimeCurveActive) {
-        out.fail(15503, "owned Curve intent has no active fan curve runtime", context);
+        out.fail(20503, "owned Curve intent has no active fan curve runtime", context);
         return false;
     }
     if (intentFixed && !runtimeFixedActive && !emergencyFaultHoldsIntent) {
-        out.fail(15504, "owned Fixed intent has no active fixed fan runtime", context);
+        out.fail(20504, "owned Fixed intent has no active fixed fan runtime", context);
         return false;
     }
     if (!intentCurve && !intentFixed && (runtimeCurveActive || runtimeFixedActive)) {
-        out.fail(15505, "fan runtime still active without owned manual fan intent", context);
+        out.fail(20505, "fan runtime still active without owned manual fan intent", context);
         return false;
     }
     const int expectedMode = intentCurve ? FAN_MODE_CURVE
@@ -258,7 +258,7 @@ inline bool oracle_check_fan_truthfulness(bool hasActiveDesired,
         std::snprintf(buf, sizeof(buf),
                       "snapshot activeFanMode=%d disagrees with owned/runtime mode=%d",
                       snap.activeFanMode, expectedMode);
-        out.fail(15506, buf, context);
+        out.fail(20506, buf, context);
         return false;
     }
     return true;
@@ -279,11 +279,75 @@ inline bool oracle_check_no_overdrive(const VirtualGpuDevice& gpu,
                       gpu.profile.name, e.phase,
                       e.livePeakMHz, e.ceilingMHz,
                       gpu.overdriveExcursionCount, e.pinActive ? 1 : 0);
-        out.fail(15507, buf, context);
+        out.fail(20507, buf, context);
         return false;
     }
     return true;
 }
+
+// 4b. The same per voltage point: while a request is carried out, no point may
+// run faster than before the request, after it, or at stock.  A sum of the old
+// and the new settings shows up here even below the highest clock of the curve.
+struct TransientPointCheck {
+    unsigned int beforeKHz[VF_NUM_POINTS] = {};
+    void begin(VirtualGpuDevice& gpu) {
+        gpu.capped_curve_khz(beforeKHz);
+        stock(gpu, stockBeforeKHz);
+        scalarBeforeKHz = gpu.active_scalar_gpu_offset_mhz() * 1000;
+    }
+    // `rolledBack`: the request that failed after writing, whose own values the
+    // GPU may have had for a moment; null when it succeeded.
+    bool end(const VirtualGpuDevice& gpu, const DesiredSettings* rolledBack, const char* context, SimViolation& out) const {
+        unsigned int afterKHz[VF_NUM_POINTS] = {}, stockAfterKHz[VF_NUM_POINTS] = {};
+        gpu.capped_curve_khz(afterKHz);
+        stock(gpu, stockAfterKHz);
+        int worst = -1;
+        long long worstBy = 0;
+        unsigned int requestedPoint = 0;
+        for (int ci = 0; ci < VF_NUM_POINTS; ++ci) {
+            unsigned int allowed = beforeKHz[ci];
+            for (const unsigned int v : {afterKHz[ci], stockBeforeKHz[ci], stockAfterKHz[ci]}) if (v > allowed) allowed = v;
+            if (rolledBack) {
+                const unsigned int raise = rolledBack->hasGpuOffset && rolledBack->gpuOffsetMHz > 0
+                    ? (unsigned int)rolledBack->gpuOffsetMHz * 1000u : 0u;
+                unsigned int base = stockBeforeKHz[ci] > stockAfterKHz[ci] ? stockBeforeKHz[ci] : stockAfterKHz[ci];
+                const long long kept = (long long)beforeKHz[ci] - scalarBeforeKHz;
+                if (kept > (long long)base) base = (unsigned int)kept;
+                // It replaces the scalar offset and leaves single raised points alone.
+                if (base + raise > allowed) allowed = base + raise;
+                // The curve never falls: a raised point lifts lower ones above it.
+                if (rolledBack->hasCurvePoint[ci] && rolledBack->curvePointMHz[ci] * 1000u > requestedPoint)
+                    requestedPoint = rolledBack->curvePointMHz[ci] * 1000u;
+                if (requestedPoint > allowed) allowed = requestedPoint;
+                if (rolledBack->hasLock && ci >= rolledBack->lockCi && rolledBack->lockMHz * 1000u > allowed)
+                    allowed = rolledBack->lockMHz * 1000u;
+            }
+            const long long by = (long long)gpu.pointPeakKHz[ci] - (long long)allowed;
+            if (by > worstBy) { worstBy = by; worst = ci; }
+        }
+        // Up to four 12.5 MHz bins: a lock is written once and then corrected.
+        if (worst < 0 || worstBy <= 50000) return true;
+        char buf[320] = {};
+        std::snprintf(buf, sizeof(buf),
+                      "voltage point %d of %s ran at %u MHz during '%s'; before %u, after %u, stock %u MHz",
+                      worst, gpu.profile.name, gpu.pointPeakKHz[worst] / 1000u, gpu.pointPeakPhase[worst],
+                      beforeKHz[worst] / 1000u, afterKHz[worst] / 1000u, stockAfterKHz[worst] / 1000u);
+        out.fail(20516, buf, context);
+        return false;
+    }
+
+private:
+    unsigned int stockBeforeKHz[VF_NUM_POINTS] = {};
+    int scalarBeforeKHz = 0;
+    static void stock(const VirtualGpuDevice& gpu, unsigned int out[VF_NUM_POINTS]) {
+        const long long shift = gpu.compute_thermal_boost_shift_khz();
+        for (int ci = 0; ci < VF_NUM_POINTS; ++ci) {
+            const long long v = ci < gpu.profile.pointCount && gpu.profile.stockBaseKHz[ci]
+                ? (long long)gpu.profile.stockBaseKHz[ci] + shift : 0;
+            out[ci] = v > 0 ? (unsigned int)v : 0u;
+        }
+    }
+};
 
 // 5. Lock-order & VEH safety invariant (no ABBA inversion, no driver/disk I/O under appLock).
 inline bool oracle_check_lock_order(const LockOrderOracle& locks,
@@ -291,7 +355,7 @@ inline bool oracle_check_lock_order(const LockOrderOracle& locks,
                                     SimViolation& out) {
     if (locks.inversionCount > 0 || locks.driverCallUnderAppLockCount > 0 ||
         locks.diskIoUnderAppLockCount > 0) {
-        out.fail(15508, locks.firstViolation[0] ? locks.firstViolation : "lock/VEH violation",
+        out.fail(20508, locks.firstViolation[0] ? locks.firstViolation : "lock/VEH violation",
                  context);
         return false;
     }
@@ -309,7 +373,7 @@ inline bool oracle_check_gpu_untouched(const VirtualGpuDevice& otherGpu,
         std::snprintf(buf, sizeof(buf),
                       "cross-GPU leak: untouched GPU '%s' received %d hardware write(s)",
                       otherGpu.profile.name, otherGpu.totalHardwareWrites - expectedWritesBefore);
-        out.fail(15509, buf, context);
+        out.fail(20509, buf, context);
         return false;
     }
     return true;
@@ -326,7 +390,7 @@ inline bool oracle_check_unsupported_gpu_rw(const ServiceSnapshot& snap,
                       "unsupported GPU contract broken: read=%u write=%u bestGuess=%u",
                       (unsigned)snap.vfReadSupported, (unsigned)snap.vfWriteSupported,
                       (unsigned)snap.vfBestGuess);
-        out.fail(15510, buf, context);
+        out.fail(20510, buf, context);
         return false;
     }
     return true;
@@ -354,7 +418,7 @@ inline bool oracle_check_curve_tracks_rising_temp(const VirtualGpuDevice& gpu,
             std::snprintf(buf, sizeof(buf),
                           "fan under-cooling at %dC: fan %u policy=%u target=%u%% < expected %d%%",
                           tempC, i, gpu.fans[i].policy, gpu.fans[i].targetDutyPct, expected);
-            out.fail(15511, buf, context);
+            out.fail(20511, buf, context);
             return false;
         }
     }
@@ -374,7 +438,7 @@ inline bool oracle_check_sensor_plausibility(const VirtualGpuDevice& gpu,
         std::snprintf(buf, sizeof(buf),
                       "stale/frozen temperature sensor: true=%dC reported=%dC drift=%dC > max=%dC",
                       trueTempC, reportedTempC, trueTempC - reportedTempC, maxDriftC);
-        out.fail(15512, buf, context);
+        out.fail(20512, buf, context);
         return false;
     }
     return true;
@@ -395,7 +459,7 @@ inline bool oracle_check_handback_truthfulness(const VirtualGpuDevice& gpu,
         std::snprintf(buf, sizeof(buf),
                       "dishonest handback: claimed Auto while fan remains manual (fan0Pol=%u fan0Tgt=%u%%)",
                       gpu.fans[0].policy, gpu.fans[0].targetDutyPct);
-        out.fail(15513, buf, context);
+        out.fail(20513, buf, context);
         return false;
     }
     if (!allSafe && !faultPublished) {
@@ -403,7 +467,7 @@ inline bool oracle_check_handback_truthfulness(const VirtualGpuDevice& gpu,
         std::snprintf(buf, sizeof(buf),
                       "unreported unsafe fan state after handback: fan0Pol=%u fan0Tgt=%u%% faultPublished=0",
                       gpu.fans[0].policy, gpu.fans[0].targetDutyPct);
-        out.fail(15513, buf, context);
+        out.fail(20513, buf, context);
         return false;
     }
     return true;
@@ -421,7 +485,7 @@ inline bool oracle_check_watchdog_coverage(const VirtualOsWorld& world,
                       world.faultScheduler.driverCallsWithoutWatchdog,
                       world.faultScheduler.firstUnwatchedApi[0]
                           ? world.faultScheduler.firstUnwatchedApi : "<unknown>");
-        out.fail(15514, buf, context);
+        out.fail(20514, buf, context);
         return false;
     }
     return true;
@@ -437,7 +501,7 @@ inline bool oracle_check_fault_triggered(const SimFaultScheduler& sched,
         std::snprintf(buf, sizeof(buf),
                       "injected fault rule %d never triggered (dead/unreachable path)",
                       ruleId);
-        out.fail(15515, buf, context);
+        out.fail(20515, buf, context);
         return false;
     }
     return true;

@@ -3,8 +3,8 @@
 //
 // Normalizes internal regression diagnostic codes into reliable process exit
 // statuses. On POSIX systems main() return values are truncated to the low 8
-// bits (rc & 0xFF), so any assertion code divisible by 256 (such as 15616 or
-// 15872) silently exits 0 and lets CI treat a failure as a pass.
+// bits (rc & 0xFF), so any assertion code divisible by 256 (such as 20616 or
+// 20872) silently exits 0 and lets CI treat a failure as a pass.
 
 #ifndef GREEN_CURVE_TESTS_TEST_EXIT_STATUS_H
 #define GREEN_CURVE_TESTS_TEST_EXIT_STATUS_H

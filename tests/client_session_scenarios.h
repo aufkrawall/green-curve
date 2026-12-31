@@ -428,6 +428,34 @@ int run_fan_curve_behaviour(Client& client, const gc_sim::SimGpuProfile& profile
         }
         client.release_temperature();
     }
+    // A fan the user holds low stays there at a critical temperature, but the
+    // editor says so; not below it, not twice, and again the next time.
+    if (!open(profile, 50)) return L;
+    Session<Client> s(client, "critical temperature");
+    if (!s.fan_fixed(L, 40) || !s.apply(L)) return s.code;
+    static const char kNotice[] = "GPU critically hot";
+    struct { int temperatureC; bool active; } const steps[] = {{89, false}, {91, true}, {93, true}, {87, true}, {80, false}, {92, true}};
+    bool was = false;
+    for (const auto& step : steps) {
+        client.hold_temperature(step.temperatureC);
+        client.pass_time(6000);  // a fixed fan is looked after every 5 s
+        char want[48];
+        std::snprintf(want, sizeof(want), "%s: %d C", kNotice, step.temperatureC);
+        const bool said = std::strstr(client.status(), want) != nullptr;
+        if (said != (step.active && !was)) {
+            char why[96];
+            std::snprintf(why, sizeof(why), "%d C: the critical temperature notice is %s", step.temperatureC, said ? "not due" : "missing");
+            s.fail(L, why);
+            return s.code;
+        }
+        was = step.active;
+        for (unsigned f = 0; f < client.gpu().profile.fanCount; ++f)
+            if (client.gpu().fans[f].policy != NVML_FAN_POLICY_MANUAL || client.gpu().fans[f].targetDutyPct != 40) {
+                s.fail(L, "the fan setting was not obeyed");
+                return s.code;
+            }
+    }
+    client.release_temperature();
     return 0;
 }
 

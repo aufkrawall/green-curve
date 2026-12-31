@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 aufkrawall
 // SPDX-License-Identifier: MIT
 //
-// Second-review production defect regression suite (assertion codes 15950-15979):
+// Second-review production defect regression suite (assertion codes 20950-15979):
 //   Suite 10A (Finding C): Failed Apply with combined OC, power, and manual fan
 //     must retire rolled-back tuning intent while keeping emergency fan
 //     ownership, so a later fan-only Auto Apply + standby/resume never
@@ -30,7 +30,7 @@ GC_NOINLINE inline int run_suite_10a_finding_c(SimServiceHost& host) {
         host.reset_all();
         host.world.add_gpu(gc_sim::make_lovelace_ad102_profile(1), 48, 25);
         host.world.gpus[0].set_workload(260, 90, 70);
-        WIN_SIM_CHECK(host.start_service(), 15950, "finding C start failed");
+        WIN_SIM_CHECK(host.start_service(), 20950, "finding C start failed");
 
         DesiredSettings combo = make_base_desired();
         combo.hasGpuOffset = true;
@@ -43,7 +43,7 @@ GC_NOINLINE inline int run_suite_10a_finding_c(SimServiceHost& host) {
         combo.fanPercent = 35;
         WIN_SIM_CHECK(host.apply(combo, SimServiceHost::kSlotAdminA, nullptr,
                                  SERVICE_APPLY_ORIGIN_GUI, true).status == SERVICE_STATUS_OK,
-                      15950, "finding C combined setup failed");
+                      20950, "finding C combined setup failed");
 
         const unsigned int defaultPowerMw = host.world.gpus[0].profile.powerDefaultMw;
         host.world.gpus[0].fans[2].autoRefused = true;
@@ -59,12 +59,12 @@ GC_NOINLINE inline int run_suite_10a_finding_c(SimServiceHost& host) {
             SERVICE_APPLY_ORIGIN_GUI, resetOnFail);
         WIN_SIM_CHECK(rf.status == SERVICE_STATUS_ERROR &&
                       host.world.faultScheduler.rule_triggered(memFault),
-                      15951, "finding C failing MEM Apply did not trigger fault");
+                      20951, "finding C failing MEM Apply did not trigger fault");
         WIN_SIM_CHECK(host.world.gpus[0].fans[2].policy == NVML_FAN_POLICY_MANUAL &&
                       host.world.gpus[0].fans[2].targetDutyPct == 100 &&
                       host.world.gpus[0].active_scalar_gpu_offset_mhz() == 0 &&
                       host.world.gpus[0].powerLimitMw == defaultPowerMw,
-                      15952, "finding C rollback or emergency cooling state mismatch");
+                      20952, "finding C rollback or emergency cooling state mismatch");
         // Emergency ownership MUST be fan-only (rolled-back OC/power retired!).
         WIN_SIM_CHECK(g_serviceHasActiveDesired &&
                       g_serviceActiveDesired.hasFan &&
@@ -74,7 +74,7 @@ GC_NOINLINE inline int run_suite_10a_finding_c(SimServiceHost& host) {
                       !g_serviceActiveDesired.hasPowerLimit &&
                       !g_serviceActiveDesired.hasMemOffset &&
                       !g_serviceActiveDesired.hasLock,
-                      15953, "finding C retained rolled-back OC/power alongside emergency fan ownership");
+                      20953, "finding C retained rolled-back OC/power alongside emergency fan ownership");
 
         // Clear Auto refusal, apply fan-only Auto, then simulate standby/resume to stock.
         host.world.gpus[0].fans[2].autoRefused = false;
@@ -84,7 +84,7 @@ GC_NOINLINE inline int run_suite_10a_finding_c(SimServiceHost& host) {
         fanAuto.fanMode = FAN_MODE_AUTO;
         WIN_SIM_CHECK(host.apply(fanAuto, SimServiceHost::kSlotAdminA, nullptr,
                                  SERVICE_APPLY_ORIGIN_GUI, false).status == SERVICE_STATUS_OK,
-                      15954, "finding C fan-only Auto Apply failed");
+                      20954, "finding C fan-only Auto Apply failed");
 
         service_control_handler_ex(SERVICE_CONTROL_POWEREVENT, PBT_APMSUSPEND, nullptr, nullptr);
         host.drain_lifecycle();
@@ -95,7 +95,7 @@ GC_NOINLINE inline int run_suite_10a_finding_c(SimServiceHost& host) {
 
         WIN_SIM_CHECK(host.world.gpus[0].active_scalar_gpu_offset_mhz() == 0 &&
                       host.world.gpus[0].powerLimitMw == defaultPowerMw,
-                      15955, "finding C resurrected rolled-back OC/power after fan-only Apply + standby/resume");
+                      20955, "finding C resurrected rolled-back OC/power after fan-only Apply + standby/resume");
     }
 
     // 10A-2 (Finding C): Curve + hard pin + power + manual fan variant.
@@ -103,7 +103,7 @@ GC_NOINLINE inline int run_suite_10a_finding_c(SimServiceHost& host) {
         host.reset_all();
         host.world.add_gpu(gc_sim::make_lovelace_ad102_profile(1), 48, 25);
         host.world.gpus[0].set_workload(260, 90, 70);
-        WIN_SIM_CHECK(host.start_service(), 15956, "finding C pin variant start failed");
+        WIN_SIM_CHECK(host.start_service(), 20956, "finding C pin variant start failed");
         const int ci = 58;
         DesiredSettings combo = make_base_desired();
         combo.hasGpuOffset = true; combo.gpuOffsetMHz = 75; combo.gpuOffsetExcludeLowCount = 12;
@@ -113,7 +113,7 @@ GC_NOINLINE inline int run_suite_10a_finding_c(SimServiceHost& host) {
         combo.hasFan = true; combo.fanAuto = false; combo.fanMode = FAN_MODE_FIXED; combo.fanPercent = 40;
         WIN_SIM_CHECK(host.apply(combo, SimServiceHost::kSlotAdminA, nullptr,
                                  SERVICE_APPLY_ORIGIN_GUI, true).status == SERVICE_STATUS_OK,
-                      15956, "finding C pin variant setup failed");
+                      20956, "finding C pin variant setup failed");
         host.world.gpus[0].fans[2].autoRefused = true;
         host.world.faultScheduler.clear_rules();
         host.world.faultScheduler.add_api_fault(
@@ -122,7 +122,7 @@ GC_NOINLINE inline int run_suite_10a_finding_c(SimServiceHost& host) {
         memReq.hasMemOffset = true; memReq.memOffsetMHz = 400;
         WIN_SIM_CHECK(host.apply(memReq, SimServiceHost::kSlotAdminA, nullptr,
                                  SERVICE_APPLY_ORIGIN_GUI, false).status == SERVICE_STATUS_ERROR,
-                      15957, "finding C pin variant expected error");
+                      20957, "finding C pin variant expected error");
         WIN_SIM_CHECK(g_serviceHasActiveDesired &&
                       !g_serviceActiveDesired.hasGpuOffset &&
                       !g_serviceActiveDesired.hasPowerLimit &&
@@ -130,7 +130,7 @@ GC_NOINLINE inline int run_suite_10a_finding_c(SimServiceHost& host) {
                       desired_curve_point_count(&g_serviceActiveDesired) == 0 &&
                       g_serviceActiveDesired.hasFan &&
                       g_serviceActiveDesired.fanPercent == FAN_RUNTIME_EMERGENCY_PERCENT,
-                      15957, "finding C pin variant kept non-fan intent on emergency ownership");
+                      20957, "finding C pin variant kept non-fan intent on emergency ownership");
     }
 
     return 0;
@@ -166,7 +166,7 @@ GC_NOINLINE inline int run_suite_10b_finding_d(SimServiceHost& host) {
             else if (mc.gen == 2) host.world.add_gpu(gc_sim::make_lovelace_ad102_profile(1), 50, 25);
             else host.world.add_gpu(gc_sim::make_pascal_gp102_profile(1), 50, 25);
             host.world.gpus[0].set_workload(220, 95, 70);
-            WIN_SIM_CHECK(host.start_service(), 15958, "finding D mixed-sign start failed");
+            WIN_SIM_CHECK(host.start_service(), 20958, "finding D mixed-sign start failed");
 
             DesiredSettings sel = make_base_desired();
             sel.hasGpuOffset = true;
@@ -197,12 +197,12 @@ GC_NOINLINE inline int run_suite_10b_finding_d(SimServiceHost& host) {
                                                      SERVICE_APPLY_ORIGIN_GUI, true);
             if (initR.status != SERVICE_STATUS_OK) {
                 std::fprintf(stderr,
-                             "  [15959 case %zu] gen=%d excl=%d neg=%d lock=%d status=%u msg=%s\n",
+                             "  [20959 case %zu] gen=%d excl=%d neg=%d lock=%d status=%u msg=%s\n",
                              i, mc.gen, mc.excludeLow, mc.negCi, mc.lockMode,
                              (unsigned)initR.status, initR.message);
             }
             WIN_SIM_CHECK(initR.status == SERVICE_STATUS_OK,
-                          15959, "finding D mixed-sign initial Apply failed");
+                          20959, "finding D mixed-sign initial Apply failed");
 
             if (mc.failScalar) {
                 host.world.faultScheduler.clear_rules();
@@ -239,11 +239,11 @@ GC_NOINLINE inline int run_suite_10b_finding_d(SimServiceHost& host) {
             if (mc.failScalar) {
                 WIN_SIM_CHECK(ur.status == SERVICE_STATUS_ERROR &&
                               host.world.gpus[0].overdriveExcursionCount == 0,
-                              15960, "finding D failed intermediate scalar write caused excursion or succeeded");
+                              20960, "finding D failed intermediate scalar write caused excursion or succeeded");
             } else {
                 if (ur.status != SERVICE_STATUS_OK || host.world.gpus[0].overdriveExcursionCount != 0) {
                     std::fprintf(stderr,
-                                 "  [15961 case %zu] gen=%d excl=%d neg=%d lock=%d status=%u exc=%d peak=%u ceil=%u phase=%s\n",
+                                 "  [20961 case %zu] gen=%d excl=%d neg=%d lock=%d status=%u exc=%d peak=%u ceil=%u phase=%s\n",
                                  i, mc.gen, mc.excludeLow, mc.negCi, mc.lockMode,
                                  (unsigned)ur.status, host.world.gpus[0].overdriveExcursionCount,
                                  host.world.gpus[0].firstExcursion.livePeakMHz, ceilMHz,
@@ -251,12 +251,12 @@ GC_NOINLINE inline int run_suite_10b_finding_d(SimServiceHost& host) {
                 }
                 WIN_SIM_CHECK(ur.status == SERVICE_STATUS_OK &&
                               host.world.gpus[0].overdriveExcursionCount == 0,
-                              15961, "finding D mixed-sign positive scalar stacked uncapped");
+                              20961, "finding D mixed-sign positive scalar stacked uncapped");
                 if (mc.gen == 0 && mc.lockMode == LOCK_MODE_NONE && mc.negCi == 32) {
                     // Verify right at the positive scalar write boundary that
                     // protective negative point 32 was NOT prematurely zeroed.
                     WIN_SIM_CHECK(nctx.sawScalar && nctx.pt32AtScalarKHz < 0,
-                                  15962, "finding D prematurely cleared protective negative point 32");
+                                  20962, "finding D prematurely cleared protective negative point 32");
                 }
             }
         }
@@ -273,11 +273,11 @@ GC_NOINLINE inline int run_suite_10c_finding_f(SimServiceHost& host) {
         // (never stranded at 35% manual, never falsely using stale Auto evidence!).
         host.reset_all();
         host.world.add_gpu(gc_sim::make_lovelace_ad102_profile(1), 48, 25);
-        WIN_SIM_CHECK(host.start_service(), 15963, "finding F v1 start failed");
+        WIN_SIM_CHECK(host.start_service(), 20963, "finding F v1 start failed");
         DesiredSettings fixed35 = make_base_desired();
         fixed35.hasFan = true; fixed35.fanAuto = false; fixed35.fanMode = FAN_MODE_FIXED;
         fixed35.fanPercent = 35;
-        WIN_SIM_CHECK(host.apply(fixed35).status == SERVICE_STATUS_OK, 15963,
+        WIN_SIM_CHECK(host.apply(fixed35).status == SERVICE_STATUS_OK, 20963,
                       "finding F v1 fixed35 setup failed");
         auto& fs = host.world.faultScheduler;
         fs.clear_rules();
@@ -293,10 +293,10 @@ GC_NOINLINE inline int run_suite_10c_finding_f(SimServiceHost& host) {
         const bool ok1 = nvml_emergency_fan_handback(&rep1, det1, sizeof(det1));
         unlock_service_runtime();
         WIN_SIM_CHECK(fs.rule_triggered(r1) && fs.rule_triggered(r2) && fs.rule_triggered(r3),
-                      15964, "finding F v1 faults did not all fire");
+                      20964, "finding F v1 faults did not all fire");
         WIN_SIM_CHECK(ok1 && rep1.recoveryAutoAttemptedCount == 1 &&
                       host.world.gpus[0].fans[2].policy == NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW,
-                      15965, "finding F v1 left fan 2 stranded at manual 35% instead of recovering Auto");
+                      20965, "finding F v1 left fan 2 stranded at manual 35% instead of recovering Auto");
 
         // Variant 1b: persistent unsupported policy readback + failed emergency duty
         // -> MUST return false (FAILED/PARTIAL), NEVER VERIFIED_AUTO!
@@ -318,7 +318,7 @@ GC_NOINLINE inline int run_suite_10c_finding_f(SimServiceHost& host) {
                       rep1b.outcome == FAN_HANDBACK_OUTCOME_PARTIAL &&
                       rep1b.failedCount == 1 &&
                       rep1b.perFan[2] == FAN_HANDBACK_FAN_FAILED,
-                      15966, "finding F v1b falsely reported Auto with persistent unsupported readback");
+                      20966, "finding F v1b falsely reported Auto with persistent unsupported readback");
 
         // Variant 2: emergency speed write succeeds while policy readback returns
         // unsupported -> MUST report EMERGENCY_COOLING, NEVER VERIFIED_AUTO!
@@ -339,7 +339,7 @@ GC_NOINLINE inline int run_suite_10c_finding_f(SimServiceHost& host) {
                       rep2.emergencyVerifiedCount == 1 &&
                       host.world.gpus[0].fans[2].policy == NVML_FAN_POLICY_MANUAL &&
                       host.world.gpus[0].fans[2].targetDutyPct == 100,
-                      15967, "finding F v2 falsely reported Auto while fan 2 stayed MANUAL 100%");
+                      20967, "finding F v2 falsely reported Auto while fan 2 stayed MANUAL 100%");
     }
 
     return 0;
@@ -353,7 +353,7 @@ GC_NOINLINE inline int run_suite_10d_fault_interleave_thermal(SimServiceHost& ho
         // J1: Real production phase filter via g_lastApplyPhase + rule_applied().
         host.reset_all();
         host.world.add_gpu(gc_sim::make_lovelace_ad102_profile(1), 48, 25);
-        WIN_SIM_CHECK(host.start_service(), 15968, "finding J start failed");
+        WIN_SIM_CHECK(host.start_service(), 20968, "finding J start failed");
         auto& fs = host.world.faultScheduler;
         fs.clear_rules();
         const int phaseRule = fs.add_api_fault(
@@ -364,15 +364,15 @@ GC_NOINLINE inline int run_suite_10d_fault_interleave_thermal(SimServiceHost& ho
         const ServiceResponse rPhase = host.apply(memReq);
         WIN_SIM_CHECK(rPhase.status == SERVICE_STATUS_ERROR &&
                       fs.rule_triggered(phaseRule) && fs.rule_applied(phaseRule),
-                      15968, "finding J phase-filtered fault did not fire/apply");
+                      20968, "finding J phase-filtered fault did not fire/apply");
 
         // J2: SIM_FAULT_RESET_HARDWARE + SIM_FAULT_NO_PROGRESS execute real effects.
         host.reset_all();
         host.world.add_gpu(gc_sim::make_lovelace_ad102_profile(1), 48, 25);
-        WIN_SIM_CHECK(host.start_service(), 15969, "finding J2 start failed");
+        WIN_SIM_CHECK(host.start_service(), 20969, "finding J2 start failed");
         DesiredSettings ocBase = make_base_desired();
         ocBase.hasGpuOffset = true; ocBase.gpuOffsetMHz = 60;
-        WIN_SIM_CHECK(host.apply(ocBase).status == SERVICE_STATUS_OK, 15969,
+        WIN_SIM_CHECK(host.apply(ocBase).status == SERVICE_STATUS_OK, 20969,
                       "finding J2 base OC failed");
         auto& fs2 = host.world.faultScheduler;
         fs2.clear_rules();
@@ -391,7 +391,7 @@ GC_NOINLINE inline int run_suite_10d_fault_interleave_thermal(SimServiceHost& ho
                       fs2.noProgressCount >= 1 &&
                       host.world.monotonicMs >= t0 + 4000ull &&
                       host.world.gpus[0].active_scalar_gpu_offset_mhz() == 0,
-                      15969, "finding J2 RESET_HARDWARE or NO_PROGRESS lacked real effect");
+                      20969, "finding J2 RESET_HARDWARE or NO_PROGRESS lacked real effect");
 
         // J3: Unsupported fault kind on wrong opClass is recorded (not silently ignored).
         fs2.clear_rules();
@@ -400,15 +400,15 @@ GC_NOINLINE inline int run_suite_10d_fault_interleave_thermal(SimServiceHost& ho
         fs2.add_api_fault("nvmlDeviceGetPowerManagementLimit",
                           gc_sim::SIM_FAULT_CLAMP_OUTPUT, 1, 1, 0, -1, gc_sim::SIM_FAULT_OP_READ, 100);
         unsigned int dummyMw = 0;
-        (void)gc_sim::sim_nvml_get_power(gc_sim::VirtualOsWorld::handle_for_gpu(0), &dummyMw);
+        (void)gc_sim::sim_nvml_get_power(host.world.handle_for_gpu(0), &dummyMw);
         WIN_SIM_CHECK(fs2.unsupportedFaultCount >= 1,
-                      15970, "finding J3 unsupported fault/opClass combination went unreported");
+                      20970, "finding J3 unsupported fault/opClass combination went unreported");
 
         // K: Real mid-transaction boundary interleaving: deliver PBT_APMSUSPEND
         //    and WTS_SESSION_LOGOFF RIGHT inside nvmlDeviceSetClockOffsets(MEM)!
         host.reset_all();
         host.world.add_gpu(gc_sim::make_lovelace_ad102_profile(1), 46, 25);
-        WIN_SIM_CHECK(host.start_service(), 15971, "finding K start failed");
+        WIN_SIM_CHECK(host.start_service(), 20971, "finding K start failed");
         struct InterleaveCtx {
             int fired = 0;
             bool suspendObservedBeforeDrain = false;
@@ -453,11 +453,11 @@ GC_NOINLINE inline int run_suite_10d_fault_interleave_thermal(SimServiceHost& ho
         WIN_SIM_CHECK(rk.status == SERVICE_STATUS_OK && ictx.fired == 1 &&
                       ictx.suspendObservedBeforeDrain && inboxEmptyAfterDrain &&
                       ictx.epochAfter > ictx.epochBefore,
-                      15971, "finding K mid-transaction lifecycle events were not queued/drained");
+                      20971, "finding K mid-transaction lifecycle events were not queued/drained");
         WIN_SIM_CHECK(host.world.lockOracle.inversionCount == 0 &&
                       host.world.lockOracle.driverCallUnderAppLockCount == 0 &&
                       host.world.lockOracle.diskIoUnderAppLockCount == 0,
-                      15972, "finding K mid-transaction interleaving violated lock ordering");
+                      20972, "finding K mid-transaction interleaving violated lock ordering");
         WIN_SIM_ORACLES(host, 0, 88, "win-finding-k-interleave");
 
         // N: Frozen sensor plausibility, excursion-time history, write-refused
@@ -477,7 +477,7 @@ GC_NOINLINE inline int run_suite_10d_fault_interleave_thermal(SimServiceHost& ho
         gc_sim::SimViolation nv{};
         WIN_SIM_CHECK(!gc_sim::oracle_check_sensor_plausibility(
                           gN, gN.reported_sensor_temp_c(), 15, "win-frozen-sensor", nv),
-                      15973, "finding N failed to detect frozen sensor under load");
+                      20973, "finding N failed to detect frozen sensor under load");
         // Cool the GPU back down; historical excursion with under-cooling MUST
         // STILL be caught (windowExcursionUnderCooling)!
         for (unsigned int f = 0; f < gN.profile.fanCount; ++f) {
@@ -488,7 +488,7 @@ GC_NOINLINE inline int run_suite_10d_fault_interleave_thermal(SimServiceHost& ho
         gc_sim::SimViolation histV{};
         WIN_SIM_CHECK(gN.effective_temp_c() <= 86 &&
                       !gc_sim::oracle_check_thermal_safety(gN, 86, "win-hist-excursion", histV),
-                      15974, "finding N lost historical thermal excursion after cooldown");
+                      20974, "finding N lost historical thermal excursion after cooldown");
         // Write-refused fan already at 100% counts as effective cooling, while
         // all-seized without faultPublished MUST fail when required.
         gN.reset_thermal_window();
@@ -503,11 +503,11 @@ GC_NOINLINE inline int run_suite_10d_fault_interleave_thermal(SimServiceHost& ho
         tp.faultPublished = false;
         gc_sim::SimViolation deadV{};
         WIN_SIM_CHECK(!gc_sim::oracle_check_thermal_safety_ex(gN, tp, "win-all-seized-no-fault", deadV),
-                      15975, "finding N allowed all-seized overheating without published fault");
+                      20975, "finding N allowed all-seized overheating without published fault");
         tp.faultPublished = true;
         gc_sim::SimViolation deadOkV{};
         WIN_SIM_CHECK(gc_sim::oracle_check_thermal_safety_ex(gN, tp, "win-all-seized-with-fault", deadOkV),
-                      15976, "finding N rejected all-seized GPU even with fault published");
+                      20976, "finding N rejected all-seized GPU even with fault published");
     }
 
     return 0;
@@ -551,7 +551,7 @@ GC_NOINLINE inline int run_suite_10e_diff_corpus(SimServiceHost& host) {
         // 1. selective_gpu_excl10
         host.reset_all();
         host.world.add_gpu(gc_sim::make_turing_tu102_profile(1), 50, 25);
-        if (!host.start_service()) return 15977;
+        if (!host.start_service()) return 20977;
         DesiredSettings sel = make_base_desired();
         sel.hasGpuOffset = true; sel.gpuOffsetMHz = 90; sel.gpuOffsetExcludeLowCount = 10;
         ServiceResponse r = host.apply(sel, SimServiceHost::kSlotAdminA, nullptr, SERVICE_APPLY_ORIGIN_GUI, true);
@@ -568,7 +568,7 @@ GC_NOINLINE inline int run_suite_10e_diff_corpus(SimServiceHost& host) {
         // 3. mem_offset_preserves_fan
         host.reset_all();
         host.world.add_gpu(gc_sim::make_lovelace_ad102_profile(1), 48, 25);
-        if (!host.start_service()) return 15977;
+        if (!host.start_service()) return 20977;
         DesiredSettings f60 = make_base_desired();
         f60.hasFan = true; f60.fanMode = FAN_MODE_FIXED; f60.fanAuto = false; f60.fanPercent = 60;
         (void)host.apply(f60);
@@ -588,7 +588,7 @@ GC_NOINLINE inline int run_suite_10e_diff_corpus(SimServiceHost& host) {
         // 5. flatten_to_hard_pin
         host.reset_all();
         host.world.add_gpu(gc_sim::make_lovelace_ad102_profile(1), 48, 25);
-        if (!host.start_service()) return 15977;
+        if (!host.start_service()) return 20977;
         ServiceResponse s0 = host.get_snapshot();
         DesiredSettings fl = make_base_desired();
         fl.hasLock = true; fl.lockMode = LOCK_MODE_FLATTEN; fl.lockCi = 60;
@@ -602,7 +602,7 @@ GC_NOINLINE inline int run_suite_10e_diff_corpus(SimServiceHost& host) {
         // 5b. flatten_scalar_uniform (Turing FLATTEN@55 -> +20 MHz uniform non-reset)
         host.reset_all();
         host.world.add_gpu(gc_sim::make_turing_tu102_profile(1), 50, 25);
-        if (!host.start_service()) return 15977;
+        if (!host.start_service()) return 20977;
         DesiredSettings flt = make_base_desired();
         flt.hasLock = true; flt.lockMode = LOCK_MODE_FLATTEN; flt.lockCi = 55;
         flt.lockMHz = host.world.gpus[0].profile.stockBaseKHz[55] / 1000u + 45u;
@@ -616,7 +616,7 @@ GC_NOINLINE inline int run_suite_10e_diff_corpus(SimServiceHost& host) {
         // 6. emergency_handback_3fan_partial (fan 2 refuses Auto, fan 0 refuses manual)
         host.reset_all();
         host.world.add_gpu(gc_sim::make_lovelace_ad102_profile(1), 48, 25);
-        if (!host.start_service()) return 15977;
+        if (!host.start_service()) return 20977;
         DesiredSettings f35 = make_base_desired();
         f35.hasFan = true; f35.fanMode = FAN_MODE_FIXED; f35.fanAuto = false; f35.fanPercent = 35;
         r = host.apply(f35);
@@ -652,7 +652,7 @@ GC_NOINLINE inline int run_suite_10e_diff_corpus(SimServiceHost& host) {
         host.reset_all();
         host.world.add_gpu(gc_sim::make_lovelace_ad102_profile(1), 48, 25);
         host.world.add_gpu(gc_sim::make_pascal_gp102_profile(7), 44, 25);
-        if (!host.start_service()) return 15977;
+        if (!host.start_service()) return 20977;
         ServiceResponse ms = host.get_snapshot();
         r = host.apply(f60, SimServiceHost::kSlotAdminA, &ms.snapshot.adapters[0]);
         emit_diff("multi_gpu_isolation", host.world.gpus[0],
@@ -662,7 +662,7 @@ GC_NOINLINE inline int run_suite_10e_diff_corpus(SimServiceHost& host) {
         // 9. failed_apply_rollback (combo + MEM fail + fan 2 auto refused)
         host.reset_all();
         host.world.add_gpu(gc_sim::make_lovelace_ad102_profile(1), 48, 25);
-        if (!host.start_service()) return 15977;
+        if (!host.start_service()) return 20977;
         DesiredSettings combo = make_base_desired();
         combo.hasGpuOffset = true; combo.gpuOffsetMHz = 95;
         combo.hasPowerLimit = true; combo.powerLimitPct = 90;
@@ -692,7 +692,7 @@ GC_NOINLINE inline int run_suite_10f_third_review_regressions(SimServiceHost& ho
         const bool persistentSilentNoop = (variant == 2);
         host.reset_all();
         host.world.add_gpu(gc_sim::make_lovelace_ad102_profile(1), 48, 25);
-        WIN_SIM_CHECK(host.start_service(), 15980, "third-review A start failed");
+        WIN_SIM_CHECK(host.start_service(), 20980, "third-review A start failed");
         host.world.gpus[0].fans[2].autoRefused = true;
         auto& fs = host.world.faultScheduler;
         fs.clear_rules();
@@ -712,7 +712,7 @@ GC_NOINLINE inline int run_suite_10f_third_review_regressions(SimServiceHost& ho
         const ServiceResponse r = host.apply(f35);
         WIN_SIM_CHECK(r.status == SERVICE_STATUS_ERROR && fs.rule_triggered(rMut) &&
                       (rNoop < 0 || fs.rule_triggered(rNoop)),
-                      15980, "third-review A injected faults did not fire");
+                      20980, "third-review A injected faults did not fire");
         const auto expectedHb = persistentSilentNoop
             ? SERVICE_FAN_HANDBACK_FAILED
             : SERVICE_FAN_HANDBACK_EMERGENCY_MAX;
@@ -726,7 +726,7 @@ GC_NOINLINE inline int run_suite_10f_third_review_regressions(SimServiceHost& ho
                       r.snapshot.fanFault.handback == expectedHb &&
                       host.world.gpus[0].fans[2].policy == NVML_FAN_POLICY_MANUAL &&
                       host.world.gpus[0].fans[2].targetDutyPct == expectedDuty,
-                      15981, "third-review A/E first failed manual Apply lost emergency recovery, ownership, or fault");
+                      20981, "third-review A/E first failed manual Apply lost emergency recovery, ownership, or fault");
     }
 
     // 10F-1b (Fourth review E): Successful rollback Auto handback MUST NOT
@@ -735,11 +735,11 @@ GC_NOINLINE inline int run_suite_10f_third_review_regressions(SimServiceHost& ho
     {
         host.reset_all();
         host.world.add_gpu(gc_sim::make_lovelace_ad102_profile(1), 48, 25);
-        WIN_SIM_CHECK(host.start_service(), 15981, "fourth-review E dup start failed");
+        WIN_SIM_CHECK(host.start_service(), 20981, "fourth-review E dup start failed");
         DesiredSettings combo = make_base_desired();
         combo.hasGpuOffset = true; combo.gpuOffsetMHz = 60;
         combo.hasFan = true; combo.fanAuto = false; combo.fanMode = FAN_MODE_FIXED; combo.fanPercent = 35;
-        WIN_SIM_CHECK(host.apply(combo).status == SERVICE_STATUS_OK, 15981, "fourth-review E dup setup failed");
+        WIN_SIM_CHECK(host.apply(combo).status == SERVICE_STATUS_OK, 20981, "fourth-review E dup setup failed");
         struct AutoCountCtx { int defaultFanCalls = 0; } actx{};
         host.world.faultScheduler.onBoundaryCtx = &actx;
         host.world.faultScheduler.onBoundary = [](const char* api, int, int, void* p) {
@@ -767,7 +767,7 @@ GC_NOINLINE inline int run_suite_10f_third_review_regressions(SimServiceHost& ho
                       actx.defaultFanCalls == 3 &&
                       host.world.gpus[0].all_fans_auto() &&
                       rf.snapshot.activeFanMode == FAN_MODE_AUTO,
-                      15981, "fourth-review E verified rollback Auto ran duplicate handback pass");
+                      20981, "fourth-review E verified rollback Auto ran duplicate handback pass");
     }
 
     // 10F-1c (Windows fuzz rand 251): A later failed Apply whose rollback
@@ -779,11 +779,11 @@ GC_NOINLINE inline int run_suite_10f_fan_fault_and_recovery(SimServiceHost& host
     {
         host.reset_all();
         host.world.add_gpu(gc_sim::make_pascal_gp102_profile(1), 51, 25);
-        WIN_SIM_CHECK(host.start_service(), 16025, "10F-1c start failed");
+        WIN_SIM_CHECK(host.start_service(), 21025, "10F-1c start failed");
         DesiredSettings fc = make_base_desired();
         fc.hasFan = true; fc.fanAuto = false; fc.fanMode = FAN_MODE_CURVE;
         fc.fanCurve = make_safe_curve(false, 1000);
-        WIN_SIM_CHECK(host.apply(fc).status == SERVICE_STATUS_OK, 16025, "10F-1c curve failed");
+        WIN_SIM_CHECK(host.apply(fc).status == SERVICE_STATUS_OK, 21025, "10F-1c curve failed");
         host.world.gpus[0].fans[1].autoRefused = true;
         host.world.faultScheduler.clear_rules();
         host.world.faultScheduler.add_api_fault(
@@ -793,7 +793,7 @@ GC_NOINLINE inline int run_suite_10f_fan_fault_and_recovery(SimServiceHost& host
         ServiceResponse r = host.apply(mReq);
         WIN_SIM_CHECK(r.status == SERVICE_STATUS_ERROR &&
                       r.snapshot.fanFault.handback == SERVICE_FAN_HANDBACK_EMERGENCY_MAX,
-                      16025, "10F-1c expected emergency handback fault");
+                      21025, "10F-1c expected emergency handback fault");
         host.world.gpus[0].fans[1].autoRefused = false;
         host.world.faultScheduler.clear_rules();
         host.world.faultScheduler.add_api_fault(
@@ -803,7 +803,7 @@ GC_NOINLINE inline int run_suite_10f_fan_fault_and_recovery(SimServiceHost& host
                       host.world.gpus[0].all_fans_auto() &&
                       r.snapshot.activeFanMode == FAN_MODE_AUTO &&
                       r.snapshot.fanFault.kind == SERVICE_FAN_FAULT_NONE,
-                      16026, "10F-1c verified Auto rollback left stale EMERGENCY_MAX fault");
+                      21026, "10F-1c verified Auto rollback left stale EMERGENCY_MAX fault");
     }
 
     // 10F-2 (Third review B): Successful-but-ineffective emergency speed write
@@ -812,11 +812,11 @@ GC_NOINLINE inline int run_suite_10f_fan_fault_and_recovery(SimServiceHost& host
     {
         host.reset_all();
         host.world.add_gpu(gc_sim::make_lovelace_ad102_profile(1), 48, 25);
-        WIN_SIM_CHECK(host.start_service(), 15982, "third-review B start failed");
+        WIN_SIM_CHECK(host.start_service(), 20982, "third-review B start failed");
         DesiredSettings f35 = make_base_desired();
         f35.hasFan = true; f35.fanAuto = false; f35.fanMode = FAN_MODE_FIXED;
         f35.fanPercent = 35;
-        WIN_SIM_CHECK(host.apply(f35).status == SERVICE_STATUS_OK, 15982,
+        WIN_SIM_CHECK(host.apply(f35).status == SERVICE_STATUS_OK, 20982,
                       "third-review B setup failed");
         auto& fs = host.world.faultScheduler;
         fs.clear_rules();
@@ -832,7 +832,7 @@ GC_NOINLINE inline int run_suite_10f_fan_fault_and_recovery(SimServiceHost& host
         WIN_SIM_CHECK(fs.rule_triggered(rPol) && fs.rule_triggered(rNoop) &&
                       ok && rep.recoveryAutoAttemptedCount == 1 &&
                       host.world.gpus[0].fans[2].policy == NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW,
-                      15982, "third-review B SILENT_NOOP emergency write left fan stranded at 35%");
+                      20982, "third-review B SILENT_NOOP emergency write left fan stranded at 35%");
     }
 
     // 10F-2b (Fifth review Finding 8 Cases A & B on real Windows NVML handback).
@@ -842,11 +842,11 @@ GC_NOINLINE inline int run_suite_10f_fan_fault_and_recovery(SimServiceHost& host
         // auto-setter-conflict surfaced explicitly).
         host.reset_all();
         host.world.add_gpu(gc_sim::make_lovelace_ad102_profile(1), 48, 25);
-        WIN_SIM_CHECK(host.start_service(), 16050, "10F-2b start failed");
+        WIN_SIM_CHECK(host.start_service(), 21050, "10F-2b start failed");
         DesiredSettings f35 = make_base_desired();
         f35.hasFan = true; f35.fanAuto = false; f35.fanMode = FAN_MODE_FIXED;
         f35.fanPercent = 35;
-        WIN_SIM_CHECK(host.apply(f35).status == SERVICE_STATUS_OK, 16050, "10F-2b setup failed");
+        WIN_SIM_CHECK(host.apply(f35).status == SERVICE_STATUS_OK, 21050, "10F-2b setup failed");
         auto& fs = host.world.faultScheduler;
         fs.clear_rules();
         fs.add_api_fault("nvmlDeviceGetFanControlPolicy_v2",
@@ -865,14 +865,14 @@ GC_NOINLINE inline int run_suite_10f_fan_fault_and_recovery(SimServiceHost& host
         WIN_SIM_CHECK(!okA && repA.outcome == FAN_HANDBACK_OUTCOME_PARTIAL &&
                       repA.assumedAutoCount == 0 &&
                       std::strstr(repA.summary, "auto-setter-conflict") != nullptr,
-                      16050, "10F-2b Case A falsely assumed Auto on setter conflict");
+                      21050, "10F-2b Case A falsely assumed Auto on setter conflict");
 
         // Case B: pass-1 Auto OK -> policy read fails -> emergency SILENT_NOOP ->
         // recovery Auto fails -> one bounded final emergency retry secures 100%.
         host.reset_all();
         host.world.add_gpu(gc_sim::make_turing_tu102_profile(1), 50, 25);
-        WIN_SIM_CHECK(host.start_service(), 16051, "10F-2b Case B start failed");
-        WIN_SIM_CHECK(host.apply(f35).status == SERVICE_STATUS_OK, 16051, "10F-2b Case B setup failed");
+        WIN_SIM_CHECK(host.start_service(), 21051, "10F-2b Case B start failed");
+        WIN_SIM_CHECK(host.apply(f35).status == SERVICE_STATUS_OK, 21051, "10F-2b Case B setup failed");
         auto& fsB = host.world.faultScheduler;
         fsB.clear_rules();
         fsB.add_api_fault("nvmlDeviceGetFanControlPolicy_v2",
@@ -892,7 +892,7 @@ GC_NOINLINE inline int run_suite_10f_fan_fault_and_recovery(SimServiceHost& host
                       repB.recoveryAutoAttemptedCount == 1 &&
                       repB.recoveryEmergencyAttemptedCount == 1 &&
                       host.world.gpus[0].fans[0].targetDutyPct == 100,
-                      16051, "10F-2b Case B did not attempt final bounded emergency retry");
+                      21051, "10F-2b Case B did not attempt final bounded emergency retry");
     }
 
     // 10F-2c (Fifth review standby power-limit regression, discovered by fuzz seq 62):
@@ -901,18 +901,18 @@ GC_NOINLINE inline int run_suite_10f_fan_fault_and_recovery(SimServiceHost& host
     {
         host.reset_all();
         host.world.add_gpu(gc_sim::make_ampere_ga102_profile(1), 36, 25);
-        WIN_SIM_CHECK(host.start_service(), 16052, "10F-2c start failed");
+        WIN_SIM_CHECK(host.start_service(), 21052, "10F-2c start failed");
         DesiredSettings p97 = make_base_desired();
         p97.hasPowerLimit = true; p97.powerLimitPct = 97;
         WIN_SIM_CHECK(host.apply(p97, SimServiceHost::kSlotAdminA, nullptr,
                                  SERVICE_APPLY_ORIGIN_GUI, true).status == SERVICE_STATUS_OK,
-                      16052, "10F-2c initial 97% power Apply failed");
+                      21052, "10F-2c initial 97% power Apply failed");
         const unsigned int wantMw = (unsigned int)((unsigned long long)host.world.gpus[0].profile.powerDefaultMw * 97ull / 100ull);
         WIN_SIM_CHECK(host.world.gpus[0].powerLimitMw == wantMw,
-                      16052, "10F-2c initial power mismatch");
+                      21052, "10F-2c initial power mismatch");
         host.suspend_and_resume(30000ull, 30, true);
         WIN_SIM_CHECK(host.world.gpus[0].powerLimitMw == wantMw,
-                      16052, "10F-2c standby restore skipped power write due to stale cached powerLimitPct");
+                      21052, "10F-2c standby restore skipped power write due to stale cached powerLimitPct");
     }
     return 0;
 }
@@ -924,12 +924,12 @@ GC_NOINLINE inline int run_suite_10f_cache_sensor_and_ct01(SimServiceHost& host)
     {
         host.reset_all();
         host.world.add_gpu(gc_sim::make_pascal_gp102_profile(1), 46, 25);
-        WIN_SIM_CHECK(host.start_service(), 15983, "third-review E start failed");
+        WIN_SIM_CHECK(host.start_service(), 20983, "third-review E start failed");
         DesiredSettings sel = make_base_desired();
         sel.hasGpuOffset = true; sel.gpuOffsetMHz = -10; sel.gpuOffsetExcludeLowCount = 10;
         WIN_SIM_CHECK(host.apply(sel, SimServiceHost::kSlotAdminA, nullptr,
                                  SERVICE_APPLY_ORIGIN_GUI, true).status == SERVICE_STATUS_OK,
-                      15983, "third-review E -10 excl=10 Apply failed");
+                      20983, "third-review E -10 excl=10 Apply failed");
         host.suspend_and_resume(30000ull, 30, true);
         // Simulate hardware reset to stock while stale session selective fields remain.
         host.world.gpus[0].reset_hardware_to_stock(30);
@@ -945,7 +945,7 @@ GC_NOINLINE inline int run_suite_10f_cache_sensor_and_ct01(SimServiceHost& host)
         WIN_SIM_CHECK(ur.status == SERVICE_STATUS_OK &&
                       host.world.gpus[0].active_scalar_gpu_offset_mhz() == 66 &&
                       lastVf == 0,
-                      15983, "third-review E stale -10 MHz invented phantom positive VF delta");
+                      20983, "third-review E stale -10 MHz invented phantom positive VF delta");
     }
 
     // 10F-4 (Third review J): Real fan curve runtime under frozen reported temp
@@ -954,11 +954,11 @@ GC_NOINLINE inline int run_suite_10f_cache_sensor_and_ct01(SimServiceHost& host)
     {
         host.reset_all();
         host.world.add_gpu(gc_sim::make_lovelace_ad102_profile(1), 40, 25);
-        WIN_SIM_CHECK(host.start_service(), 15984, "third-review J start failed");
+        WIN_SIM_CHECK(host.start_service(), 20984, "third-review J start failed");
         DesiredSettings fc = make_base_desired();
         fc.hasFan = true; fc.fanAuto = false; fc.fanMode = FAN_MODE_CURVE;
         fc.fanCurve = make_safe_curve(false, 1000);
-        WIN_SIM_CHECK(host.apply(fc).status == SERVICE_STATUS_OK, 15984,
+        WIN_SIM_CHECK(host.apply(fc).status == SERVICE_STATUS_OK, 20984,
                       "third-review J curve Apply failed");
         auto& g = host.world.gpus[0];
         g.sensorFrozen = true;
@@ -968,7 +968,7 @@ GC_NOINLINE inline int run_suite_10f_cache_sensor_and_ct01(SimServiceHost& host)
         gc_sim::SimViolation sv{};
         WIN_SIM_CHECK(g.reported_sensor_temp_c() == 40 &&
                       !gc_sim::oracle_check_sensor_plausibility(g, 40, 15, "win-live-frozen-rt", sv),
-                      15984, "third-review J live fan runtime frozen sensor hazard undetected");
+                      20984, "third-review J live fan runtime frozen sensor hazard undetected");
     }
 
     // 10F-5 (Seed 1 regression): CT-01 pre-write clamp refusal on Pascal MUST
@@ -976,14 +976,14 @@ GC_NOINLINE inline int run_suite_10f_cache_sensor_and_ct01(SimServiceHost& host)
     {
         host.reset_all();
         host.world.add_gpu(gc_sim::make_pascal_gp102_profile(1), 46, 25);
-        WIN_SIM_CHECK(host.start_service(), 15997, "10F-5 start failed");
+        WIN_SIM_CHECK(host.start_service(), 20997, "10F-5 start failed");
         DesiredSettings fl = make_base_desired();
         fl.hasGpuOffset = true; fl.gpuOffsetMHz = 52; fl.gpuOffsetExcludeLowCount = 10;
         fl.hasLock = true; fl.lockMode = LOCK_MODE_FLATTEN; fl.lockCi = 65;
         fl.lockMHz = effective_stock_khz(host.world.gpus[0], 65) / 1000u + 60u;
         WIN_SIM_CHECK(host.apply(fl, SimServiceHost::kSlotAdminA, nullptr,
                                  SERVICE_APPLY_ORIGIN_GUI, true).status == SERVICE_STATUS_OK,
-                      15997, "10F-5 initial FLATTEN failed");
+                      20997, "10F-5 initial FLATTEN failed");
         DesiredSettings memOnly = make_base_desired();
         memOnly.hasMemOffset = true; memOnly.memOffsetMHz = 200;
         const ServiceResponse refused = host.apply(memOnly);
@@ -994,7 +994,7 @@ GC_NOINLINE inline int run_suite_10f_cache_sensor_and_ct01(SimServiceHost& host)
                       g_serviceActiveDesired.lockCi == 65 &&
                       vf_graphics_offset_khz(host.world.gpus[0].profile.backend,
                                              host.world.gpus[0].rawControlDelta[79]) == -2500000,
-                      15997, "10F-5 CT-01 refusal wiped active FLATTEN ownership");
+                      20997, "10F-5 CT-01 refusal wiped active FLATTEN ownership");
     }
     return 0;
 }
@@ -1006,31 +1006,31 @@ GC_NOINLINE inline int run_suite_10f_lock_transitions(SimServiceHost& host) {
     {
         host.reset_all();
         host.world.add_gpu(gc_sim::make_blackwell_gb205_profile(1), 46, 25);
-        WIN_SIM_CHECK(host.start_service(), 15998, "10F-6 start failed");
+        WIN_SIM_CHECK(host.start_service(), 20998, "10F-6 start failed");
         DesiredSettings s1 = make_base_desired();
         s1.hasGpuOffset = true; s1.gpuOffsetMHz = -43; s1.gpuOffsetExcludeLowCount = 10;
         WIN_SIM_CHECK(host.apply(s1, SimServiceHost::kSlotAdminA, nullptr,
                                  SERVICE_APPLY_ORIGIN_GUI, true).status == SERVICE_STATUS_OK,
-                      15998, "10F-6 -43 excl=10 failed");
+                      20998, "10F-6 -43 excl=10 failed");
         DesiredSettings u1 = make_base_desired();
         u1.hasGpuOffset = true; u1.gpuOffsetMHz = 88;
         WIN_SIM_CHECK(host.apply(u1, SimServiceHost::kSlotAdminA, nullptr,
                                  SERVICE_APPLY_ORIGIN_GUI, false).status == SERVICE_STATUS_OK &&
                       vf_graphics_offset_khz(host.world.gpus[0].profile.backend,
                                              host.world.gpus[0].rawControlDelta[0]) == 88000,
-                      15998, "10F-6 Blackwell +88 stacked shifted delta onto ci=0");
+                      20998, "10F-6 Blackwell +88 stacked shifted delta onto ci=0");
         DesiredSettings s2 = make_base_desired();
         s2.hasGpuOffset = true; s2.gpuOffsetMHz = -36; s2.gpuOffsetExcludeLowCount = 10;
         WIN_SIM_CHECK(host.apply(s2, SimServiceHost::kSlotAdminA, nullptr,
                                  SERVICE_APPLY_ORIGIN_GUI, false).status == SERVICE_STATUS_OK,
-                      15998, "10F-6 -36 excl=10 failed");
+                      20998, "10F-6 -36 excl=10 failed");
         DesiredSettings s3 = make_base_desired();
         s3.hasGpuOffset = true; s3.gpuOffsetMHz = 101; s3.gpuOffsetExcludeLowCount = 10;
         WIN_SIM_CHECK(host.apply(s3, SimServiceHost::kSlotAdminA, nullptr,
                                  SERVICE_APPLY_ORIGIN_GUI, false).status == SERVICE_STATUS_OK &&
                       vf_graphics_offset_khz(host.world.gpus[0].profile.backend,
                                              host.world.gpus[0].rawControlDelta[0]) == 0,
-                      15998, "10F-6 Blackwell +101 excl=10 leaked +36 MHz onto ci=0");
+                      20998, "10F-6 Blackwell +101 excl=10 leaked +36 MHz onto ci=0");
     }
 
     // 10F-7 (Seeds 20 & 12 regression): Non-resetting replacement over an owned
@@ -1039,14 +1039,14 @@ GC_NOINLINE inline int run_suite_10f_lock_transitions(SimServiceHost& host) {
     {
         host.reset_all();
         host.world.add_gpu(gc_sim::make_lovelace_ad102_profile(1), 46, 25);
-        WIN_SIM_CHECK(host.start_service(), 15999, "10F-7a start failed");
+        WIN_SIM_CHECK(host.start_service(), 20999, "10F-7a start failed");
         DesiredSettings fl = make_base_desired();
         fl.hasGpuOffset = true; fl.gpuOffsetMHz = -44;
         fl.hasLock = true; fl.lockMode = LOCK_MODE_FLATTEN; fl.lockCi = 77;
         fl.lockMHz = effective_stock_khz(host.world.gpus[0], 77) / 1000u + 60u;
         WIN_SIM_CHECK(host.apply(fl, SimServiceHost::kSlotAdminA, nullptr,
                                  SERVICE_APPLY_ORIGIN_GUI, true).status == SERVICE_STATUS_OK,
-                      15999, "10F-7a FLATTEN failed");
+                      20999, "10F-7a FLATTEN failed");
         DesiredSettings u = make_base_desired();
         u.hasGpuOffset = true; u.gpuOffsetMHz = 27;
         WIN_SIM_CHECK(host.apply(u, SimServiceHost::kSlotAdminA, nullptr,
@@ -1054,18 +1054,18 @@ GC_NOINLINE inline int run_suite_10f_lock_transitions(SimServiceHost& host) {
                       host.world.gpus[0].active_scalar_gpu_offset_mhz() == 27 &&
                       vf_graphics_offset_khz(host.world.gpus[0].profile.backend,
                                              host.world.gpus[0].rawControlDelta[77]) == 0,
-                      15999, "10F-7a Lovelace uniform scalar left -2500 MHz FLATTEN tail");
+                      20999, "10F-7a Lovelace uniform scalar left -2500 MHz FLATTEN tail");
 
         host.reset_all();
         host.world.add_gpu(gc_sim::make_unsupported_future_profile(1), 46, 25);
-        WIN_SIM_CHECK(host.start_service(), 15999, "10F-7b start failed");
+        WIN_SIM_CHECK(host.start_service(), 20999, "10F-7b start failed");
         DesiredSettings ff = make_base_desired();
         ff.hasGpuOffset = true; ff.gpuOffsetMHz = -10;
         ff.hasLock = true; ff.lockMode = LOCK_MODE_FLATTEN; ff.lockCi = 57;
         ff.lockMHz = effective_stock_khz(host.world.gpus[0], 57) / 1000u + 60u;
         WIN_SIM_CHECK(host.apply(ff, SimServiceHost::kSlotAdminA, nullptr,
                                  SERVICE_APPLY_ORIGIN_GUI, true).status == SERVICE_STATUS_OK,
-                      15999, "10F-7b FLATTEN failed");
+                      20999, "10F-7b FLATTEN failed");
         DesiredSettings hp = make_base_desired();
         hp.hasGpuOffset = true; hp.gpuOffsetMHz = 37;
         hp.hasLock = true; hp.lockMode = LOCK_MODE_HARD; hp.lockCi = 66;
@@ -1076,7 +1076,7 @@ GC_NOINLINE inline int run_suite_10f_lock_transitions(SimServiceHost& host) {
                                              host.world.gpus[0].rawControlDelta[60]) == 37000 &&
                       vf_graphics_offset_khz(host.world.gpus[0].profile.backend,
                                              host.world.gpus[0].rawControlDelta[66]) == 37000,
-                      15999, "10F-7b global-VF HARD replacement failed to write +37 MHz on ci=60/66");
+                      20999, "10F-7b global-VF HARD replacement failed to write +37 MHz on ci=60/66");
         DesiredSettings un = make_base_desired();
         un.hasGpuOffset = true; un.gpuOffsetMHz = -37;
         WIN_SIM_CHECK(host.apply(un, SimServiceHost::kSlotAdminA, nullptr,
@@ -1085,28 +1085,28 @@ GC_NOINLINE inline int run_suite_10f_lock_transitions(SimServiceHost& host) {
                                              host.world.gpus[0].rawControlDelta[12]) == -37000 &&
                       vf_graphics_offset_khz(host.world.gpus[0].profile.backend,
                                              host.world.gpus[0].rawControlDelta[66]) == -37000,
-                      15999, "10F-7b global-VF +37 -> -37 left ci=12 or HARD anchor ci=66 stale");
+                      20999, "10F-7b global-VF +37 -> -37 left ci=12 or HARD anchor ci=66 stale");
 
         // 10F-7c (Blackwell seed 122 regression): releasing an owned HARD pin
         // via a non-resetting uniform GPU offset MUST clear the HARD anchor
         // bump (ci=63) instead of leaving it shifted on the curve.
         host.reset_all();
         host.world.add_gpu(gc_sim::make_blackwell_gb205_profile(1), 46, 25);
-        WIN_SIM_CHECK(host.start_service(), 15999, "10F-7c start failed");
+        WIN_SIM_CHECK(host.start_service(), 20999, "10F-7c start failed");
         DesiredSettings hPin = make_base_desired();
         hPin.hasGpuOffset = true; hPin.gpuOffsetMHz = -45;
         hPin.hasLock = true; hPin.lockMode = LOCK_MODE_HARD; hPin.lockCi = 63;
         hPin.lockMHz = effective_stock_khz(host.world.gpus[0], 63) / 1000u + 56u;
         WIN_SIM_CHECK(host.apply(hPin, SimServiceHost::kSlotAdminA, nullptr,
                                  SERVICE_APPLY_ORIGIN_GUI, true).status == SERVICE_STATUS_OK,
-                      15999, "10F-7c HARD anchor failed");
+                      20999, "10F-7c HARD anchor failed");
         DesiredSettings relUni = make_base_desired();
         relUni.hasGpuOffset = true; relUni.gpuOffsetMHz = -35;
         WIN_SIM_CHECK(host.apply(relUni, SimServiceHost::kSlotAdminA, nullptr,
                                  SERVICE_APPLY_ORIGIN_GUI, false).status == SERVICE_STATUS_OK &&
                       vf_graphics_offset_khz(host.world.gpus[0].profile.backend,
                                              host.world.gpus[0].rawControlDelta[63]) == -35000,
-                      15999, "10F-7c releasing HARD pin via uniform offset left anchor ci=63 stale");
+                      20999, "10F-7c releasing HARD pin via uniform offset left anchor ci=63 stale");
     }
 
     // 10F-8 (Seed 41 regression): Negative uniform scalar clears outgoing
@@ -1114,14 +1114,14 @@ GC_NOINLINE inline int run_suite_10f_lock_transitions(SimServiceHost& host) {
     {
         host.reset_all();
         host.world.add_gpu(gc_sim::make_turing_tu102_profile(1), 50, 25);
-        WIN_SIM_CHECK(host.start_service(), 16000, "10F-8 start failed");
+        WIN_SIM_CHECK(host.start_service(), 21000, "10F-8 start failed");
         DesiredSettings h1 = make_base_desired();
         h1.hasGpuOffset = true; h1.gpuOffsetMHz = 47; h1.gpuOffsetExcludeLowCount = 10;
         h1.hasLock = true; h1.lockMode = LOCK_MODE_HARD; h1.lockCi = 62;
         h1.lockMHz = effective_stock_khz(host.world.gpus[0], 62) / 1000u + 100u;
         WIN_SIM_CHECK(host.apply(h1, SimServiceHost::kSlotAdminA, nullptr,
                                  SERVICE_APPLY_ORIGIN_GUI, true).status == SERVICE_STATUS_OK,
-                      16000, "10F-8 HARD lci=62 failed");
+                      21000, "10F-8 HARD lci=62 failed");
         DesiredSettings h2 = make_base_desired();
         h2.hasGpuOffset = true; h2.gpuOffsetMHz = 12; h2.gpuOffsetExcludeLowCount = 10;
         h2.hasLock = true; h2.lockMode = LOCK_MODE_HARD; h2.lockCi = 69;
@@ -1130,7 +1130,7 @@ GC_NOINLINE inline int run_suite_10f_lock_transitions(SimServiceHost& host) {
                                  SERVICE_APPLY_ORIGIN_GUI, false).status == SERVICE_STATUS_OK &&
                       vf_graphics_offset_khz(host.world.gpus[0].profile.backend,
                                              host.world.gpus[0].rawControlDelta[62]) == 12000,
-                      16000, "10F-8 replaced HARD anchor ci=62 retained bump");
+                      21000, "10F-8 replaced HARD anchor ci=62 retained bump");
         DesiredSettings neg = make_base_desired();
         neg.hasGpuOffset = true; neg.gpuOffsetMHz = -18;
         WIN_SIM_CHECK(host.apply(neg, SimServiceHost::kSlotAdminA, nullptr,
@@ -1138,7 +1138,7 @@ GC_NOINLINE inline int run_suite_10f_lock_transitions(SimServiceHost& host) {
                       host.world.gpus[0].active_scalar_gpu_offset_mhz() == -18 &&
                       vf_graphics_offset_khz(host.world.gpus[0].profile.backend,
                                              host.world.gpus[0].rawControlDelta[62]) == 0,
-                      16000, "10F-8 negative scalar -18 left positive VF delta active");
+                      21000, "10F-8 negative scalar -18 left positive VF delta active");
     }
     return 0;
 }

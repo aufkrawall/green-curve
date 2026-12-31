@@ -45,7 +45,7 @@ inline bool sim_nvml_ready_check(VirtualOsWorld* w, const char* apiName,
     if (faultOut) *faultOut = SimFaultDecision{};
     if (errOut) *errOut = NVML_ERROR_UNINITIALIZED;
     if (!w) return false;
-    w->lockOracle.check_driver_call(apiName);
+    w->enter_driver(apiName);
     if (!w->nvmlInstalled || w->nvmlForceUninitialized || w->nvmlInitRefs <= 0) return false;
     if (w->vehFaultOnNextNvml) {
         w->vehFaultOnNextNvml = false;
@@ -118,7 +118,7 @@ inline void sim_trace_nvml(VirtualOsWorld* w, int gpuIdx, int fanIdx,
 inline nvmlReturn_t sim_nvml_init() {
     VirtualOsWorld* w = active_world();
     if (!w || !w->nvmlInstalled) return NVML_ERROR_UNKNOWN;
-    w->lockOracle.check_driver_call("nvmlInit_v2");
+    w->enter_driver("nvmlInit_v2");
     ++w->nvmlInitRefs;
     return NVML_SUCCESS;
 }
@@ -126,7 +126,7 @@ inline nvmlReturn_t sim_nvml_init() {
 inline nvmlReturn_t sim_nvml_shutdown() {
     VirtualOsWorld* w = active_world();
     if (!w) return NVML_ERROR_UNINITIALIZED;
-    w->lockOracle.check_driver_call("nvmlShutdown");
+    w->enter_driver("nvmlShutdown");
     if (w->nvmlInitRefs <= 0) return NVML_ERROR_UNINITIALIZED;
     --w->nvmlInitRefs;
     return NVML_SUCCESS;
@@ -146,7 +146,7 @@ inline nvmlReturn_t sim_nvml_get_handle(unsigned int idx, nvmlDevice_t* out) {
     if (!sim_nvml_ready_check(w, "nvmlDeviceGetHandleByIndex_v2")) return NVML_ERROR_UNINITIALIZED;
     unsigned int phys = 0;
     if (!w->visible_nvml_gpu(idx, &phys)) return NVML_ERROR_NOT_FOUND;
-    *out = VirtualOsWorld::handle_for_gpu(phys);
+    *out = w->handle_for_gpu(phys);
     return NVML_SUCCESS;
 }
 
@@ -348,7 +348,7 @@ inline nvmlReturn_t sim_nvml_set_clock_offsets(nvmlDevice_t dev, nvmlClockOffset
     unsigned int gpuIdx = 0;
     VirtualGpuDevice* g = w->gpu_from_handle(dev, &gpuIdx);
     if (!g || !g->present) {
-        w->lockOracle.check_driver_call("nvmlDeviceSetClockOffsets");
+        w->enter_driver("nvmlDeviceSetClockOffsets");
         if (!w->nvmlInstalled || w->nvmlForceUninitialized || w->nvmlInitRefs <= 0)
             return NVML_ERROR_UNINITIALIZED;
         return NVML_ERROR_NOT_FOUND;
@@ -374,8 +374,14 @@ inline nvmlReturn_t sim_nvml_set_clock_offsets(nvmlDevice_t dev, nvmlClockOffset
             return NVML_SUCCESS;
         }
         if (fd.kind == SIM_FAULT_CLAMP_OUTPUT) w->faultScheduler.note_applied(fd.ruleId);
-        g->scalarGpuOffsetP0MHz = fd.kind == SIM_FAULT_CLAMP_OUTPUT
-            ? fd.value : v->clockOffsetMHz;
+        const int written = fd.kind == SIM_FAULT_CLAMP_OUTPUT ? fd.value : v->clockOffsetMHz;
+        if (g->writeDelayMs > 0) {
+            g->delayedWritePending = true;
+            g->delayedWriteScalarGpuMHz = written;
+            g->delayedWriteApplyAtMs = w->monotonicMs + (unsigned long long)g->writeDelayMs;
+        } else {
+            g->scalarGpuOffsetP0MHz = written;
+        }
         ++g->scalarGpuWriteCount;
         ++g->totalHardwareWrites;
         g->check_overdrive(gpuIdx, "setClockOffsets(GRAPHICS)");
@@ -933,7 +939,7 @@ inline nvmlReturn_t sim_nvml_get_power_usage(nvmlDevice_t dev, unsigned int* mw)
 inline int sim_nvapi_init() {
     VirtualOsWorld* w = active_world();
     if (!w || !w->nvapiInstalled) return -1;
-    w->lockOracle.check_driver_call("NvAPI_Initialize");
+    w->enter_driver("NvAPI_Initialize");
     w->nvapiInitialized = true;
     w->nvapiSessionLost = false;
     return 0;
@@ -942,13 +948,13 @@ inline int sim_nvapi_init() {
 inline int sim_nvapi_enum_gpus(GPU_HANDLE* handles, int* count) {
     VirtualOsWorld* w = active_world();
     if (!w || !handles || !count) return -5;
-    w->lockOracle.check_driver_call("NvAPI_EnumPhysicalGPUs");
+    w->enter_driver("NvAPI_EnumPhysicalGPUs");
     if (!w->nvapiInitialized || w->nvapiSessionLost) return -4;
     int n = 0;
     for (unsigned int i = 0; i < w->gpuCount && n < MAX_GPU_ADAPTERS; ++i) {
         const unsigned int phys = w->nvapiOrder[i];
         if (!w->gpus[phys].present) continue;
-        handles[n++] = VirtualOsWorld::handle_for_gpu(phys);
+        handles[n++] = w->handle_for_gpu(phys);
     }
     *count = n;
     return 0;
@@ -957,7 +963,7 @@ inline int sim_nvapi_enum_gpus(GPU_HANDLE* handles, int* count) {
 inline int sim_nvapi_get_name(GPU_HANDLE h, char* out) {
     VirtualOsWorld* w = active_world();
     if (!w || !out) return -5;
-    w->lockOracle.check_driver_call("NvAPI_GPU_GetFullName");
+    w->enter_driver("NvAPI_GPU_GetFullName");
     VirtualGpuDevice* g = w->gpu_from_handle(h);
     if (!g || !g->present || g->nvapiHandleInvalidated) return -6;
     std::snprintf(out, 64, "%s", g->profile.name);
@@ -968,7 +974,7 @@ inline int sim_nvapi_get_pci_ids(GPU_HANDLE h, unsigned int* dev, unsigned int* 
                                  unsigned int* rev, unsigned int* ext) {
     VirtualOsWorld* w = active_world();
     if (!w) return -5;
-    w->lockOracle.check_driver_call("NvAPI_GPU_GetPCIIdentifiers");
+    w->enter_driver("NvAPI_GPU_GetPCIIdentifiers");
     VirtualGpuDevice* g = w->gpu_from_handle(h);
     if (!g || !g->present || g->nvapiHandleInvalidated) return -6;
     if (dev) *dev = g->profile.deviceId;
@@ -1010,7 +1016,7 @@ inline int sim_nvapi_get_arch_info(GPU_HANDLE h, nvapiGpuArchInfo_t* info) {
 inline int sim_nvapi_vf_read(void* h, void* buffer, int kind) {
     VirtualOsWorld* w = active_world();
     if (!w || !buffer) return -5;
-    w->lockOracle.check_driver_call(kind == 0 ? "vfGetInfo" : (kind == 1 ? "vfGetStatus" : "vfGetControl"));
+    w->enter_driver(kind == 0 ? "vfGetInfo" : (kind == 1 ? "vfGetStatus" : "vfGetControl"));
     VirtualGpuDevice* g = w->gpu_from_handle(h);
     if (!g || !g->present || g->nvapiHandleInvalidated || g->gpuLost) return -6;
     if (kind == 1 && g->vfStatusFails) return -1;
@@ -1052,7 +1058,7 @@ inline int sim_nvapi_vf_control_get(void* h, void* b) { return sim_nvapi_vf_read
 inline int sim_nvapi_vf_control_set(void* h, void* buffer) {
     VirtualOsWorld* w = active_world();
     if (!w || !buffer) return -5;
-    w->lockOracle.check_driver_call("vfSetControl");
+    w->enter_driver("vfSetControl");
     unsigned int gpuIdx = 0;
     VirtualGpuDevice* g = w->gpu_from_handle(h, &gpuIdx);
     const SimFaultDecision fd = w->faultScheduler.evaluate(
@@ -1168,7 +1174,7 @@ inline int sim_nvapi_xbar_get(void* h, void* buffer) {
 inline int sim_nvapi_xbar_set(void* h, void* buffer) {
     VirtualOsWorld* w = active_world();
     if (!w || !buffer) return -5;
-    w->lockOracle.check_driver_call("xbarSetControl");
+    w->enter_driver("xbarSetControl");
     unsigned int gpuIdx = 0;
     VirtualGpuDevice* g = w->gpu_from_handle(h, &gpuIdx);
     const SimFaultDecision fd = w->faultScheduler.evaluate(

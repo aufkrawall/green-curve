@@ -94,6 +94,12 @@ struct ExactScalars {
     }
 };
 
+inline bool low_points_at_stock(const gc_sim::VirtualGpuDevice& gpu, int count) {
+    for (int ci = 0; ci < count && ci < gpu.profile.pointCount; ++ci)
+        if (gpu.profile.stockBaseKHz[ci] && gc_sim::ref_effective_gpu_offset_mhz_at(gpu, ci)) return false;
+    return true;
+}
+
 struct Reported {
     bool active = false;
     gc_u32 notInForce = 0;  // settings the service itself says the GPU may not have
@@ -128,7 +134,7 @@ inline int check_reported_state(const gc_sim::VirtualGpuDevice& gpu, const gc_si
     if (const gc_u32 doubted = reported.notInForce & ~unverified.domains()) {
         std::snprintf(why, size, "the service doubts settings 0x%x, but nothing happened to 0x%x of them",
                       (unsigned)reported.notInForce, (unsigned)doubted);
-        return 15568;
+        return 20568;
     }
     if (!reported.active || gpu.gpuLost) return 0;
     const DesiredSettings& d = reported.intent;
@@ -137,7 +143,7 @@ inline int check_reported_state(const gc_sim::VirtualGpuDevice& gpu, const gc_si
     if (d.hasMemOffset && vouched(SERVICE_MUTATION_DOMAIN_MEM_OFFSET) && gpu.profile.modernClockOffsetsApi && gpu.scalarMemOffsetP0EffMHz != d.memOffsetMHz * 2) {
         std::snprintf(why, size, "memory offset %d MHz is reported, the GPU has %d effective", d.memOffsetMHz,
                       gpu.scalarMemOffsetP0EffMHz);
-        return 15569;
+        return 20569;
     }
     if (d.hasPowerLimit && vouched(SERVICE_MUTATION_DOMAIN_POWER) && gpu.profile.powerSupported) {
         long long want = (long long)gpu.profile.powerDefaultMw * d.powerLimitPct / 100;
@@ -146,7 +152,7 @@ inline int check_reported_state(const gc_sim::VirtualGpuDevice& gpu, const gc_si
         const long long delta = (long long)gpu.powerLimitMw - want;
         if (delta > 1500 || delta < -1500) {
             std::snprintf(why, size, "power limit %d%% is reported, the GPU has %u mW", d.powerLimitPct, gpu.powerLimitMw);
-            return 15569;
+            return 20569;
         }
     }
     const bool hardLock = d.hasLock && d.lockMode == LOCK_MODE_HARD;
@@ -155,7 +161,7 @@ inline int check_reported_state(const gc_sim::VirtualGpuDevice& gpu, const gc_si
         if (!gpu.pinActive || std::abs((int)gpu.pinMaxMHz - (int)d.lockMHz) > bin) {
             std::snprintf(why, size, "a hard lock at %u MHz is reported, the GPU is %s at %u MHz", d.lockMHz,
                           gpu.pinActive ? "pinned" : "not pinned", gpu.pinMaxMHz);
-            return 15569;
+            return 20569;
         }
     }
     bool explicitPoint = false;
@@ -169,7 +175,7 @@ inline int check_reported_state(const gc_sim::VirtualGpuDevice& gpu, const gc_si
             if (offset < d.gpuOffsetMHz - bin || offset > d.gpuOffsetMHz + bin) {
                 std::snprintf(why, size, "GPU offset %d MHz (exclude %d) is reported, VF point %d has %d", d.gpuOffsetMHz,
                               d.gpuOffsetExcludeLowCount, ci, offset);
-                return 15569;
+                return 20569;
             }
         }
     }
@@ -181,7 +187,7 @@ inline int check_reported_state(const gc_sim::VirtualGpuDevice& gpu, const gc_si
         std::snprintf(why, size, "reported offset %d/%d memory %d/%d, requested %d/%d memory %d/%d", (int)d.hasGpuOffset,
                       d.gpuOffsetMHz, (int)d.hasMemOffset, d.memOffsetMHz, model.hasGpuOffset ? 1 : 0, model.gpuOffsetMHz,
                       model.hasMemOffset ? 1 : 0, model.memDisplayMHz);
-        return 15571;
+        return 20571;
     }
     return 0;
 }
@@ -190,7 +196,7 @@ inline int check_reported_state(const gc_sim::VirtualGpuDevice& gpu, const gc_si
 
 struct FuzzCampaignStats {
     long long appliesAttempted = 0, appliesSucceeded = 0, appliesRejected = 0, prewriteRefusals = 0;
-    long long memFaultsTriggered = 0, fanEmergencyHolds = 0, uncertainTransitions = 0, partialRepairs = 0;
+    long long memFaultsTriggered = 0, fanEmergencyHolds = 0, uncertainTransitions = 0, partialRepairs = 0, forgivenCurve = 0;
     long long resumesRun = 0, resetsRun = 0, restarts = 0, invalidRefused = 0;
     long long family[5] = {}, op[14] = {};
     long long offsetUp = 0, offsetDown = 0, offsetZero = 0, selective = 0, uniform = 0;

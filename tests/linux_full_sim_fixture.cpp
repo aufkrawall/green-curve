@@ -9,9 +9,27 @@
 #if !defined(_WIN32)
 #include "linux_full_sim_scenarios_ext.h"
 #include "linux_recovery_scenarios.h"
+#include "sim_failed_write_scenarios.h"
+#include "sim_left_out_scenarios.h"
+#include "sim_quirk_matrix.h"
 #include "test_exit_status.h"
 #include <cstdio>
 #include <memory>
+
+static int run_suite_quirks(linux_sim::SimDaemonHost& host) {
+    struct Ops {
+        static bool start(linux_sim::SimDaemonHost& h) { return h.start_daemon(); }
+        static ServiceResponse apply(linux_sim::SimDaemonHost& h, const DesiredSettings& d) { return h.apply(d); }
+        static ServiceResponse reset(linux_sim::SimDaemonHost& h) { return h.reset_gpu(); }
+        static void select(linux_sim::SimDaemonHost& h, unsigned int index) {
+            const ServiceResponse list = h.get_snapshot();
+            if (index < list.snapshot.adapterCount) (void)h.get_snapshot(&list.snapshot.adapters[index]);
+        }
+    };
+    if (const int rc = gc_sim::run_failed_write_scenarios(host, Ops{}, linux_sim::make_base_desired(), 22120)) return rc;
+    if (const int rc = gc_sim::run_left_out_scenarios(host, Ops{}, linux_sim::make_base_desired(), 22130)) return rc;
+    return gc_sim::run_quirk_matrix(host, Ops{}, linux_sim::make_base_desired(), 22100);
+}
 
 int main() {
     auto host = std::make_unique<linux_sim::SimDaemonHost>();
@@ -43,7 +61,11 @@ int main() {
         std::fprintf(stderr, "linux_full_sim_fixture: failure recovery suite failed (%d)\n", rc);
         return gc_test_exit_code(rc, "linux_full_sim_fixture: ");
     }
-    std::printf("linux_full_sim_fixture: all 7 suites passed (generations, thermal/fans, hot/cold boot, standby, crash/boot-end, multi-GPU, multi-user, random walk, extended faults/handback/rollback/mutex/fidelity, failure recovery matrix)\n");
+    if (int rc = run_suite_quirks(*host)) {
+        std::fprintf(stderr, "linux_full_sim_fixture: driver quirk suite failed (%d)\n", rc);
+        return gc_test_exit_code(rc);
+    }
+    std::printf("linux_full_sim_fixture: all 8 suites passed (generations, thermal/fans, hot/cold boot, standby, crash/boot-end, multi-GPU, multi-user, random walk, extended faults/handback/rollback/mutex/fidelity, failure recovery matrix, driver quirks)\n");
     return 0;
 }
 #else

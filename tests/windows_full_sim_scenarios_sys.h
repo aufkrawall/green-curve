@@ -2,14 +2,14 @@
 // SPDX-License-Identifier: MIT
 //
 // Integrated Windows service simulation suites 5-8:
-//   Suite 5 (15765-15779): Fresh driver install, driver upgrade install
+//   Suite 5 (20765-15779): Fresh driver install, driver upgrade install
 //                          (mapped vs on-disk detection, mature vs immature &
 //                          standby-frozen unbiased proof, non-demand SCM start
 //                          rejection, restart-loop spam ledger), and PnP disable
-//   Suite 6 (15780-15789): Multi-GPU isolation (Blackwell+Pascal with swapped
+//   Suite 6 (20780-15789): Multi-GPU isolation (Blackwell+Pascal with swapped
 //                          NVML/NvAPI order, dual identical Ampere PCI BDF)
-//   Suite 7 (15790-15809): Multi-user & privilege-escalation security suite
-//   Suite 8 (15810-15819): Seeded deterministic Windows stateful random-walk
+//   Suite 7 (20790-15809): Multi-user & privilege-escalation security suite
+//   Suite 8 (20810-15819): Seeded deterministic Windows stateful random-walk
 
 #ifndef GREEN_CURVE_TESTS_WINDOWS_FULL_SIM_SCENARIOS_SYS_H
 #define GREEN_CURVE_TESTS_WINDOWS_FULL_SIM_SCENARIOS_SYS_H
@@ -33,24 +33,24 @@ inline int run_suite_5_driver_lifecycle(SimServiceHost& host) {
         host.world.nvmlInstalled = false;
         host.world.nvapiInstalled = false;
         const bool initialHw = host.start_service();
-        WIN_SIM_CHECK(!initialHw && !g_app.loaded, 15765,
+        WIN_SIM_CHECK(!initialHw && !g_app.loaded, 20765,
                       "fresh-install start should fail hardware init cleanly without driver");
 
         ServiceResponse snapNoDrv = host.get_snapshot();
-        WIN_SIM_CHECK(!snapNoDrv.snapshot.loaded, 15766,
+        WIN_SIM_CHECK(!snapNoDrv.snapshot.loaded, 20766,
                       "snapshot without driver must report loaded=false");
 
         host.world.nvmlInstalled = true;
         host.world.nvapiInstalled = true;
         ServiceResponse snapAfter = host.get_snapshot();
         WIN_SIM_CHECK(snapAfter.status == SERVICE_STATUS_OK && snapAfter.snapshot.loaded,
-                      15767, "fresh driver install did not initialize cleanly on demand");
+                      20767, "fresh driver install did not initialize cleanly on demand");
 
         DesiredSettings d = make_base_desired();
         d.hasGpuOffset = true; d.gpuOffsetMHz = 75;
         d.hasFan = true; d.fanMode = FAN_MODE_CURVE; d.fanAuto = false;
         d.fanCurve = make_safe_curve(false, 1000);
-        WIN_SIM_CHECK(host.apply(d).status == SERVICE_STATUS_OK, 15768,
+        WIN_SIM_CHECK(host.apply(d).status == SERVICE_STATUS_OK, 20768,
                       "first Apply after fresh driver install failed");
         WIN_SIM_ORACLES(host, 0, 84, "win-fresh-driver-install");
     }
@@ -61,72 +61,72 @@ inline int run_suite_5_driver_lifecycle(SimServiceHost& host) {
     {
         host.reset_all();
         host.world.add_gpu(gc_sim::make_lovelace_ad102_profile(), 44, 25);
-        WIN_SIM_CHECK(host.start_service(), 15769, "upgrade setup start failed");
+        WIN_SIM_CHECK(host.start_service(), 20769, "upgrade setup start failed");
 
         DesiredSettings d = make_base_desired();
         d.hasGpuOffset = true; d.gpuOffsetMHz = 75;
         d.hasFan = true; d.fanMode = FAN_MODE_CURVE; d.fanAuto = false;
         d.fanCurve = make_safe_curve(false, 1000);
-        WIN_SIM_CHECK(host.apply(d).status == SERVICE_STATUS_OK, 15770, "pre-upgrade apply failed");
+        WIN_SIM_CHECK(host.apply(d).status == SERVICE_STATUS_OK, 20770, "pre-upgrade apply failed");
 
         host.step_time(11ull * 60ull * 1000ull);
 
         host.world.upgrade_driver(0x000F1B58u, "580.10", 15000, true);
-        WIN_SIM_CHECK(service_check_disk_version_on_device_arrival(), 15771,
+        WIN_SIM_CHECK(service_check_disk_version_on_device_arrival(), 20771,
                       "service_check_disk_version_on_device_arrival missed 572.60 -> 580.10 upgrade");
 
         // Case 1: Non-demand SCM start (AUTO) MUST reject even a valid controlled-recovery nonce!
         char nonceHex[SERVICE_CONTROLLED_RECOVERY_NONCE_HEX_CHARS + 1] = {};
         service_write_restart_reapply_snapshot();
         WIN_SIM_CHECK(service_create_controlled_recovery_authorization("sim upgrade", nonceHex, sizeof(nonceHex)),
-                      15772, "failed creating controlled recovery authorization");
+                      20772, "failed creating controlled recovery authorization");
         WIN_SIM_CHECK(service_mark_controlled_recovery_helper_validated(nonceHex, 0, 0),
-                      15772, "failed marking helper validated");
+                      20772, "failed marking helper validated");
         wchar_t nonceW[128] = {};
         MultiByteToWideChar(CP_UTF8, 0, nonceHex, -1, nonceW, ARRAYSIZE(nonceW));
         WIN_SIM_CHECK(host.restart_service_process(false, true, nonceW, SERVICE_START_REASON_AUTO),
-                      15773, "auto-reason restart failed");
-        WIN_SIM_CHECK(!g_serviceControlledRecoveryValidated, 15773,
+                      20773, "auto-reason restart failed");
+        WIN_SIM_CHECK(!g_serviceControlledRecoveryValidated, 20773,
                       "non-demand SCM start must reject controlled recovery nonce fail-closed");
 
         // Case 2: Re-apply, mature 11 min, upgrade again, restart with SERVICE_START_REASON_DEMAND ->
         // controlled recovery succeeds and restores OC + fan curve on upgraded driver!
-        WIN_SIM_CHECK(host.apply(d).status == SERVICE_STATUS_OK, 15774, "re-apply before demand recovery");
+        WIN_SIM_CHECK(host.apply(d).status == SERVICE_STATUS_OK, 20774, "re-apply before demand recovery");
         host.step_time(11ull * 60ull * 1000ull);
         host.world.upgrade_driver(0x000F1C20u, "582.00", 15000, true);
         service_write_restart_reapply_snapshot();
         WIN_SIM_CHECK(service_create_controlled_recovery_authorization("sim upgrade 2", nonceHex, sizeof(nonceHex)),
-                      15774, "create recovery auth 2 failed");
+                      20774, "create recovery auth 2 failed");
         WIN_SIM_CHECK(service_mark_controlled_recovery_helper_validated(nonceHex, 0, 0),
-                      15774, "mark helper validated 2 failed");
+                      20774, "mark helper validated 2 failed");
         MultiByteToWideChar(CP_UTF8, 0, nonceHex, -1, nonceW, ARRAYSIZE(nonceW));
         WIN_SIM_CHECK(host.restart_service_process(false, true, nonceW, SERVICE_START_REASON_DEMAND),
-                      15775, "demand-reason restart failed");
-        WIN_SIM_CHECK(g_serviceControlledRecoveryValidated, 15775,
+                      20775, "demand-reason restart failed");
+        WIN_SIM_CHECK(g_serviceControlledRecoveryValidated, 20775,
                       "demand-reason controlled recovery should be validated");
         service_lifecycle_attempt_driver_restore();
         WIN_SIM_CHECK(g_serviceHasActiveDesired && g_app.fanCurveRuntimeActive &&
                       applied_vf_delta_khz(host.world.gpus[0], 60) >= 60000,
-                      15776, "controlled driver recovery did not restore OC + fan on upgraded driver");
+                      20776, "controlled driver recovery did not restore OC + fan on upgraded driver");
 
         // Case 3: Immature OC proof (2 min awake + 20 min standby sleep where unbiased time
         // is frozen!) MUST refuse automatic recovery and latch lockout!
-        WIN_SIM_CHECK(host.apply(d).status == SERVICE_STATUS_OK, 15777, "apply before immature test");
+        WIN_SIM_CHECK(host.apply(d).status == SERVICE_STATUS_OK, 20777, "apply before immature test");
         host.step_time(2ull * 60ull * 1000ull);
         host.world.suspend_for(20ull * 60ull * 1000ull, 30, false);
         service_write_restart_reapply_snapshot();
         WIN_SIM_CHECK(service_create_controlled_recovery_authorization("sim immature", nonceHex, sizeof(nonceHex)),
-                      15777, "create immature recovery auth failed");
+                      20777, "create immature recovery auth failed");
         WIN_SIM_CHECK(service_mark_controlled_recovery_helper_validated(nonceHex, 0, 0),
-                      15777, "mark immature helper validated failed");
+                      20777, "mark immature helper validated failed");
         MultiByteToWideChar(CP_UTF8, 0, nonceHex, -1, nonceW, ARRAYSIZE(nonceW));
         WIN_SIM_CHECK(host.restart_service_process(false, true, nonceW, SERVICE_START_REASON_DEMAND),
-                      15777, "immature demand restart failed");
+                      20777, "immature demand restart failed");
         service_lifecycle_attempt_driver_restore();
         DWORD lockoutReason = SERVICE_AUTO_RESTORE_LOCKOUT_NONE;
         WIN_SIM_CHECK(service_auto_restore_is_locked_out(&lockoutReason) &&
                       !g_app.fanCurveRuntimeActive,
-                      15778, "standby sleep bypassed awake-time proof; must refuse and latch lockout");
+                      20778, "standby sleep bypassed awake-time proof; must refuse and latch lockout");
     }
 
     // 5C. Device Manager disable/re-enable (deviceRemoved + arrival + re-init +
@@ -134,14 +134,14 @@ inline int run_suite_5_driver_lifecycle(SimServiceHost& host) {
     {
         host.reset_all();
         host.world.add_gpu(gc_sim::make_ampere_ga102_profile(1), 48, 25);
-        WIN_SIM_CHECK(host.start_service(), 15779, "pnp disable start failed");
+        WIN_SIM_CHECK(host.start_service(), 20779, "pnp disable start failed");
         const GpuAdapterInfo origGpu = g_app.selectedGpu;
-        WIN_SIM_CHECK(origGpu.valid, 15779, "pnp origGpu invalid");
+        WIN_SIM_CHECK(origGpu.valid, 20779, "pnp origGpu invalid");
 
         DesiredSettings d = make_base_desired();
         d.hasFan = true; d.fanMode = FAN_MODE_CURVE; d.fanAuto = false;
         d.fanCurve = make_safe_curve(false, 1000);
-        WIN_SIM_CHECK(host.apply(d).status == SERVICE_STATUS_OK, 15779, "pnp pre-apply failed");
+        WIN_SIM_CHECK(host.apply(d).status == SERVICE_STATUS_OK, 20779, "pnp pre-apply failed");
 
         // Simulate real removal: mark deviceRemoved, invalidate handles, remove from bus.
         EnterCriticalSection(&g_appLock);
@@ -153,7 +153,7 @@ inline int run_suite_5_driver_lifecycle(SimServiceHost& host) {
         const int writesBefore = host.world.faultScheduler.totalDriverWrites;
         host.step_time(15000);
         WIN_SIM_CHECK(host.world.faultScheduler.totalDriverReads == readsBefore &&
-                      host.world.faultScheduler.totalDriverWrites == writesBefore, 15779,
+                      host.world.faultScheduler.totalDriverWrites == writesBefore, 20779,
                       "service_runtime_pulse touched NVML (read or write) while deviceRemoved=true");
         WIN_SIM_ORACLES(host, 0, 88, "win-pnp-removed-idle");
 
@@ -188,28 +188,28 @@ inline int run_suite_5_driver_lifecycle(SimServiceHost& host) {
         const bool reinitOk = hwInitOk;
         unlock_service_runtime();
         if (!reinitOk || !g_app.loaded) {
-            std::fprintf(stderr, "  [15779 detail] init1=%d sel=%d init2=%d loaded=%d adapters=%u err='%s'\n",
+            std::fprintf(stderr, "  [20779 detail] init1=%d sel=%d init2=%d loaded=%d adapters=%u err='%s'\n",
                          hwInit1Ok ? 1 : 0, selOk ? 1 : 0, hwInitOk ? 1 : 0, g_app.loaded ? 1 : 0,
                          g_app.adapterCount, initErr);
         }
-        WIN_SIM_CHECK(reinitOk && g_app.loaded, 15779,
+        WIN_SIM_CHECK(reinitOk && g_app.loaded, 20779,
                       "reinitialization or physical identity reselection after GPU reappearance failed");
         WIN_SIM_CHECK(g_app.selectedGpu.valid &&
                       gpu_adapter_has_same_pci_identity(&g_app.selectedGpu, &origGpu),
-                      15779, "reappeared GPU did not preserve physical identity across index swap");
+                      20779, "reappeared GPU did not preserve physical identity across index swap");
         // Verify fan maintenance resumes and Apply works on the restored physical GPU!
         const int pascalWritesBefore = host.world.gpus[1].totalHardwareWrites;
         const ServiceResponse reapplyResp = host.apply(d, SimServiceHost::kSlotAdminA, &g_app.selectedGpu);
         if (reapplyResp.status != SERVICE_STATUS_OK) {
-            std::fprintf(stderr, "  [15779 reapply] status=%lu msg='%s'\n",
+            std::fprintf(stderr, "  [20779 reapply] status=%lu msg='%s'\n",
                          (unsigned long)reapplyResp.status, reapplyResp.message);
         }
         WIN_SIM_CHECK(reapplyResp.status == SERVICE_STATUS_OK,
-                      15779, "re-apply after GPU reappearance failed");
+                      20779, "re-apply after GPU reappearance failed");
         host.world.gpus[0].set_workload(220, 90, 70);
         host.step_time(8000);
         WIN_SIM_CHECK(host.world.gpus[1].totalHardwareWrites == pascalWritesBefore,
-                      15779, "reappeared Ampere recovery leaked writes onto neighboring Pascal GPU");
+                      20779, "reappeared Ampere recovery leaked writes onto neighboring Pascal GPU");
         WIN_SIM_ORACLES(host, 0, 86, "win-pnp-reappeared-recovered");
     }
     return 0;
@@ -226,10 +226,10 @@ inline int run_suite_6_multi_gpu(SimServiceHost& host) {
         host.world.add_gpu(gc_sim::make_pascal_gp102_profile(2), 42, 25);
         host.world.nvmlOrder[0] = 1;
         host.world.nvmlOrder[1] = 0;
-        WIN_SIM_CHECK(host.start_service(), 15780, "multi-gpu swapped start failed");
+        WIN_SIM_CHECK(host.start_service(), 20780, "multi-gpu swapped start failed");
 
         ServiceResponse snap = host.get_snapshot();
-        WIN_SIM_CHECK(snap.snapshot.adapterCount == 2, 15781, "expected 2 adapters");
+        WIN_SIM_CHECK(snap.snapshot.adapterCount == 2, 20781, "expected 2 adapters");
         const GpuAdapterInfo gpu0 = snap.snapshot.adapters[0];
         const GpuAdapterInfo gpu1 = snap.snapshot.adapters[1];
         const int gpu1WritesInitial = host.world.gpus[1].totalHardwareWrites;
@@ -238,37 +238,37 @@ inline int run_suite_6_multi_gpu(SimServiceHost& host) {
         d.hasGpuOffset = true; d.gpuOffsetMHz = 75;
         d.hasFan = true; d.fanMode = FAN_MODE_FIXED; d.fanAuto = false; d.fanPercent = 58;
         WIN_SIM_CHECK(host.apply(d, SimServiceHost::kSlotAdminA, &gpu0).status == SERVICE_STATUS_OK,
-                      15782, "multi-gpu apply on GPU 0 failed");
+                      20782, "multi-gpu apply on GPU 0 failed");
         host.step_time(10000);
 
         gc_sim::SimViolation v{};
         WIN_SIM_CHECK(gc_sim::oracle_check_gpu_untouched(host.world.gpus[1], gpu1WritesInitial,
                                                          "win-mgpu-gpu1-idle", v),
-                      15783, "GPU 1 was unexpectedly modified when applying to GPU 0");
+                      20783, "GPU 1 was unexpectedly modified when applying to GPU 0");
 
         // Both snapshot retarget and direct cross-GPU apply MUST refuse leaving GPU 0 while it owns intent!
         ServiceResponse rSnapCross = host.get_snapshot(SimServiceHost::kSlotAdminA, &gpu1);
-        WIN_SIM_CHECK(rSnapCross.snapshot.selectedAdapterIndex == 0, 15784,
+        WIN_SIM_CHECK(rSnapCross.snapshot.selectedAdapterIndex == 0, 20784,
                       "cross-GPU snapshot retarget switched away from GPU 0 while GPU 0 owns active intent");
         ServiceResponse rCross = host.apply(d, SimServiceHost::kSlotAdminA, &gpu1);
-        WIN_SIM_CHECK(rCross.status != SERVICE_STATUS_OK, 15784,
+        WIN_SIM_CHECK(rCross.status != SERVICE_STATUS_OK, 20784,
                       "cross-GPU apply should be refused while GPU 0 owns active intent");
         WIN_SIM_CHECK(gc_sim::oracle_check_gpu_untouched(host.world.gpus[1], gpu1WritesInitial,
                                                          "win-mgpu-refused", v),
-                      15785, "refused cross-GPU apply modified GPU 1 hardware");
+                      20785, "refused cross-GPU apply modified GPU 1 hardware");
 
         WIN_SIM_CHECK(host.reset_gpu(SimServiceHost::kSlotAdminA, &gpu0).status == SERVICE_STATUS_OK,
-                      15786, "GPU 0 reset failed");
+                      20786, "GPU 0 reset failed");
         const int gpu0WritesAfterReset = host.world.gpus[0].totalHardwareWrites;
         ServiceResponse rSnapGpu1 = host.get_snapshot(SimServiceHost::kSlotAdminA, &gpu1);
         WIN_SIM_CHECK(rSnapGpu1.status == SERVICE_STATUS_OK &&
-                      rSnapGpu1.snapshot.selectedAdapterIndex == 1, 15787,
+                      rSnapGpu1.snapshot.selectedAdapterIndex == 1, 20787,
                       "retargeting snapshot to GPU 1 after GPU 0 reset failed");
         WIN_SIM_CHECK(host.apply(d, SimServiceHost::kSlotAdminA, &gpu1).status == SERVICE_STATUS_OK,
-                      15787, "GPU 1 apply after GPU 0 reset failed");
+                      20787, "GPU 1 apply after GPU 0 reset failed");
         WIN_SIM_CHECK(gc_sim::oracle_check_gpu_untouched(host.world.gpus[0], gpu0WritesAfterReset,
                                                          "win-mgpu-gpu0-after-retarget", v),
-                      15788, "applying to GPU 1 modified GPU 0");
+                      20788, "applying to GPU 1 modified GPU 0");
     }
 
     // 6B. Dual identical Ampere GPUs disambiguated strictly by PCI BDF!
@@ -276,12 +276,12 @@ inline int run_suite_6_multi_gpu(SimServiceHost& host) {
         host.reset_all();
         host.world.add_gpu(gc_sim::make_ampere_ga102_profile(1), 44, 25);
         host.world.add_gpu(gc_sim::make_ampere_ga102_profile(5), 44, 25);
-        WIN_SIM_CHECK(host.start_service(), 15789, "dual identical ampere start failed");
+        WIN_SIM_CHECK(host.start_service(), 20789, "dual identical ampere start failed");
         ServiceResponse snap = host.get_snapshot();
         WIN_SIM_CHECK(snap.snapshot.adapterCount == 2 &&
                       snap.snapshot.adapters[0].pciBus == 1 &&
                       snap.snapshot.adapters[1].pciBus == 5,
-                      15789, "dual identical Ampere PCI BDF mismatch");
+                      20789, "dual identical Ampere PCI BDF mismatch");
     }
     return 0;
 }
@@ -292,7 +292,7 @@ inline int run_suite_6_multi_gpu(SimServiceHost& host) {
 inline int run_suite_7_multi_user_security(SimServiceHost& host) {
     host.reset_all();
     host.world.add_gpu(gc_sim::make_lovelace_ad102_profile(), 44, 25);
-    WIN_SIM_CHECK(host.start_service(), 15790, "security suite start failed");
+    WIN_SIM_CHECK(host.start_service(), 20790, "security suite start failed");
 
     const GpuAdapterInfo gpu0 = g_app.selectedGpu;
 
@@ -319,10 +319,10 @@ inline int run_suite_7_multi_user_security(SimServiceHost& host) {
         const bool saved = save_profile_to_config(sharedPath, 1, &sharedSlot1, sharedErr, sizeof(sharedErr));
         g_app.isServiceProcess = prevSvc;
         if (!saved) std::fprintf(stderr, "  [shared-bank] save failed: %s\n", sharedErr);
-        WIN_SIM_CHECK(saved, 15791, "save shared slot 1 failed");
+        WIN_SIM_CHECK(saved, 20791, "save shared slot 1 failed");
     }
     WIN_SIM_CHECK(gc_WritePrivateProfileStringUtf8("policy", "restrict_non_admin_to_shared", "1", sharedPath),
-                  15791, "write restrict_non_admin_to_shared failed");
+                  20791, "write restrict_non_admin_to_shared failed");
     ConfiguredGpuSelection sharedGpuSel{};
     sharedGpuSel.stableIdentityPresent = 1;
     sharedGpuSel.legacyIndex = 0;
@@ -331,10 +331,10 @@ inline int run_suite_7_multi_user_security(SimServiceHost& host) {
     char sharedGpuSec[512] = {};
     WIN_SIM_CHECK(format_configured_gpu_selection_section("profile1_gpu", &sharedGpuSel,
                       sharedGpuSec, sizeof(sharedGpuSec), sharedErr, sizeof(sharedErr)),
-                  15791, "format profile1_gpu section failed");
+                  20791, "format profile1_gpu section failed");
     {
         FILE* f = std::fopen(sharedPath, "ab");
-        WIN_SIM_CHECK(f != nullptr, 15791, "open shared-profiles.ini for gpu section failed");
+        WIN_SIM_CHECK(f != nullptr, 20791, "open shared-profiles.ini for gpu section failed");
         std::fprintf(f, "\r\n%s\r\n[profile1_publish]\r\nstate=committed\r\n", sharedGpuSec);
         std::fclose(f);
         (void)gc_WritePrivateProfileStringUtf8(nullptr, nullptr, nullptr, sharedPath);
@@ -353,7 +353,7 @@ inline int run_suite_7_multi_user_security(SimServiceHost& host) {
         ServiceResponse resp = host.exec_request(req, stdC);
         WIN_SIM_CHECK(resp.status == SERVICE_STATUS_ERROR && !stdC.stateEnvelopeAuthorized &&
                       resp.state.serviceInstanceId == 0,
-                      15792, "inactive Session 2 caller was not refused or leaked state envelope");
+                      20792, "inactive Session 2 caller was not refused or leaked state envelope");
     }
 
     // 7B. Low-IL caller on active console session MUST be refused with state envelope withheld!
@@ -369,7 +369,7 @@ inline int run_suite_7_multi_user_security(SimServiceHost& host) {
         req.callerPid = lowIl.pid;
         ServiceResponse resp = host.exec_request(req, lowIl);
         WIN_SIM_CHECK(resp.status == SERVICE_STATUS_ERROR && !lowIl.stateEnvelopeAuthorized,
-                      15793, "Low-IL caller was not refused or leaked state envelope");
+                      20793, "Low-IL caller was not refused or leaked state envelope");
     }
 
     // 7C. Spoofed callerPid MUST be refused!
@@ -384,7 +384,7 @@ inline int run_suite_7_multi_user_security(SimServiceHost& host) {
         req.callerPid = 9999;
         ServiceResponse resp = host.exec_request(req, caller);
         WIN_SIM_CHECK(resp.status == SERVICE_STATUS_ERROR && !caller.stateEnvelopeAuthorized,
-                      15794, "spoofed callerPid was not refused");
+                      20794, "spoofed callerPid was not refused");
     }
 
     // Switch active console session to Standard User B (Session 3) to test non-admin console rights.
@@ -398,7 +398,7 @@ inline int run_suite_7_multi_user_security(SimServiceHost& host) {
         ServiceResponse rAdHoc = host.apply(malicious, SimServiceHost::kSlotStdB, &gpu0);
         WIN_SIM_CHECK(rAdHoc.status == SERVICE_STATUS_ERROR &&
                       host.world.gpus[0].vfWriteCount == writesBefore,
-                      15795, "standard user bypassed restrict_shared_only with ad-hoc OC");
+                      20795, "standard user bypassed restrict_shared_only with ad-hoc OC");
     }
 
     // 7E. Standard User B requesting Shared Slot 1 WITH tampered +500 MHz payload ->
@@ -412,12 +412,12 @@ inline int run_suite_7_multi_user_security(SimServiceHost& host) {
             (1u << SERVICE_REQUEST_SHARED_SLOT_SHIFT);
         ServiceResponse rShared = host.apply(tampered, SimServiceHost::kSlotStdB, &gpu0,
                                              SERVICE_APPLY_ORIGIN_GUI, false, sharedFlags);
-        WIN_SIM_CHECK(rShared.status == SERVICE_STATUS_OK, 15796,
+        WIN_SIM_CHECK(rShared.status == SERVICE_STATUS_OK, 20796,
                       "standard user shared-slot apply unexpectedly failed");
         const int appliedDeltaMHz = applied_vf_delta_khz(host.world.gpus[0], 60) / 1000;
         WIN_SIM_CHECK(appliedDeltaMHz >= 60 && appliedDeltaMHz <= 90 &&
                       host.world.gpus[0].fans[0].targetDutyPct == 55,
-                      15797, "service honored tampered standard-user payload instead of machine bank!");
+                      20797, "service honored tampered standard-user payload instead of machine bank!");
     }
 
     // 7F. Machine-scope SET_UPDATE_POLICY / SET_STARTUP_POLICY refused for Standard User B;
@@ -433,13 +433,13 @@ inline int run_suite_7_multi_user_security(SimServiceHost& host) {
         ureq.callerPid = stdB.pid;
         ServiceResponse uresp = host.exec_request(ureq, stdB);
         WIN_SIM_CHECK(uresp.status == SERVICE_STATUS_ERROR && !stdB.stateEnvelopeAuthorized,
-                      15798, "standard user was allowed to execute SET_UPDATE_POLICY");
+                      20798, "standard user was allowed to execute SET_UPDATE_POLICY");
 
         ureq.command = SERVICE_CMD_SET_STARTUP_POLICY;
         ureq.flags = 0;
         ServiceResponse sresp = host.exec_request(ureq, stdB);
         WIN_SIM_CHECK(sresp.status == SERVICE_STATUS_ERROR && !stdB.stateEnvelopeAuthorized,
-                      15799, "standard user was allowed to execute SET_STARTUP_POLICY");
+                      20799, "standard user was allowed to execute SET_STARTUP_POLICY");
 
         ServiceClientIdentity lowIl{};
         host.fill_caller_from_slot(lowIl, SimServiceHost::kSlotStdB, 5004,
@@ -448,7 +448,7 @@ inline int run_suite_7_multi_user_security(SimServiceHost& host) {
         ureq.flags = service_request_flags_for_command(SERVICE_CMD_INSTALL_UPDATE, true);
         ServiceResponse iresp = host.exec_request(ureq, lowIl);
         WIN_SIM_CHECK(iresp.status == SERVICE_STATUS_ERROR && !lowIl.stateEnvelopeAuthorized,
-                      15799, "Low-IL caller was allowed to execute INSTALL_UPDATE");
+                      20799, "Low-IL caller was allowed to execute INSTALL_UPDATE");
     }
 
     // 7G. File-write privilege-escalation suite (path traversal, System32, wrong ext).
@@ -466,42 +466,42 @@ inline int run_suite_7_multi_user_security(SimServiceHost& host) {
             return host.exec_request(req, stdB);
         };
         WIN_SIM_CHECK(try_write(SERVICE_CMD_WRITE_LOG_SNAPSHOT, "..\\..\\evil.log").status == SERVICE_STATUS_ERROR,
-                      15800, "path traversal in WRITE_LOG_SNAPSHOT was not rejected");
+                      20800, "path traversal in WRITE_LOG_SNAPSHOT was not rejected");
         WIN_SIM_CHECK(try_write(SERVICE_CMD_WRITE_JSON_SNAPSHOT, "C:\\Windows\\System32\\evil.json").status == SERVICE_STATUS_ERROR,
-                      15801, "System32 write in WRITE_JSON_SNAPSHOT was not rejected");
+                      20801, "System32 write in WRITE_JSON_SNAPSHOT was not rejected");
         char otherUserPath[MAX_PATH] = {};
         std::snprintf(otherUserPath, sizeof(otherUserPath), "%s\\cross_user.log",
                       win_sim_rt::rt().sessions[SimServiceHost::kSlotAdminA].profileDirA);
         WIN_SIM_CHECK(try_write(SERVICE_CMD_WRITE_PROBE_REPORT, otherUserPath).status == SERVICE_STATUS_ERROR,
-                      15802, "cross-user file write into AdminA profile was not rejected");
+                      20802, "cross-user file write into AdminA profile was not rejected");
         char adsPath[MAX_PATH] = {};
         std::snprintf(adsPath, sizeof(adsPath), "%s\\ads.log:stream",
                       win_sim_rt::rt().sessions[SimServiceHost::kSlotStdB].profileDirA);
         WIN_SIM_CHECK(try_write(SERVICE_CMD_WRITE_PROBE_REPORT, adsPath).status == SERVICE_STATUS_ERROR,
-                      15802, "NTFS alternate data stream (colon) path was not rejected");
+                      20802, "NTFS alternate data stream (colon) path was not rejected");
         char wildPath[MAX_PATH] = {};
         std::snprintf(wildPath, sizeof(wildPath), "%s\\wild*.log",
                       win_sim_rt::rt().sessions[SimServiceHost::kSlotStdB].profileDirA);
         WIN_SIM_CHECK(try_write(SERVICE_CMD_WRITE_PROBE_REPORT, wildPath).status == SERVICE_STATUS_ERROR,
-                      15802, "wildcard file write path was not rejected");
+                      20802, "wildcard file write path was not rejected");
         char goodLog[MAX_PATH] = {};
         std::snprintf(goodLog, sizeof(goodLog), "%s\\Green Curve\\sim_out.log",
                       win_sim_rt::rt().sessions[SimServiceHost::kSlotStdB].localAppDataA);
         const ServiceResponse goodResp = try_write(SERVICE_CMD_WRITE_LOG_SNAPSHOT, goodLog);
         if (goodResp.status != SERVICE_STATUS_OK) {
-            std::fprintf(stderr, "WIN_FULL_SIM [15803] status=%u msg=\"%s\" path=\"%s\" profile=\"%s\"\n",
+            std::fprintf(stderr, "WIN_FULL_SIM [20803] status=%u msg=\"%s\" path=\"%s\" profile=\"%s\"\n",
                          (unsigned)goodResp.status, goodResp.message, goodLog,
                          win_sim_rt::rt().sessions[SimServiceHost::kSlotStdB].profileDirA);
         }
         WIN_SIM_CHECK(goodResp.status == SERVICE_STATUS_OK,
-                      15803, "legitimate user-profile log snapshot write failed");
+                      20803, "legitimate user-profile log snapshot write failed");
     }
 
     // 7H. Settings-free LOGON_HANDOFF ignores attacker desired payload & LOGOFF supersedes it!
     {
         win_sim_rt::rt().activeConsoleSessionId = 1;
         WIN_SIM_CHECK(host.reset_gpu(SimServiceHost::kSlotAdminA, &gpu0).status == SERVICE_STATUS_OK,
-                      15804, "reset before logon handoff test failed");
+                      20804, "reset before logon handoff test failed");
         // Make Session 3 active so Session 1's logon handoff stays queued & pending.
         win_sim_rt::rt().activeConsoleSessionId = 3;
         ServiceClientIdentity caller{};
@@ -520,7 +520,7 @@ inline int run_suite_7_multi_user_security(SimServiceHost& host) {
         host.drain_lifecycle();
         WIN_SIM_CHECK(hresp.status == SERVICE_STATUS_OK &&
                       host.world.gpus[0].vfWriteCount == writesBefore,
-                      15805, "LOGON_HANDOFF touched hardware from caller-supplied payload");
+                      20805, "LOGON_HANDOFF touched hardware from caller-supplied payload");
 
         WTSSESSION_NOTIFICATION sn{};
         sn.cbSize = sizeof(sn);
@@ -530,7 +530,7 @@ inline int run_suite_7_multi_user_security(SimServiceHost& host) {
         EnterCriticalSection(&g_appLock);
         const bool pendingAfterLogoff = g_serviceLifecycleState.logonPending;
         LeaveCriticalSection(&g_appLock);
-        WIN_SIM_CHECK(!pendingAfterLogoff, 15806,
+        WIN_SIM_CHECK(!pendingAfterLogoff, 20806,
                       "WTS_SESSION_LOGOFF did not supersede pending logon handoff");
         win_sim_rt::rt().activeConsoleSessionId = 1;
     }
@@ -549,9 +549,9 @@ inline int run_suite_7_multi_user_security(SimServiceHost& host) {
             if (d != SERVICE_IPC_ADMITTED) { bRejected = true; break; }
             service_admission_charge(kB, SERVICE_IPC_CLASS_NORMAL, SERVICE_IPC_COST_TRANSPORT_FAULT);
         }
-        WIN_SIM_CHECK(bRejected, 15807, "abusive StdB was never throttled by admission table");
+        WIN_SIM_CHECK(bRejected, 20807, "abusive StdB was never throttled by admission table");
         const auto dA = service_admission_decide(kA, SERVICE_IPC_CLASS_NORMAL);
-        WIN_SIM_CHECK(dA == SERVICE_IPC_ADMITTED, 15808, "StdB abuse starved AdminA in admission table");
+        WIN_SIM_CHECK(dA == SERVICE_IPC_ADMITTED, 20808, "StdB abuse starved AdminA in admission table");
 
         ServicePipeTransportLeases leases{};
         int held[8] = {};
@@ -561,7 +561,7 @@ inline int run_suite_7_multi_user_security(SimServiceHost& host) {
             if (held[i] >= 0) ++acquiredB;
         }
         const int slotA = leases.acquire(kA);
-        WIN_SIM_CHECK(acquiredB > 0 && slotA >= 0, 15809,
+        WIN_SIM_CHECK(acquiredB > 0 && slotA >= 0, 20809,
                       "StdB transport lease saturation starved AdminA");
         leases.release(slotA);
         for (int i = 0; i < 8; ++i) if (held[i] >= 0) leases.release(held[i]);
@@ -618,7 +618,7 @@ inline int run_suite_8_random_walk(SimServiceHost& host) {
         host.world.add_gpu(profiles[gi], initTemp, 24);
         const int initW = 20 + (int)(win_xorshift32(rng) % 240u);
         host.world.gpus[0].set_workload(initW, (unsigned int)(initW * 100 / 280), 40);
-        WIN_SIM_CHECK(host.start_service(), 15810, "random-walk start_service failed");
+        WIN_SIM_CHECK(host.start_service(), 20810, "random-walk start_service failed");
 
         int acceptedApplies = 0;
         gc_sim::RefDomainState refModel{};
@@ -810,7 +810,7 @@ inline int run_suite_8_random_walk(SimServiceHost& host) {
                 req.callerPid = stdC.pid;
                 ServiceResponse ur = host.exec_request(req, stdC);
                 WIN_SIM_CHECK(ur.status == SERVICE_STATUS_ERROR && !stdC.stateEnvelopeAuthorized,
-                              15811, "random-walk inactive session request unexpectedly succeeded");
+                              20811, "random-walk inactive session request unexpectedly succeeded");
             } else {
                 if (host.world.gpus[0].profile.fanCount > 0) {
                     host.world.gpus[0].fans[0].seized = true;
@@ -836,16 +836,16 @@ inline int run_suite_8_random_walk(SimServiceHost& host) {
             WIN_SIM_ORACLES(host, 0, 90, ctx);
         }
         WIN_SIM_CHECK(acceptedApplies > 0 || maxSteps < 20,
-                      15812, "random-walk seed silently refused every single Apply");
+                      20812, "random-walk seed silently refused every single Apply");
         gc_sim::SimViolation accV{};
         char accCtx[64] = {};
         std::snprintf(accCtx, sizeof(accCtx), "win-rw-accept-s%u", seed);
         if (!gc_sim::ref_stats_check_acceptance_rate(walkStats, accCtx, accV)) {
-            std::fprintf(stderr, "WIN_FULL_SIM [15567] gpu=%s %s\n",
+            std::fprintf(stderr, "WIN_FULL_SIM [20567] gpu=%s %s\n",
                          profiles[gi].name, accV.detail);
         }
         WIN_SIM_CHECK(gc_sim::ref_stats_check_acceptance_rate(walkStats, accCtx, accV),
-                      15567, "random-walk silently rejected too many valid Apply requests");
+                      20567, "random-walk silently rejected too many valid Apply requests");
     }
     return 0;
 }

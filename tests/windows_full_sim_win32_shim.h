@@ -152,6 +152,9 @@ struct VirtualSession {
     char localAppDataA[MAX_PATH] = {};
 };
 
+inline thread_local int t_appLockDepth = 0;
+inline thread_local int t_runtimeLockDepth = 0;
+
 struct SimRuntimeState {
     // Sandbox paths (under TEMP\gc_win_sim_<pid>).
     char sandboxRootA[MAX_PATH] = {};
@@ -185,14 +188,17 @@ struct SimRuntimeState {
 
     // Virtual fan-worker thread synchronization (zero background thread races).
     LPTHREAD_START_ROUTINE fanThreadProcAddr = nullptr;
-    HANDLE fanThreadEvent = nullptr;
+    HANDLE fanThread = nullptr;   // our own handle; production closes its one
+    HANDLE fanParked = nullptr;   // set while the worker waits for its next tick
+    HANDLE fanGo = nullptr;       // the time it waits for has come
+    unsigned long long fanDueMs = ~0ull;
+    int fanTicks = 0;
+    void (*beforeExit)(UINT code) = nullptr;
     HANDLE* fanStopEventPtr = nullptr;
 
     // LockOrderOracle hooks.
     CRITICAL_SECTION* trackedAppLock = nullptr;
     HANDLE* trackedRuntimeLockPtr = nullptr;
-    int appLockDepth = 0;
-    int runtimeLockDepth = 0;
 
     // Captured debug log ring buffer (for diagnostics on failure).
     static constexpr int kLogLines = 32;
@@ -221,8 +227,8 @@ struct SimRuntimeState {
         mappedNvmlVerLs = 0;
         mappedNvapiVerMs = 0;
         mappedNvapiVerLs = 0;
-        appLockDepth = 0;
-        runtimeLockDepth = 0;
+        t_appLockDepth = 0;
+        t_runtimeLockDepth = 0;
         impersonatedToken = nullptr;
     }
 
@@ -360,10 +366,6 @@ inline bool init_sandbox_dir() {
 
 inline void cleanup_sandbox_dir() {
     auto& st = rt();
-    if (st.fanThreadEvent) {
-        ::CloseHandle(st.fanThreadEvent);
-        st.fanThreadEvent = nullptr;
-    }
     if (st.sandboxRootA[0]) {
         remove_tree_recursive_a(st.sandboxRootA);
         st.sandboxRootA[0] = 0;
@@ -1065,22 +1067,88 @@ inline BOOL sim_SetThreadToken(PHANDLE thread, HANDLE hToken) {
 
 inline BOOL sim_CloseHandle(HANDLE h) {
     if (is_sim_token(h)) return TRUE;
-    if (h && h == rt().fanThreadEvent) {
-        rt().fanThreadEvent = nullptr;
-        return ::CloseHandle(h);
-    }
     return ::CloseHandle(h);
 }
 
-// ---- Virtual Fan Thread + LockOrderOracle Hooks ----
+inline void note_runtime_lock_acquired(HANDLE h) {
+    HANDLE* tracked = rt().trackedRuntimeLockPtr;
+    if (!tracked || !*tracked || h != *tracked) return;
+    if (++t_runtimeLockDepth == 1)
+        if (gc_sim::VirtualOsWorld* w = gc_sim::active_world()) w->lockOracle.acquire(gc_sim::SIM_LOCK_RUNTIME);
+}
+
+// ---- Fan worker in lockstep + LockOrderOracle hooks ----
+//
+// The service's own fan worker thread runs.  Only its timed wait is replaced:
+// the worker parks there until step_time() has advanced the virtual clock to the
+// moment the wait would have ended.  Everything else on that thread is real, so
+// its interval, its locking and its exit are what is being tested.
+struct FanWorkerStart { LPTHREAD_START_ROUTINE proc; LPVOID param; };
+inline thread_local bool t_isFanWorker = false;
+
+inline DWORD WINAPI fan_worker_entry(LPVOID raw) {
+    const FanWorkerStart start = *static_cast<FanWorkerStart*>(raw);
+    delete static_cast<FanWorkerStart*>(raw);
+    t_isFanWorker = true;
+    return start.proc(start.param);
+}
+
+// Until the worker waits for its next tick, or has ended.  False: it is gone.
+inline bool fan_worker_settle() {
+    if (!rt().fanThread) return false;
+    HANDLE either[2] = {rt().fanThread, rt().fanParked};
+    return ::WaitForMultipleObjects(2, either, FALSE, INFINITE) == WAIT_OBJECT_0 + 1;
+}
+
+inline HANDLE start_fan_worker(LPSECURITY_ATTRIBUTES sa, SIZE_T stack, LPTHREAD_START_ROUTINE start,
+                               LPVOID param, DWORD flags, LPDWORD tidOut) {
+    SimRuntimeState& st = rt();
+    if (!st.fanParked) st.fanParked = ::CreateEventA(nullptr, TRUE, FALSE, nullptr);
+    if (!st.fanGo) st.fanGo = ::CreateEventA(nullptr, FALSE, FALSE, nullptr);
+    if (st.fanThread) ::CloseHandle(st.fanThread);
+    st.fanThread = nullptr;
+    ::ResetEvent(st.fanParked);
+    ::ResetEvent(st.fanGo);
+    FanWorkerStart* boot = new FanWorkerStart{start, param};
+    const HANDLE thread = ::CreateThread(sa, stack, fan_worker_entry, boot, flags, tidOut);
+    if (!thread) { delete boot; return nullptr; }
+    ::DuplicateHandle(::GetCurrentProcess(), thread, ::GetCurrentProcess(), &st.fanThread, 0, FALSE, DUPLICATE_SAME_ACCESS);
+    // The worker needs g_appLock before its first wait.
+    if (t_appLockDepth == 0) (void)fan_worker_settle();
+    return thread;
+}
+
+inline DWORD sim_WaitForMultipleObjects(DWORD count, const HANDLE* handles, BOOL all, DWORD ms) {
+    if (t_isFanWorker && count == 1) {
+        SimRuntimeState& st = rt();
+        const gc_sim::VirtualOsWorld* w = gc_sim::active_world();
+        st.fanDueMs = ms == INFINITE || !w ? ~0ull : w->monotonicMs + ms;
+        HANDLE waits[2] = {handles[0], st.fanGo};
+        ::SetEvent(st.fanParked);
+        const DWORD r = ::WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+        ::ResetEvent(st.fanParked);
+        if (r != WAIT_OBJECT_0 + 1) return r;
+        ++st.fanTicks;
+        return WAIT_TIMEOUT;
+    }
+    const DWORD r = ::WaitForMultipleObjects(count, handles, all, ms);
+    if (!all && r >= WAIT_OBJECT_0 && r < WAIT_OBJECT_0 + count) note_runtime_lock_acquired(handles[r - WAIT_OBJECT_0]);
+    else if (!all && r >= WAIT_ABANDONED_0 && r < WAIT_ABANDONED_0 + count) note_runtime_lock_acquired(handles[r - WAIT_ABANDONED_0]);
+    return r;
+}
+
+// The time the worker waits for has come: it runs one tick and waits again.
+inline void fan_worker_tick() {
+    ::ResetEvent(rt().fanParked);
+    ::SetEvent(rt().fanGo);
+    (void)fan_worker_settle();
+}
+
 inline HANDLE sim_CreateThread(LPSECURITY_ATTRIBUTES sa, SIZE_T stack,
                                LPTHREAD_START_ROUTINE start, LPVOID param,
                                DWORD flags, LPDWORD tidOut) {
     if (start && rt().fanThreadProcAddr && start == rt().fanThreadProcAddr) {
-        HANDLE ev = ::CreateEventA(nullptr, TRUE, FALSE, nullptr);
-        rt().fanThreadEvent = ev;
-        if (tidOut) *tidOut = 0x51A00001u;
-        return ev;
+        return start_fan_worker(sa, stack, start, param, flags, tidOut);
     }
     return ::CreateThread(sa, stack, start, param, flags, tidOut);
 }
@@ -1088,7 +1156,7 @@ inline HANDLE sim_CreateThread(LPSECURITY_ATTRIBUTES sa, SIZE_T stack,
 inline VOID sim_EnterCriticalSection(LPCRITICAL_SECTION cs) {
     ::EnterCriticalSection(cs);
     if (cs && cs == rt().trackedAppLock) {
-        if (++rt().appLockDepth == 1) {
+        if (++t_appLockDepth == 1) {
             if (gc_sim::VirtualOsWorld* w = gc_sim::active_world()) {
                 w->lockOracle.acquire(gc_sim::SIM_LOCK_APP);
             }
@@ -1098,7 +1166,7 @@ inline VOID sim_EnterCriticalSection(LPCRITICAL_SECTION cs) {
 
 inline VOID sim_LeaveCriticalSection(LPCRITICAL_SECTION cs) {
     if (cs && cs == rt().trackedAppLock) {
-        if (rt().appLockDepth > 0 && --rt().appLockDepth == 0) {
+        if (t_appLockDepth > 0 && --t_appLockDepth == 0) {
             if (gc_sim::VirtualOsWorld* w = gc_sim::active_world()) {
                 w->lockOracle.release(gc_sim::SIM_LOCK_APP);
             }
@@ -1108,28 +1176,15 @@ inline VOID sim_LeaveCriticalSection(LPCRITICAL_SECTION cs) {
 }
 
 inline DWORD sim_WaitForSingleObject(HANDLE h, DWORD ms) {
-    if (h && h == rt().fanThreadEvent && rt().fanStopEventPtr && *rt().fanStopEventPtr) {
-        if (::WaitForSingleObject(*rt().fanStopEventPtr, 0) == WAIT_OBJECT_0) {
-            ::SetEvent(rt().fanThreadEvent);
-        }
-    }
     const DWORD r = ::WaitForSingleObject(h, ms);
-    if ((r == WAIT_OBJECT_0 || r == WAIT_ABANDONED) &&
-        rt().trackedRuntimeLockPtr && *rt().trackedRuntimeLockPtr &&
-        h == *rt().trackedRuntimeLockPtr) {
-        if (++rt().runtimeLockDepth == 1) {
-            if (gc_sim::VirtualOsWorld* w = gc_sim::active_world()) {
-                w->lockOracle.acquire(gc_sim::SIM_LOCK_RUNTIME);
-            }
-        }
-    }
+    if (r == WAIT_OBJECT_0 || r == WAIT_ABANDONED) note_runtime_lock_acquired(h);
     return r;
 }
 
 inline BOOL sim_ReleaseMutex(HANDLE h) {
     if (rt().trackedRuntimeLockPtr && *rt().trackedRuntimeLockPtr &&
         h == *rt().trackedRuntimeLockPtr) {
-        if (rt().runtimeLockDepth > 0 && --rt().runtimeLockDepth == 0) {
+        if (t_runtimeLockDepth > 0 && --t_runtimeLockDepth == 0) {
             if (gc_sim::VirtualOsWorld* w = gc_sim::active_world()) {
                 w->lockOracle.release(gc_sim::SIM_LOCK_RUNTIME);
             }
@@ -1161,6 +1216,15 @@ inline BOOL sim_DeleteFileW(LPCWSTR lpFileName) {
         w->lockOracle.check_disk_io("DeleteFileW");
     }
     return ::DeleteFileW(lpFileName);
+}
+
+// The service ends its own process.  A test that expects it runs in a child of
+// the fixture, says what the hardware looks like at that moment and really ends.
+[[noreturn]] inline void sim_ExitProcess(UINT code) {
+    if (rt().beforeExit) rt().beforeExit(code);
+    cleanup_sandbox_dir();
+    ::TerminateProcess(::GetCurrentProcess(), code);
+    ::ExitProcess(code);
 }
 
 inline BOOL sim_SetServiceStatus(SERVICE_STATUS_HANDLE h, LPSERVICE_STATUS st) {

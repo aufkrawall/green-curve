@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 aufkrawall
 // SPDX-License-Identifier: MIT
 //
-// Extended integrated Windows service simulation suites (assertion codes 15820-15849):
+// Extended integrated Windows service simulation suites (assertion codes 20820-15849):
 //   Suite 9A: Finding 1 exact 3-fan Lovelace emergency-handback reproductions
 //             (fan 0 refuses manual + fan 2 refuses Auto; fan 2 refuses both;
 //             all-fail; 1/2/3-fan permutations; partial readback)
@@ -34,14 +34,14 @@ inline int run_suite_9_handback_and_watchdog(SimServiceHost& host) {
         host.reset_all();
         host.world.add_gpu(gc_sim::make_lovelace_ad102_profile(1), 48, 25);
         host.world.gpus[0].set_workload(260, 90, 70);
-        WIN_SIM_CHECK(host.start_service(), 15820, "finding1 repro1 start failed");
+        WIN_SIM_CHECK(host.start_service(), 20820, "finding1 repro1 start failed");
 
         DesiredSettings activeFan = make_base_desired();
         activeFan.hasFan = true;
         activeFan.fanMode = FAN_MODE_FIXED;
         activeFan.fanAuto = false;
         activeFan.fanPercent = 35;
-        WIN_SIM_CHECK(host.apply(activeFan).status == SERVICE_STATUS_OK, 15820,
+        WIN_SIM_CHECK(host.apply(activeFan).status == SERVICE_STATUS_OK, 20820,
                       "finding1 repro1 fixed 35% setup failed");
 
         // Stop any incidental fan worker so Finding 2 verifies the handback's
@@ -78,23 +78,23 @@ inline int run_suite_9_handback_and_watchdog(SimServiceHost& host) {
         host.world.gpus[0].memOffsetWriteFails = false;
         host.world.faultScheduler.requireWatchdogOnCalls = false;
 
-        WIN_SIM_CHECK(rf.status == SERVICE_STATUS_ERROR, 15821,
+        WIN_SIM_CHECK(rf.status == SERVICE_STATUS_ERROR, 20821,
                       "finding1 repro1 expected failed Apply");
         // Watchdog coverage check (Finding 2).
         gc_sim::SimViolation wdV{};
         if (!gc_sim::oracle_check_watchdog_coverage(
                 host.world, "finding2-failed-apply-handback", wdV)) {
-            std::fprintf(stderr, "  [15822 detail] %s\n", wdV.detail);
+            std::fprintf(stderr, "  [20822 detail] %s\n", wdV.detail);
             host.world.faultScheduler.dump_trace(stderr, 32);
         }
         WIN_SIM_CHECK(!wdV.failed,
-                      15822, "failed-Apply handback executed NVML outside ServiceHardwareWorkScope");
+                      20822, "failed-Apply handback executed NVML outside ServiceHardwareWorkScope");
         // Hardware state check: fan 0 & 1 Auto, fan 2 emergency 100%!
         WIN_SIM_CHECK(host.world.gpus[0].fans[0].policy == NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW &&
                       host.world.gpus[0].fans[1].policy == NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW &&
                       host.world.gpus[0].fans[2].policy == NVML_FAN_POLICY_MANUAL &&
                       host.world.gpus[0].fans[2].targetDutyPct == 100,
-                      15823, "finding1 repro1 left fan 2 stranded instead of emergency 100%");
+                      20823, "finding1 repro1 left fan 2 stranded instead of emergency 100%");
         // Published fault must disclose EMERGENCY_MAX and keep emergency ownership!
         ServiceResponse snapAfter = host.get_snapshot();
         WIN_SIM_CHECK(snapAfter.snapshot.fanFault.kind == SERVICE_FAN_FAULT_REPEATED_FAILURES &&
@@ -103,8 +103,8 @@ inline int run_suite_9_handback_and_watchdog(SimServiceHost& host) {
                       g_serviceActiveDesired.hasFan &&
                       g_serviceActiveDesired.fanMode == FAN_MODE_FIXED &&
                       g_serviceActiveDesired.fanPercent == FAN_RUNTIME_EMERGENCY_PERCENT,
-                      15824, "finding1 repro1 did not publish emergency fan fault and keep ownership");
-        WIN_SIM_CHECK(host.world.gpus[0].all_fans_auto_or_emergency(), 15824,
+                      20824, "finding1 repro1 did not publish emergency fan fault and keep ownership");
+        WIN_SIM_CHECK(host.world.gpus[0].all_fans_auto_or_emergency(), 20824,
                       "finding1 repro1 failed all_fans_auto_or_emergency invariant");
     }
 
@@ -115,14 +115,14 @@ inline int run_suite_9_handback_and_watchdog(SimServiceHost& host) {
         host.reset_all();
         host.world.add_gpu(gc_sim::make_lovelace_ad102_profile(1), 48, 25);
         host.world.gpus[0].set_workload(260, 90, 70);
-        WIN_SIM_CHECK(host.start_service(), 15825, "finding1 repro2 start failed");
+        WIN_SIM_CHECK(host.start_service(), 20825, "finding1 repro2 start failed");
 
         DesiredSettings activeFan = make_base_desired();
         activeFan.hasFan = true;
         activeFan.fanMode = FAN_MODE_FIXED;
         activeFan.fanAuto = false;
         activeFan.fanPercent = 35;
-        WIN_SIM_CHECK(host.apply(activeFan).status == SERVICE_STATUS_OK, 15825,
+        WIN_SIM_CHECK(host.apply(activeFan).status == SERVICE_STATUS_OK, 20825,
                       "finding1 repro2 setup failed");
 
         host.world.gpus[0].fans[2].autoRefused = true;
@@ -135,24 +135,24 @@ inline int run_suite_9_handback_and_watchdog(SimServiceHost& host) {
                                         SERVICE_APPLY_ORIGIN_GUI, false);
         host.world.gpus[0].memOffsetWriteFails = false;
 
-        WIN_SIM_CHECK(rf.status == SERVICE_STATUS_ERROR, 15826, "finding1 repro2 expected error");
+        WIN_SIM_CHECK(rf.status == SERVICE_STATUS_ERROR, 20826, "finding1 repro2 expected error");
         WIN_SIM_CHECK(host.world.gpus[0].fans[0].policy == NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW &&
                       host.world.gpus[0].fans[1].policy == NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW &&
                       host.world.gpus[0].fans[2].targetDutyPct == 35,
-                      15826, "finding1 repro2 aborted Auto on fans 0/1");
+                      20826, "finding1 repro2 aborted Auto on fans 0/1");
         ServiceResponse snap = host.get_snapshot();
         WIN_SIM_CHECK(snap.snapshot.fanFault.kind == SERVICE_FAN_FAULT_REPEATED_FAILURES &&
                       snap.snapshot.fanFault.handback == SERVICE_FAN_HANDBACK_FAILED &&
                       g_serviceHasActiveDesired &&
                       std::strstr(snap.snapshot.fanFault.detail, "f3:") != nullptr,
-                      15827, "finding1 repro2 failed to publish FAILED fault naming fan 3 and retain ownership");
+                      20827, "finding1 repro2 failed to publish FAILED fault naming fan 3 and retain ownership");
         // Verify handback truthfulness oracle agrees.
         gc_sim::SimViolation hbV{};
         WIN_SIM_CHECK(gc_sim::oracle_check_handback_truthfulness(
                           host.world.gpus[0], false,
                           snap.snapshot.fanFault.kind != SERVICE_FAN_FAULT_NONE,
                           "finding1-repro2", hbV),
-                      15827, "handback truthfulness oracle rejected repro2");
+                      20827, "handback truthfulness oracle rejected repro2");
     }
 
     // 9A-3: Reviewer variant 3: fan 0 refuses BOTH Auto & manual, fan 2 refuses Auto only.
@@ -160,11 +160,11 @@ inline int run_suite_9_handback_and_watchdog(SimServiceHost& host) {
     {
         host.reset_all();
         host.world.add_gpu(gc_sim::make_lovelace_ad102_profile(1), 48, 25);
-        WIN_SIM_CHECK(host.start_service(), 15828, "finding1 repro3 start failed");
+        WIN_SIM_CHECK(host.start_service(), 20828, "finding1 repro3 start failed");
         DesiredSettings activeFan = make_base_desired();
         activeFan.hasFan = true; activeFan.fanMode = FAN_MODE_FIXED;
         activeFan.fanAuto = false; activeFan.fanPercent = 35;
-        WIN_SIM_CHECK(host.apply(activeFan).status == SERVICE_STATUS_OK, 15828,
+        WIN_SIM_CHECK(host.apply(activeFan).status == SERVICE_STATUS_OK, 20828,
                       "finding1 repro3 setup failed");
         host.world.gpus[0].fans[0].autoRefused = true;
         host.world.gpus[0].fans[0].writeRefused = true;
@@ -179,10 +179,10 @@ inline int run_suite_9_handback_and_watchdog(SimServiceHost& host) {
                       host.world.gpus[0].fans[2].policy == NVML_FAN_POLICY_MANUAL &&
                       host.world.gpus[0].fans[2].targetDutyPct == 100 &&
                       g_serviceHasActiveDesired,
-                      15829, "finding1 repro3 did not protect fan 1 (Auto) and fan 2 (100%) independently");
+                      20829, "finding1 repro3 did not protect fan 1 (Auto) and fan 2 (100%) independently");
         ServiceResponse snap = host.get_snapshot();
         WIN_SIM_CHECK(snap.snapshot.fanFault.handback == SERVICE_FAN_HANDBACK_FAILED,
-                      15829, "finding1 repro3 partial handback must report FAILED wire outcome");
+                      20829, "finding1 repro3 partial handback must report FAILED wire outcome");
     }
 
     // 9A-4: Finding 2 direct check on service_release_owned_fan_on_write_failure()
@@ -190,7 +190,7 @@ inline int run_suite_9_handback_and_watchdog(SimServiceHost& host) {
     {
         host.reset_all();
         host.world.add_gpu(gc_sim::make_blackwell_gb205_profile(1), 50, 25);
-        WIN_SIM_CHECK(host.start_service(), 15830, "finding2 standalone start failed");
+        WIN_SIM_CHECK(host.start_service(), 20830, "finding2 standalone start failed");
         EnterCriticalSection(&g_appLock);
         g_serviceHasActiveDesired = true;
         g_serviceActiveDesired = make_base_desired();
@@ -211,7 +211,7 @@ inline int run_suite_9_handback_and_watchdog(SimServiceHost& host) {
         host.world.faultScheduler.requireWatchdogOnCalls = false;
         WIN_SIM_CHECK(!keep && host.world.gpus[0].all_fans_auto() &&
                       host.world.faultScheduler.driverCallsWithoutWatchdog == 0,
-                      15831, "standalone failed-apply handback escaped watchdog scope");
+                      20831, "standalone failed-apply handback escaped watchdog scope");
     }
     return 0;
 }
@@ -239,11 +239,11 @@ inline int run_suite_9_faults_concurrency_and_fidelity(SimServiceHost& host) {
             host.reset_all();
             host.world.add_gpu(gc_sim::make_lovelace_ad102_profile(1), 50, 25);
             host.world.gpus[0].set_workload(220, 88, 60);
-            WIN_SIM_CHECK(host.start_service(), 15832, "fault sweep start failed");
+            WIN_SIM_CHECK(host.start_service(), 20832, "fault sweep start failed");
             DesiredSettings baseFan = make_base_desired();
             baseFan.hasFan = true; baseFan.fanMode = FAN_MODE_FIXED;
             baseFan.fanAuto = false; baseFan.fanPercent = 45;
-            WIN_SIM_CHECK(host.apply(baseFan).status == SERVICE_STATUS_OK, 15832,
+            WIN_SIM_CHECK(host.apply(baseFan).status == SERVICE_STATUS_OK, 20832,
                           "fault sweep fan setup failed");
 
             const int ruleId = host.world.faultScheduler.add_api_fault(
@@ -267,11 +267,11 @@ inline int run_suite_9_faults_concurrency_and_fidelity(SimServiceHost& host) {
             gc_sim::SimViolation fv{};
             if (!gc_sim::oracle_check_fault_triggered(
                     host.world.faultScheduler, ruleId, "win-fault-sweep", fv)) {
-                std::fprintf(stderr, "  [15833 case %zu] api=%s kind=%d fan=%d never triggered\n",
+                std::fprintf(stderr, "  [20833 case %zu] api=%s kind=%d fan=%d never triggered\n",
                              i, cases[i].api, (int)cases[i].kind, cases[i].fanIdx);
             }
             WIN_SIM_CHECK(!fv.failed,
-                          15833, "systematic fault rule did not execute");
+                          20833, "systematic fault rule did not execute");
             WIN_SIM_ORACLES(host, 0, 88, "win-fault-sweep");
         }
     }
@@ -285,7 +285,7 @@ inline int run_suite_9_faults_concurrency_and_fidelity(SimServiceHost& host) {
         host.reset_all();
         host.world.add_gpu(gc_sim::make_blackwell_gb205_profile(1), 46, 25);
         host.world.add_gpu(gc_sim::make_pascal_gp102_profile(7), 44, 25);
-        WIN_SIM_CHECK(host.start_service(), 15834, "concurrency suite start failed");
+        WIN_SIM_CHECK(host.start_service(), 20834, "concurrency suite start failed");
         ServiceResponse snap0 = host.get_snapshot();
         const GpuAdapterInfo g0 = snap0.snapshot.adapters[0];
         const GpuAdapterInfo g1 = snap0.snapshot.adapters[1];
@@ -295,7 +295,7 @@ inline int run_suite_9_faults_concurrency_and_fidelity(SimServiceHost& host) {
         d.hasFan = true; d.fanMode = FAN_MODE_CURVE; d.fanAuto = false;
         d.fanCurve = make_safe_curve(false, 1000);
         WIN_SIM_CHECK(host.apply(d, SimServiceHost::kSlotAdminA, &g0).status == SERVICE_STATUS_OK,
-                      15834, "concurrency initial apply failed");
+                      20834, "concurrency initial apply failed");
 
         // Interleave repeated power notifications before draining lifecycle.
         service_control_handler_ex(SERVICE_CONTROL_POWEREVENT, PBT_APMSUSPEND, nullptr, nullptr);
@@ -305,7 +305,7 @@ inline int run_suite_9_faults_concurrency_and_fidelity(SimServiceHost& host) {
         service_control_handler_ex(SERVICE_CONTROL_POWEREVENT, PBT_APMRESUMESUSPEND, nullptr, nullptr);
         host.drain_lifecycle();
         WIN_SIM_CHECK(g_app.fanCurveRuntimeActive && g_serviceHasActiveDesired,
-                      15835, "repeated power events failed to coalesce and restore");
+                      20835, "repeated power events failed to coalesce and restore");
 
         // Interleave stale-generation Apply request -> refused cleanly with 0 writes!
         const int writesBefore = host.world.gpus[0].totalHardwareWrites +
@@ -329,15 +329,15 @@ inline int run_suite_9_faults_concurrency_and_fidelity(SimServiceHost& host) {
         WIN_SIM_CHECK(staleResp.status == SERVICE_STATUS_STALE_STATE &&
                       host.world.gpus[0].totalHardwareWrites +
                           host.world.gpus[1].totalHardwareWrites == writesBefore,
-                      15836, "stale GPU generation precondition accepted or wrote hardware");
+                      20836, "stale GPU generation precondition accepted or wrote hardware");
         // Verify metamorphic idempotence: applying same valid profile twice preserves state!
         WIN_SIM_CHECK(host.apply(d, SimServiceHost::kSlotAdminA, &g0).status == SERVICE_STATUS_OK,
-                      15837, "metamorphic second apply failed");
+                      20837, "metamorphic second apply failed");
         const ServiceResponse rst1 = host.reset_gpu(SimServiceHost::kSlotAdminA, &g0);
         const ServiceResponse rst2 = host.reset_gpu(SimServiceHost::kSlotAdminA, &g0);
         WIN_SIM_CHECK(rst1.status == SERVICE_STATUS_OK && rst2.status == SERVICE_STATUS_OK &&
                       host.world.gpus[0].all_fans_auto(),
-                      15838, "metamorphic double-reset failed");
+                      20838, "metamorphic double-reset failed");
         WIN_SIM_ORACLES(host, 0, 86, "win-concurrency-metamorphic");
     }
 
@@ -348,12 +348,12 @@ inline int run_suite_9_faults_concurrency_and_fidelity(SimServiceHost& host) {
         host.reset_all();
         host.world.add_gpu(gc_sim::make_turing_tu102_profile(1), 50, 25);
         host.world.gpus[0].set_workload(220, 95, 70);
-        WIN_SIM_CHECK(host.start_service(), 15844, "turing stacking repro start failed");
+        WIN_SIM_CHECK(host.start_service(), 20844, "turing stacking repro start failed");
         DesiredSettings sel = make_base_desired();
         sel.hasGpuOffset = true; sel.gpuOffsetMHz = 90; sel.gpuOffsetExcludeLowCount = 10;
         WIN_SIM_CHECK(host.apply(sel, SimServiceHost::kSlotAdminA, nullptr,
                                  SERVICE_APPLY_ORIGIN_GUI, true).status == SERVICE_STATUS_OK,
-                      15844, "turing selective +90 setup failed");
+                      20844, "turing selective +90 setup failed");
         DesiredSettings uni = make_base_desired();
         uni.hasGpuOffset = true; uni.gpuOffsetMHz = 66; uni.gpuOffsetExcludeLowCount = 0;
         const unsigned int ceilMHz = gc_sim::ref_transition_ceiling_mhz(host.world.gpus[0], uni);
@@ -363,7 +363,7 @@ inline int run_suite_9_faults_concurrency_and_fidelity(SimServiceHost& host) {
         host.world.gpus[0].monitorOverdrive = false;
         WIN_SIM_CHECK(ur.status == SERVICE_STATUS_OK &&
                       host.world.gpus[0].overdriveExcursionCount == 0,
-                      15845, "positive scalar stacked onto uncleared positive VF curve");
+                      20845, "positive scalar stacked onto uncleared positive VF curve");
         WIN_SIM_ORACLES(host, 0, 86, "win-turing-no-scalar-stack");
     }
 
@@ -375,11 +375,11 @@ inline int run_suite_9_faults_concurrency_and_fidelity(SimServiceHost& host) {
         host.reset_all();
         host.world.add_gpu(gc_sim::make_ampere_ga102_profile(1), 50, 25);
         host.world.gpus[0].set_workload(220, 95, 70);
-        WIN_SIM_CHECK(host.start_service(), 15846, "ampere scalar-mask repro start failed");
+        WIN_SIM_CHECK(host.start_service(), 20846, "ampere scalar-mask repro start failed");
         DesiredSettings s1 = make_base_desired();
         s1.hasGpuOffset = true; s1.gpuOffsetMHz = -7; s1.gpuOffsetExcludeLowCount = 10;
         s1.hasLock = true; s1.lockMode = LOCK_MODE_HARD; s1.lockCi = 60; s1.lockMHz = 1553;
-        WIN_SIM_CHECK(host.apply(s1).status == SERVICE_STATUS_OK, 15846, "ampere s1 failed");
+        WIN_SIM_CHECK(host.apply(s1).status == SERVICE_STATUS_OK, 20846, "ampere s1 failed");
         DesiredSettings s2 = make_base_desired();
         s2.hasGpuOffset = true; s2.gpuOffsetMHz = 89; s2.gpuOffsetExcludeLowCount = 0;
         s2.hasLock = true; s2.lockMode = LOCK_MODE_HARD; s2.lockCi = 60; s2.lockMHz = 1572;
@@ -387,7 +387,7 @@ inline int run_suite_9_faults_concurrency_and_fidelity(SimServiceHost& host) {
                       host.world.gpus[0].scalarGpuOffsetP0MHz == 89 &&
                       g_app.appliedGpuOffsetMHz == 89 &&
                       g_app.appliedGpuOffsetExcludeLowCount == 0,
-                      15846, "ampere s2 live NVML scalar was masked by selective state");
+                      20846, "ampere s2 live NVML scalar was masked by selective state");
         // Re-inject stale selective tracking AND a matching -7 MHz excl=10 VF
         // shape alongside the live +89 MHz scalar so the test directly covers
         // main_gpu_state.cpp's live-scalar override (independent of Finding E).
@@ -405,7 +405,7 @@ inline int run_suite_9_faults_concurrency_and_fidelity(SimServiceHost& host) {
         WIN_SIM_CHECK(r3.status == SERVICE_STATUS_OK &&
                       host.world.gpus[0].scalarGpuOffsetP0MHz == 0 &&
                       host.world.gpus[0].overdriveExcursionCount == 0,
-                      15847, "ampere s3 released hard pin while stale +89 MHz scalar stayed live");
+                      20847, "ampere s3 released hard pin while stale +89 MHz scalar stayed live");
         WIN_SIM_ORACLES(host, 0, 86, "win-ampere-scalar-unmasked");
     }
 
@@ -421,20 +421,20 @@ inline int run_suite_9_faults_concurrency_and_fidelity(SimServiceHost& host) {
         }
         host.world.gpus[0].sensorLagTauMs = 3000;
         host.world.gpus[0].set_workload(245, 96, 80);
-        WIN_SIM_CHECK(host.start_service(), 15839, "fidelity 3-gpu start failed");
+        WIN_SIM_CHECK(host.start_service(), 20839, "fidelity 3-gpu start failed");
         ServiceResponse snap = host.get_snapshot();
-        WIN_SIM_CHECK(snap.snapshot.adapterCount == 3, 15840, "expected 3 adapters");
+        WIN_SIM_CHECK(snap.snapshot.adapterCount == 3, 20840, "expected 3 adapters");
         DesiredSettings curveReq = make_base_desired();
         curveReq.hasFan = true; curveReq.fanMode = FAN_MODE_CURVE;
         curveReq.fanAuto = false; curveReq.fanCurve = make_safe_curve(false, 1000);
         WIN_SIM_CHECK(host.apply(curveReq, SimServiceHost::kSlotAdminA,
                                  &snap.snapshot.adapters[0]).status == SERVICE_STATUS_OK,
-                      15840, "fidelity apply failed");
+                      20840, "fidelity apply failed");
         host.step_time(60000);
         WIN_SIM_CHECK(host.world.gpus[0].fans[0].measuredDutyPct >= 55 &&
                       host.world.gpus[1].totalHardwareWrites == 0 &&
                       host.world.gpus[2].totalHardwareWrites == 0,
-                      15841, "fidelity inertia cooling or 3-GPU isolation failed");
+                      20841, "fidelity inertia cooling or 3-GPU isolation failed");
         WIN_SIM_ORACLES(host, 0, 86, "win-fidelity-3gpu");
     }
 
@@ -442,14 +442,14 @@ inline int run_suite_9_faults_concurrency_and_fidelity(SimServiceHost& host) {
     if (std::getenv("GC_SIM_DUMP_DIFF") != nullptr) {
         host.reset_all();
         host.world.add_gpu(gc_sim::make_lovelace_ad102_profile(1), 50, 25);
-        if (!host.start_service()) return 15842;
+        if (!host.start_service()) return 20842;
         DesiredSettings d = make_base_desired();
         d.hasGpuOffset = true; d.gpuOffsetMHz = 75;
         d.hasMemOffset = true; d.memOffsetMHz = 300;
         d.hasPowerLimit = true; d.powerLimitPct = 105;
         d.hasFan = true; d.fanMode = FAN_MODE_FIXED; d.fanAuto = false; d.fanPercent = 65;
         const ServiceResponse r = host.apply(d);
-        if (r.status != SERVICE_STATUS_OK) return 15843;
+        if (r.status != SERVICE_STATUS_OK) return 20843;
         std::printf("DIFF_LEGACY os=win memEff=%d powerMw=%u fanPol=%u fanTgt=%u activeMode=%d\n",
                     host.world.gpus[0].scalarMemOffsetP0EffMHz,
                     host.world.gpus[0].powerLimitMw,

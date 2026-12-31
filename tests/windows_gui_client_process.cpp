@@ -88,7 +88,9 @@ static bool main_window(HWND hwnd) {
 // The screen the window believes in, from GC_GUI_SCREEN ("1024x728").  Layout,
 // scrolling and dialog placement must not depend on the machine running this.
 static SIZE g_screen = {1920, 1040};
-static RECT screen_area() { RECT r = {0, 0, g_screen.cx, g_screen.cy}; return r; }
+// The size is given for 100 % scaling, so a scaled desktop shows as much.
+static SIZE screen_size() { return {MulDiv(g_screen.cx, g_dpi, 96), MulDiv(g_screen.cy, g_dpi, 96)}; }
+static RECT screen_area() { const SIZE s = screen_size(); return {0, 0, s.cx, s.cy}; }
 static BOOL WINAPI sim_GetMonitorInfoA(HMONITOR, LPMONITORINFO info) {
     info->rcMonitor = info->rcWork = screen_area();
     info->dwFlags = MONITORINFOF_PRIMARY;
@@ -99,7 +101,7 @@ static BOOL WINAPI sim_SystemParametersInfoA(UINT action, UINT param, PVOID data
     *static_cast<RECT*>(data) = screen_area();
     return TRUE;
 }
-static BOOL WINAPI sim_GetCursorPos(POINT* at) { at->x = g_screen.cx / 2; at->y = g_screen.cy / 2; return TRUE; }
+static BOOL WINAPI sim_GetCursorPos(POINT* at) { at->x = screen_size().cx / 2; at->y = screen_size().cy / 2; return TRUE; }
 
 // Windows limits a window to the real screen, which may be the smaller one.
 static LRESULT CALLBACK unlimited_size(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR) {
@@ -402,7 +404,7 @@ static void trust_service_process() {
 
 static void size_main_window(HWND hwnd) {
     const SIZE size = main_window_initial_size();
-    ::SetWindowPos(hwnd, nullptr, (g_screen.cx - size.cx) / 2, (g_screen.cy - size.cy) / 2,
+    ::SetWindowPos(hwnd, nullptr, (screen_size().cx - size.cx) / 2, (screen_size().cy - size.cy) / 2,
                    size.cx, size.cy, SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
@@ -450,9 +452,23 @@ static bool scroll_to(HWND h, HWND parent) {
 }
 // A user can reach it: shown, enabled and, after scrolling, in view.
 static bool usable(HWND h) {
-    if (!h || !IsWindowEnabled(h) || !(GetWindowLongPtrA(h, GWL_STYLE) & WS_VISIBLE)) return false;
+    if (!h || !IsWindowEnabled(h) || !(GetWindowLongPtrA(h, GWL_STYLE) & WS_VISIBLE)) {
+        char why[96] = {};
+        StringCchPrintfA(why, ARRAYSIZE(why), "GUI driver: control %d is missing, disabled or hidden", h ? GetDlgCtrlID(h) : 0);
+        refuse(why);
+        return false;
+    }
     const HWND parent = GetParent(h);
-    return parent && IsWindowEnabled(parent) && scroll_to(h, parent);
+    if (parent && IsWindowEnabled(parent) && scroll_to(h, parent)) return true;
+    RECT own = {}, area = {};
+    GetWindowRect(h, &own);
+    if (parent) GetWindowRect(parent, &area);
+    char why[256] = {};
+    StringCchPrintfA(why, ARRAYSIZE(why), "GUI driver: control %d at %ld,%ld-%ld,%ld cannot be reached in window %ld,%ld-%ld,%ld (screen %ldx%ld, %d dpi)",
+                 GetDlgCtrlID(h), own.left, own.top, own.right, own.bottom, area.left, area.top, area.right, area.bottom,
+                 screen_size().cx, screen_size().cy, g_dpi);
+    refuse(why);
+    return false;
 }
 // What the control itself sends when it is used, with its own number.
 static bool notify(HWND child, int code) {

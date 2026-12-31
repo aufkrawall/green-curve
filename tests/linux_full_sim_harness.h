@@ -19,6 +19,7 @@
 #include "linux_debug_log.h"
 #include "platform.h"
 
+#include <atomic>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
@@ -126,11 +127,29 @@ inline WorkerLockstep& scheduler() {
     return s;
 }
 
+// Taking turns hides every data race.  Running free, the fan worker and the
+// request thread share nothing but the daemon's own locks, so that a race
+// detector sees what the product does (linux_race_fixture.cpp).  The worker's
+// waits end at once and move virtual time on under the daemon lock.
+struct FreeRunning {
+    std::atomic<bool> on{false}, wake{false}, stop{false};
+    std::atomic<unsigned long long> clockMs{0};
+    std::atomic<int> workerPasses{0};
+};
+
+inline FreeRunning& free_running() {
+    static FreeRunning f;
+    return f;
+}
+
+inline int free_running_wait(pthread_mutex_t* callerMutex, bool timed);
+
 inline int sim_clock_gettime(clockid_t clockId, struct timespec* ts) {
     if (!ts) return -1;
     gc_sim::VirtualOsWorld* w = gc_sim::active_world();
-    const unsigned long long ms = w
-        ? (clockId == CLOCK_BOOTTIME ? w->boottimeMs : w->monotonicMs)
+    const unsigned long long ms = free_running().on.load(std::memory_order_relaxed)
+        ? free_running().clockMs.load(std::memory_order_relaxed)
+        : w ? (clockId == CLOCK_BOOTTIME ? w->boottimeMs : w->monotonicMs)
         : 100000ull;
     ts->tv_sec = (time_t)(ms / 1000ull);
     ts->tv_nsec = (long)(ms % 1000ull) * 1000000L;
@@ -141,6 +160,7 @@ inline int sim_mutex_lock(pthread_mutex_t* m);
 inline int sim_mutex_unlock(pthread_mutex_t* m);
 
 inline int sim_cond_wait(pthread_cond_t*, pthread_mutex_t* callerMutex) {
+    if (free_running().on.load(std::memory_order_relaxed)) return free_running_wait(callerMutex, false);
     // Release caller's wake mutex (g_fanWakeMutex) while paused so main thread
     // can call wake_fan_runtime() or apply requests without deadlocking.
     sim_mutex_unlock(callerMutex);
@@ -168,6 +188,7 @@ inline int sim_cond_wait(pthread_cond_t*, pthread_mutex_t* callerMutex) {
 
 inline int sim_cond_timedwait(pthread_cond_t*, pthread_mutex_t* callerMutex,
                               const struct timespec* deadline) {
+    if (free_running().on.load(std::memory_order_relaxed)) return free_running_wait(callerMutex, true);
     const unsigned long long deadlineMs =
         (unsigned long long)deadline->tv_sec * 1000ull +
         (unsigned long long)(deadline->tv_nsec / 1000000L);
@@ -208,6 +229,8 @@ inline int sim_cond_timedwait(pthread_cond_t*, pthread_mutex_t* callerMutex,
 }
 
 inline int sim_cond_broadcast(pthread_cond_t*) {
+    free_running().wake.store(true, std::memory_order_relaxed);
+    if (free_running().on.load(std::memory_order_relaxed)) return 0;
     WorkerLockstep& s = scheduler();
     pthread_mutex_lock(&s.mu);
     s.wakePending = true;
@@ -230,6 +253,27 @@ inline pthread_mutex_t*& tracked_daemon_lock_ptr() {
 inline pthread_mutex_t*& tracked_fan_wake_lock_ptr() {
     static pthread_mutex_t* p = nullptr;
     return p;
+}
+
+inline int free_running_wait(pthread_mutex_t* callerMutex, bool timed) {
+    FreeRunning& f = free_running();
+    ::pthread_mutex_unlock(callerMutex);
+    bool woken = false;
+    do {
+        sched_yield();
+        woken = f.wake.exchange(false, std::memory_order_relaxed);
+    } while (!timed && !woken && !f.stop.load(std::memory_order_relaxed));
+    if (pthread_mutex_t* daemon = tracked_daemon_lock_ptr()) {
+        ::pthread_mutex_lock(daemon);
+        if (gc_sim::VirtualOsWorld* w = gc_sim::active_world()) {
+            w->advance_time(250);
+            f.clockMs.store(w->monotonicMs, std::memory_order_relaxed);
+        }
+        ::pthread_mutex_unlock(daemon);
+    }
+    f.workerPasses.fetch_add(1, std::memory_order_relaxed);
+    ::pthread_mutex_lock(callerMutex);
+    return timed && !woken ? ETIMEDOUT : 0;
 }
 
 struct TlsLockStack {
@@ -614,7 +658,7 @@ struct SimDaemonHost {
         g_daemonAdmissionTable = ServiceIpcAdmissionTable{};
         g_daemonAdmissionTable.reset(world.monotonicMs);
         g_daemonFanFaultSerial = 0;
-        g_lbDebug = false;
+        g_lbDebug = std::getenv("GC_SIM_DAEMON_LOG") != nullptr;
         g_running = 0;
         ctl = LinuxGpuController{};
         nextOpId = 100;
@@ -641,12 +685,7 @@ struct SimDaemonHost {
         if (linux_backend_init(&ctl.gpu, &g_driver, nullptr, err, sizeof(err))) {
             ctl.gpuReady = true;
         }
-        load_auto_restore_guard_at_boot(ctl);
-        daemon_boot_end_check_at_start(ctl);
-        daemon_fan_ownership_handback_at_start(ctl);
-        load_startup_policy_at_boot(ctl);
-        daemon_apply_boot_policy(ctl);
-        daemon_standby_window_close(ctl, "sim daemon start");
+        daemon_load_state_at_start(ctl);
 
         auto& s = linux_sim_rt::scheduler();
         pthread_mutex_lock(&s.mu);
@@ -658,6 +697,8 @@ struct SimDaemonHost {
         s.started = true;
         pthread_mutex_unlock(&s.mu);
 
+        linux_sim_rt::free_running().stop = false;
+        linux_sim_rt::free_running().clockMs = world.monotonicMs;
         if (!pl_thread_start(&fanThread, fan_reassert_thread, &ctl)) {
             g_running = 0;
             return false;
@@ -672,6 +713,7 @@ struct SimDaemonHost {
     void stop_daemon(bool clean) {
         if (workerRunning) {
             g_running = 0;
+            linux_sim_rt::free_running().stop = true;
             auto& s = linux_sim_rt::scheduler();
             pthread_mutex_lock(&s.mu);
             s.stopRequested = true;
@@ -695,7 +737,7 @@ struct SimDaemonHost {
     }
 
     void wait_worker_paused() {
-        if (!workerRunning) return;
+        if (!workerRunning || linux_sim_rt::free_running().on) return;
         auto& s = linux_sim_rt::scheduler();
         pthread_mutex_lock(&s.mu);
         while (!s.workerPaused && !s.stopRequested) {
@@ -730,7 +772,7 @@ struct SimDaemonHost {
     }
 
     void sync_worker_after_request() {
-        if (!workerRunning) return;
+        if (!workerRunning || linux_sim_rt::free_running().on) return;
         auto& s = linux_sim_rt::scheduler();
         pthread_mutex_lock(&s.mu);
         s.budgetUntilMs = world.monotonicMs;
@@ -842,7 +884,7 @@ struct SimDaemonHost {
         const bool intentMatches = ctl.hasActiveDesired &&
             linux_gpu_identity_matches(&ctl.activeTarget, &ctl.gpu.selectedGpu);
         const bool runtimeActive = linux_daemon_fan_runtime_active(
-            ctl.gpuReady, ctl.hasActiveDesired, ctl.stateUncertain, intentMatches,
+            ctl.gpuReady, ctl.hasActiveDesired, linux_daemon_fan_dormant(ctl), intentMatches,
             ctl.activeDesired.hasFan != 0, ctl.activeDesired.fanMode,
             ctl.activeDesired.fanAuto != 0);
         const bool curveActive = runtimeActive && ctl.activeDesired.fanMode == FAN_MODE_CURVE;
@@ -866,7 +908,7 @@ struct SimDaemonHost {
                 return false;
             if (!gc_sim::oracle_check_fan_truthfulness(
                     ctl.hasActiveDesired && intentMatches, ctl.activeDesired,
-                    snap.snapshot, curveActive, fixedActive, ctl.stateUncertain, ctx, v))
+                    snap.snapshot, curveActive, fixedActive, linux_daemon_fan_dormant(ctl), ctx, v))
                 return false;
             if (!gc_sim::oracle_check_unsupported_gpu_rw(snap.snapshot, ctx, v))
                 return false;

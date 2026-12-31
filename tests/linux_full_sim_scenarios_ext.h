@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 aufkrawall
 // SPDX-License-Identifier: MIT
 //
-// Extended integrated Linux daemon simulation scenarios (assertion codes 15695-15699, 15900-15925):
+// Extended integrated Linux daemon simulation scenarios (assertion codes 20695-15699, 20900-15925):
 //   - Repeated start/stop/crash/restart mutex-lifetime verification (Finding 4)
 //   - Emergency fan-handback permutations (Finding 1 exact 3-fan Lovelace repros)
 //   - True failed hardware rollback vs successful rollback (Finding 10)
@@ -28,21 +28,21 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
         host.reset_all();
         host.world.add_gpu(gc_sim::make_blackwell_gb205_profile(1), 46, 25);
         for (int iter = 0; iter < 8; ++iter) {
-            if (!host.start_daemon()) return 15900;
+            if (!host.start_daemon()) return 20900;
             DesiredSettings d = make_base_desired();
             d.hasFan = true; d.fanMode = FAN_MODE_FIXED; d.fanPercent = 50 + iter;
-            if (host.apply(d).status != SERVICE_STATUS_OK) return 15901;
+            if (host.apply(d).status != SERVICE_STATUS_OK) return 20901;
             const bool clean = (iter % 2 == 0);
             host.stop_daemon(clean);
-            if (host.daemonLockInitialized || host.workerRunning) return 15902;
+            if (host.daemonLockInitialized || host.workerRunning) return 20902;
         }
         // Final clean restart must release any fan left by the last crash iteration.
         linux_sim_rt::disk().hasStartup = true;
         linux_sim_rt::disk().startup.magic = LINUX_DAEMON_STARTUP_MAGIC;
         linux_sim_rt::disk().startup.version = LINUX_DAEMON_STARTUP_VERSION;
         linux_sim_rt::disk().startup.mode = SERVICE_STARTUP_POLICY_NONE;
-        if (!host.start_daemon()) return 15903;
-        if (!host.world.gpus[0].all_fans_auto()) return 15904;
+        if (!host.start_daemon()) return 20903;
+        if (!host.world.gpus[0].all_fans_auto()) return 20904;
         host.stop_daemon(true);
     }
 
@@ -53,10 +53,10 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
         host.reset_all();
         host.world.add_gpu(gc_sim::make_lovelace_ad102_profile(1), 52, 25);
         host.world.gpus[0].set_workload(260, 95, 70);
-        if (!host.start_daemon()) return 15905;
+        if (!host.start_daemon()) return 20905;
         DesiredSettings fixed35 = make_base_desired();
         fixed35.hasFan = true; fixed35.fanMode = FAN_MODE_FIXED; fixed35.fanPercent = 35;
-        if (host.apply(fixed35).status != SERVICE_STATUS_OK) return 15906;
+        if (host.apply(fixed35).status != SERVICE_STATUS_OK) return 20906;
         host.step_time(6000);
         host.world.gpus[0].fans[0].writeRefused = true;
         host.world.gpus[0].fans[2].autoRefused = true;
@@ -69,15 +69,15 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
             host.world.gpus[0].fans[2].targetDutyPct != 100 ||
             snap.snapshot.fanFault.handback != SERVICE_FAN_HANDBACK_EMERGENCY_MAX ||
             !host.ctl.fanOwnershipMarkerCommitted)
-            return 15907;
+            return 20907;
         host.stop_daemon(true);
 
         // Variant 2: fan 2 refuses BOTH Auto and manual writes -> PARTIAL -> FAILED wire!
         host.reset_all();
         host.world.add_gpu(gc_sim::make_lovelace_ad102_profile(1), 52, 25);
         host.world.gpus[0].set_workload(260, 95, 70);
-        if (!host.start_daemon()) return 15908;
-        if (host.apply(fixed35).status != SERVICE_STATUS_OK) return 15908;
+        if (!host.start_daemon()) return 20908;
+        if (host.apply(fixed35).status != SERVICE_STATUS_OK) return 20908;
         host.step_time(6000);
         host.world.gpus[0].fans[2].autoRefused = true;
         host.world.gpus[0].fans[2].writeRefused = true;
@@ -90,7 +90,7 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
             snapFail.snapshot.fanFault.handback != SERVICE_FAN_HANDBACK_FAILED ||
             !host.ctl.fanOwnershipMarkerCommitted ||
             std::strstr(snapFail.snapshot.fanFault.detail, "f3:") == nullptr)
-            return 15909;
+            return 20909;
         host.stop_daemon(true);
     }
 
@@ -101,7 +101,7 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
         //     rollback restores stock (0 mem offset, Auto fan) -> no ACTIVE record!
         host.reset_all();
         host.world.add_gpu(gc_sim::make_blackwell_gb205_profile(1), 50, 25);
-        if (!host.start_daemon()) return 15910;
+        if (!host.start_daemon()) return 20910;
         DesiredSettings d = make_base_desired();
         d.hasGpuOffset = true; d.gpuOffsetMHz = 75;
         d.hasMemOffset = true; d.memOffsetMHz = 300;
@@ -109,13 +109,13 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
         linux_sim_rt::disk().failActiveStore = true;
         const ServiceResponse rOkRb = host.apply(d);
         linux_sim_rt::disk().failActiveStore = false;
-        if (rOkRb.status == SERVICE_STATUS_OK) return 15911;
+        if (rOkRb.status == SERVICE_STATUS_OK) return 20911;
         if (linux_sim_rt::disk().hasState &&
             linux_sim_rt::disk().state.state == LINUX_DAEMON_RECORD_ACTIVE)
-            return 15912;
+            return 20912;
         if (host.world.gpus[0].scalarMemOffsetP0EffMHz != 0 ||
             !host.world.gpus[0].all_fans_auto())
-            return 15913;
+            return 20913;
         host.stop_daemon(true);
 
         // 3b. True FAILED rollback: initial mem+VF write succeeds -> ACTIVE persist fails ->
@@ -123,23 +123,23 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
         //     restrict auto-restore, and recover via explicit Reset.
         host.reset_all();
         host.world.add_gpu(gc_sim::make_blackwell_gb205_profile(1), 50, 25);
-        if (!host.start_daemon()) return 15914;
+        if (!host.start_daemon()) return 20914;
         const int rbFaultRule = host.world.faultScheduler.add_api_fault(
             "nvmlDeviceSetClockOffsets(MEM)", gc_sim::SIM_FAULT_FAIL_BEFORE_MUTATION, 2, 2, 0);
         linux_sim_rt::disk().failActiveStore = true;
         const ServiceResponse rFailRb = host.apply(d);
         linux_sim_rt::disk().failActiveStore = false;
-        if (rFailRb.status == SERVICE_STATUS_OK) return 15915;
-        if (!host.world.faultScheduler.rule_triggered(rbFaultRule)) return 15916;
+        if (rFailRb.status == SERVICE_STATUS_OK) return 20915;
+        if (!host.world.faultScheduler.rule_triggered(rbFaultRule)) return 20916;
         if (!host.ctl.stateUncertain ||
             !linux_sim_rt::disk().hasState ||
             linux_sim_rt::disk().state.state != LINUX_DAEMON_RECORD_UNCERTAIN ||
             !host.world.gpus[0].all_fans_auto())
-            return 15917;
+            return 20917;
         // Explicit Reset clears uncertainty and restores stock!
         if (host.reset_gpu().status != SERVICE_STATUS_OK || host.ctl.stateUncertain ||
             host.world.gpus[0].scalarMemOffsetP0EffMHz != 0)
-            return 15918;
+            return 20918;
         host.stop_daemon(true);
     }
 
@@ -154,25 +154,25 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
         }
         host.world.gpus[0].sensorLagTauMs = 3000;
         host.world.gpus[0].set_workload(240, 96, 80);
-        if (!host.start_daemon()) return 15919;
+        if (!host.start_daemon()) return 20919;
         ServiceResponse snap = host.get_snapshot();
-        if (snap.snapshot.adapterCount != 3) return 15920;
+        if (snap.snapshot.adapterCount != 3) return 20920;
 
         DesiredSettings curve = make_base_desired();
         curve.hasFan = true; curve.fanMode = FAN_MODE_CURVE;
         curve.fanCurve = make_safe_fan_curve(false, 3, 6);
-        if (host.apply(curve, &snap.snapshot.adapters[0]).status != SERVICE_STATUS_OK) return 15921;
+        if (host.apply(curve, &snap.snapshot.adapters[0]).status != SERVICE_STATUS_OK) return 20921;
         host.step_time(60000);
         if (host.world.gpus[0].fans[0].measuredDutyPct < 55 ||
             host.world.gpus[1].totalHardwareWrites != 0 ||
             host.world.gpus[2].totalHardwareWrites != 0)
-            return 15922;
+            return 20922;
         // Metamorphic double-Apply and double-Reset idempotence.
         if (host.apply(curve, &snap.snapshot.adapters[0]).status != SERVICE_STATUS_OK ||
             host.reset_gpu(&snap.snapshot.adapters[0]).status != SERVICE_STATUS_OK ||
             host.reset_gpu(&snap.snapshot.adapters[0]).status != SERVICE_STATUS_OK ||
             !host.world.gpus[0].all_fans_auto())
-            return 15923;
+            return 20923;
         host.stop_daemon(true);
     }
 
@@ -183,11 +183,11 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
         host.reset_all();
         host.world.add_gpu(gc_sim::make_turing_tu102_profile(1), 50, 25);
         host.world.gpus[0].set_workload(220, 95, 70);
-        if (!host.start_daemon()) return 15926;
+        if (!host.start_daemon()) return 20926;
         DesiredSettings sel = make_base_desired();
         sel.hasGpuOffset = true; sel.gpuOffsetMHz = 90; sel.gpuOffsetExcludeLowCount = 10;
         if (host.apply(sel, nullptr, SERVICE_APPLY_ORIGIN_GUI, true).status != SERVICE_STATUS_OK)
-            return 15926;
+            return 20926;
         DesiredSettings uni = make_base_desired();
         uni.hasGpuOffset = true; uni.gpuOffsetMHz = 66; uni.gpuOffsetExcludeLowCount = 0;
         const unsigned int ceilMHz = gc_sim::ref_transition_ceiling_mhz(host.world.gpus[0], uni);
@@ -204,7 +204,7 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
             host.world.gpus[0].overdriveExcursionCount != 0 ||
             host.world.gpus[0].active_scalar_gpu_offset_mhz() != 66 ||
             remVfKHz != 0)
-            return 15927;
+            return 20927;
         host.stop_daemon(true);
 
         // Mixed-sign curve on Turing: positive +90 excl=35 plus negative
@@ -215,14 +215,14 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
         host.reset_all();
         host.world.add_gpu(gc_sim::make_turing_tu102_profile(1), 50, 25);
         host.world.gpus[0].set_workload(220, 95, 70);
-        if (!host.start_daemon()) return 15928;
+        if (!host.start_daemon()) return 20928;
         ServiceResponse s0 = host.get_snapshot();
         DesiredSettings mix = make_base_desired();
         mix.hasGpuOffset = true; mix.gpuOffsetMHz = 90; mix.gpuOffsetExcludeLowCount = 35;
         mix.hasCurvePoint[32] = true;
         mix.curvePointMHz[32] = s0.snapshot.curve[32].freq_kHz / 1000u - 15u;
         if (host.apply(mix, nullptr, SERVICE_APPLY_ORIGIN_GUI, true).status != SERVICE_STATUS_OK)
-            return 15928;
+            return 20928;
         const unsigned int mixCeil = gc_sim::ref_transition_ceiling_mhz(host.world.gpus[0], uni);
         host.world.gpus[0].overdriveExcursionCount = 0;
         host.world.gpus[0].firstExcursion = gc_sim::OverdriveExcursion{};
@@ -242,7 +242,7 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
             liveMix[32].freq_kHz + pt32TolKHz < pt32TargetKHz ||
             liveMix[32].freq_kHz > pt32TargetKHz + pt32TolKHz ||
             remNegKHz >= 0)
-            return 15929;
+            return 20929;
         for (int okOff : {0, -30}) {
             DesiredSettings okUni = make_base_desired();
             okUni.hasGpuOffset = true; okUni.gpuOffsetMHz = okOff;
@@ -254,13 +254,13 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
                                        host.world.gpus[0].rawControlDelta[lastCi]) != okOff * 1000 ||
                 liveMix[32].freq_kHz + pt32TolKHz < pt32TargetKHz ||
                 liveMix[32].freq_kHz > pt32TargetKHz + pt32TolKHz)
-                return 15929;
+                return 20929;
         }
         // Pre-write refusal when VF curve becomes unreadable over selective offset!
         host.world.gpus[0].vfControlFails = true;
         host.world.gpus[0].vfStatusFails = true;
         if (host.apply(sel, nullptr, SERVICE_APPLY_ORIGIN_GUI, true).status == SERVICE_STATUS_OK)
-            return 15930;
+            return 20930;
         host.world.gpus[0].vfControlFails = false;
         host.world.gpus[0].vfStatusFails = false;
         host.stop_daemon(true);
@@ -269,9 +269,9 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
         // owned selective VF offset when VF snapshot is unreadable.
         host.reset_all();
         host.world.add_gpu(gc_sim::make_turing_tu102_profile(1), 50, 25);
-        if (!host.start_daemon()) return 15930;
+        if (!host.start_daemon()) return 20930;
         if (host.apply(sel, nullptr, SERVICE_APPLY_ORIGIN_GUI, true).status != SERVICE_STATUS_OK)
-            return 15930;
+            return 20930;
         const int scalarBefore = host.world.gpus[0].scalarGpuWriteCount;
         host.world.gpus[0].vfControlFails = true;
         const ServiceResponse refusedScalar =
@@ -279,7 +279,7 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
         host.world.gpus[0].vfControlFails = false;
         if (refusedScalar.status == SERVICE_STATUS_OK ||
             host.world.gpus[0].scalarGpuWriteCount != scalarBefore)
-            return 15931;
+            return 20931;
         host.stop_daemon(true);
     }
 
@@ -289,10 +289,10 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
     {
         host.reset_all();
         host.world.add_gpu(gc_sim::make_lovelace_ad102_profile(1), 48, 25);
-        if (!host.start_daemon()) return 15932;
+        if (!host.start_daemon()) return 20932;
         DesiredSettings fixed35 = make_base_desired();
         fixed35.hasFan = true; fixed35.fanMode = FAN_MODE_FIXED; fixed35.fanPercent = 35;
-        if (host.apply(fixed35).status != SERVICE_STATUS_OK) return 15932;
+        if (host.apply(fixed35).status != SERVICE_STATUS_OK) return 20932;
         auto& fs = host.world.faultScheduler;
         fs.clear_rules();
         const int r1 = fs.add_api_fault("nvmlDeviceGetFanControlPolicy_v2",
@@ -304,10 +304,10 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
         FanEmergencyHandbackReport rep{};
         const bool ok = linux_backend_emergency_fan_handback(&host.ctl.gpu, &rep);
         if (!fs.rule_triggered(r1) || !fs.rule_triggered(r2) || !fs.rule_triggered(r3))
-            return 15933;
+            return 20933;
         // Variant 1 recovers fan 2 back to verified Auto (NOT stranded at 35% manual!).
         if (!ok || host.world.gpus[0].fans[2].policy != NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW)
-            return 15934;
+            return 20934;
         // Variant 2: emergency speed write succeeds while policy read returns unsupported.
         host.world.gpus[0].fans[2].policy = NVML_FAN_POLICY_MANUAL;
         host.world.gpus[0].fans[2].targetDutyPct = 35;
@@ -323,7 +323,7 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
             rep2.emergencyVerifiedCount != 1 ||
             host.world.gpus[0].fans[2].policy != NVML_FAN_POLICY_MANUAL ||
             host.world.gpus[0].fans[2].targetDutyPct != 100)
-            return 15935;
+            return 20935;
         host.stop_daemon(true);
     }
 
@@ -334,10 +334,10 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
     {
         host.reset_all();
         host.world.add_gpu(gc_sim::make_turing_tu102_profile(1), 48, 25);
-        if (!host.start_daemon()) return 15936;
+        if (!host.start_daemon()) return 20936;
         DesiredSettings fixed35 = make_base_desired();
         fixed35.hasFan = true; fixed35.fanMode = FAN_MODE_FIXED; fixed35.fanPercent = 35;
-        if (host.apply(fixed35).status != SERVICE_STATUS_OK) return 15936;
+        if (host.apply(fixed35).status != SERVICE_STATUS_OK) return 20936;
         host.world.gpus[0].fans[1].autoRefused = true;
         host.world.faultScheduler.clear_rules();
         host.world.faultScheduler.add_api_fault(
@@ -347,7 +347,7 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
             host.world.gpus[0].fans[1].policy != NVML_FAN_POLICY_MANUAL ||
             host.world.gpus[0].fans[1].targetDutyPct != 100 ||
             !linux_sim_rt::disk().hasFanMarker)
-            return 15937;
+            return 20937;
     }
 
     // 8. Bonus defect regression (seed 97 step 55): linux_apply_reset_baseline()
@@ -357,11 +357,11 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
         host.reset_all();
         host.world.add_gpu(gc_sim::make_ampere_ga102_profile(1), 63, 25);
         host.world.gpus[0].set_workload(245, 98, 80);
-        if (!host.start_daemon()) return 15938;
+        if (!host.start_daemon()) return 20938;
         DesiredSettings sel = make_base_desired();
         sel.hasGpuOffset = true; sel.gpuOffsetMHz = 60; sel.gpuOffsetExcludeLowCount = 10;
         if (host.apply(sel, nullptr, SERVICE_APPLY_ORIGIN_GUI, true).status != SERVICE_STATUS_OK)
-            return 15938;
+            return 20938;
         // Simulate an active hardware pin at 2145 MHz not reflected in previousIntent.
         host.world.gpus[0].pinActive = true;
         host.world.gpus[0].pinMinMHz = 2145;
@@ -376,7 +376,7 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
         host.world.gpus[0].monitorOverdrive = false;
         if (rr.status != SERVICE_STATUS_OK ||
             host.world.gpus[0].overdriveExcursionCount != 0)
-            return 15939;
+            return 20939;
         host.stop_daemon(true);
     }
 
@@ -386,7 +386,7 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
     {
         host.reset_all();
         host.world.add_gpu(gc_sim::make_lovelace_ad102_profile(1), 48, 25);
-        if (!host.start_daemon()) return 15940;
+        if (!host.start_daemon()) return 20940;
         auto& fs = host.world.faultScheduler;
         fs.clear_rules();
         const int rstRule = fs.add_api_fault(
@@ -397,7 +397,7 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
         const unsigned long long t0 = host.world.monotonicMs;
         DesiredSettings ocBase = make_base_desired();
         ocBase.hasGpuOffset = true; ocBase.gpuOffsetMHz = 60;
-        if (host.apply(ocBase).status != SERVICE_STATUS_OK) return 15940;
+        if (host.apply(ocBase).status != SERVICE_STATUS_OK) return 20940;
         DesiredSettings mp = make_base_desired();
         mp.hasMemOffset = true; mp.memOffsetMHz = 200;
         mp.hasPowerLimit = true; mp.powerLimitPct = 95;
@@ -406,11 +406,11 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
             !fs.rule_applied(rstRule) || !fs.rule_applied(npRule) ||
             host.world.monotonicMs < t0 + 4000ull ||
             host.world.gpus[0].active_scalar_gpu_offset_mhz() != 0)
-            return 15941;
+            return 20941;
         // Finding K: Verify Linux lock-order oracle stayed clean across real g_lock.
         gc_sim::SimViolation lv{};
         if (!gc_sim::oracle_check_lock_order(host.world.lockOracle, "lnx-lock-order", lv))
-            return 15508;
+            return 20508;
         // Finding N: Frozen sensor + historical excursion preservation.
         auto& gN = host.world.gpus[0];
         gN.reset_thermal_window();
@@ -425,7 +425,7 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
         gc_sim::SimViolation nv{};
         if (gc_sim::oracle_check_sensor_plausibility(
                 gN, gN.reported_sensor_temp_c(), 15, "lnx-frozen-sensor", nv))
-            return 15942;
+            return 20942;
         for (unsigned int f = 0; f < gN.profile.fanCount; ++f) {
             gN.fans[f].policy = NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW;
         }
@@ -437,7 +437,7 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
             std::fprintf(stderr, "lnx-15943 cur=%dC peak=%dC histUnder=%d above92=%llums\n",
                          gN.effective_temp_c(), (gN.windowPeakTempMilliC + 500) / 1000,
                          gN.windowExcursionUnderCooling ? 1 : 0, gN.windowAbove92CMs);
-            return 15943;
+            return 20943;
         }
         host.stop_daemon(true);
     }
@@ -448,10 +448,10 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
     {
         host.reset_all();
         host.world.add_gpu(gc_sim::make_turing_tu102_profile(1), 48, 25);
-        if (!host.start_daemon()) return 15986;
+        if (!host.start_daemon()) return 20986;
         DesiredSettings f35 = make_base_desired();
         f35.hasFan = true; f35.fanMode = FAN_MODE_FIXED; f35.fanPercent = 35;
-        if (host.apply(f35).status != SERVICE_STATUS_OK) return 15986;
+        if (host.apply(f35).status != SERVICE_STATUS_OK) return 20986;
         auto& fs = host.world.faultScheduler;
         fs.clear_rules();
         const int rPol = fs.add_api_fault("nvmlDeviceGetFanControlPolicy_v2",
@@ -461,7 +461,7 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
         host.stop_daemon(true);
         if (!fs.rule_triggered(rPol) || !fs.rule_triggered(rNoop) ||
             host.world.gpus[0].fans[0].policy != NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW)
-            return 15986;
+            return 20986;
     }
 
     // 8c (Third review C): Transient nvmlDeviceGetNumFans failure during
@@ -469,29 +469,29 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
     {
         host.reset_all();
         host.world.add_gpu(gc_sim::make_turing_tu102_profile(1), 48, 25);
-        if (!host.start_daemon()) return 15987;
+        if (!host.start_daemon()) return 20987;
         DesiredSettings f35 = make_base_desired();
         f35.hasFan = true; f35.fanMode = FAN_MODE_FIXED; f35.fanPercent = 35;
-        if (host.apply(f35).status != SERVICE_STATUS_OK) return 15987;
+        if (host.apply(f35).status != SERVICE_STATUS_OK) return 20987;
         auto& fs = host.world.faultScheduler;
         fs.clear_rules();
         const int rCnt = fs.add_api_fault("nvmlDeviceGetNumFans",
                                           gc_sim::SIM_FAULT_FAIL_BEFORE_MUTATION, 1, 1, 0);
         host.stop_daemon(true);
         if (!fs.rule_triggered(rCnt) || !host.world.gpus[0].all_fans_auto())
-            return 15987;
+            return 20987;
     }
 
     // 8d (Third review D): Complete 6-way selective->uniform sign matrix on
     // Turing TU102 and Pascal GP102 (+90/+66, +90/0, +90/-30, -90/+66, -90/0, -90/-30).
     {
         const struct SignCase { int outOff; int inOff; int code; } cases[] = {
-            { 90,  66, 15988},
-            { 90,   0, 15989},
-            { 90, -30, 15990},
-            {-90,  66, 15991},
-            {-90,   0, 15992},
-            {-90, -30, 15993},
+            { 90,  66, 20988},
+            { 90,   0, 20989},
+            { 90, -30, 20990},
+            {-90,  66, 20991},
+            {-90,   0, 20992},
+            {-90, -30, 20993},
         };
         for (int gen = 0; gen < 2; ++gen) {
             for (const auto& c : cases) {
@@ -541,11 +541,11 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
     {
         host.reset_all();
         host.world.add_gpu(gc_sim::make_pascal_gp102_profile(1), 46, 25);
-        if (!host.start_daemon()) return 15994;
+        if (!host.start_daemon()) return 20994;
         DesiredSettings s39 = make_base_desired();
         s39.hasGpuOffset = true; s39.gpuOffsetMHz = 39; s39.gpuOffsetExcludeLowCount = 2;
         if (host.apply(s39, nullptr, SERVICE_APPLY_ORIGIN_GUI, true).status != SERVICE_STATUS_OK)
-            return 15994;
+            return 20994;
         // Owned transition 2 -> 17 clears ci=12 to 0.
         DesiredSettings s98 = make_base_desired();
         s98.hasGpuOffset = true; s98.gpuOffsetMHz = 98; s98.gpuOffsetExcludeLowCount = 17;
@@ -554,26 +554,26 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
                                    host.world.gpus[0].rawControlDelta[12]) != 0 ||
             vf_graphics_offset_khz(host.world.gpus[0].profile.backend,
                                    host.world.gpus[0].rawControlDelta[20]) != 98000)
-            return 15994;
+            return 20994;
         // Re-apply +39 excl=2, crash without a persisted ACTIVE record, and
         // restart so activeDesired is lost while +39 remains live in hardware.
         if (host.apply(s39, nullptr, SERVICE_APPLY_ORIGIN_GUI, true).status != SERVICE_STATUS_OK)
-            return 15995;
+            return 20995;
         host.stop_daemon(false);
         char rmErr[128] = {};
         if (!linux_daemon_state_remove(GC_DAEMON_STATE_FILE, rmErr, sizeof(rmErr)))
-            return 15995;
-        if (!host.start_daemon() || host.ctl.hasActiveDesired) return 15995;
+            return 20995;
+        if (!host.start_daemon() || host.ctl.hasActiveDesired) return 20995;
         if (host.apply(s98, nullptr, SERVICE_APPLY_ORIGIN_GUI, false).status != SERVICE_STATUS_OK ||
             vf_graphics_offset_khz(host.world.gpus[0].profile.backend,
                                    host.world.gpus[0].rawControlDelta[12]) != 39000 ||
             vf_graphics_offset_khz(host.world.gpus[0].profile.backend,
                                    host.world.gpus[0].rawControlDelta[20]) != 98000)
-            return 15995;
+            return 20995;
         if (host.apply(s98, nullptr, SERVICE_APPLY_ORIGIN_GUI, true).status != SERVICE_STATUS_OK ||
             vf_graphics_offset_khz(host.world.gpus[0].profile.backend,
                                    host.world.gpus[0].rawControlDelta[12]) != 0)
-            return 15995;
+            return 20995;
         host.stop_daemon(true);
     }
 
@@ -581,11 +581,11 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
     {
         host.reset_all();
         host.world.add_gpu(gc_sim::make_lovelace_ad102_profile(1), 40, 25);
-        if (!host.start_daemon()) return 15996;
+        if (!host.start_daemon()) return 20996;
         DesiredSettings fc = make_base_desired();
         fc.hasFan = true; fc.fanMode = FAN_MODE_CURVE;
         fc.fanCurve = make_safe_fan_curve(false, 3, 6);
-        if (host.apply(fc).status != SERVICE_STATUS_OK) return 15996;
+        if (host.apply(fc).status != SERVICE_STATUS_OK) return 20996;
         auto& g = host.world.gpus[0];
         g.sensorFrozen = true;
         g.sensorFrozenTempC = 40;
@@ -594,7 +594,7 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
         gc_sim::SimViolation sv{};
         if (g.reported_sensor_temp_c() != 40 ||
             gc_sim::oracle_check_sensor_plausibility(g, 40, 15, "lnx-live-frozen-rt", sv))
-            return 15996;
+            return 20996;
         host.stop_daemon(true);
     }
 
@@ -608,12 +608,12 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
             else if (gen == 1) host.world.add_gpu(gc_sim::make_lovelace_ad102_profile(1), 56, 25);
             else host.world.add_gpu(gc_sim::make_blackwell_gb205_profile(1), 34, 25);
             host.world.gpus[0].set_workload(220, 92, 70);
-            if (!host.start_daemon()) return 16010;
+            if (!host.start_daemon()) return 21010;
             DesiredSettings fl = make_base_desired();
             fl.hasLock = true; fl.lockMode = LOCK_MODE_FLATTEN; fl.lockCi = 55;
             fl.lockMHz = host.world.gpus[0].profile.stockBaseKHz[55] / 1000u + 45u;
             if (host.apply(fl, nullptr, SERVICE_APPLY_ORIGIN_GUI, true).status != SERVICE_STATUS_OK)
-                return 16010;
+                return 21010;
             const unsigned int targetKHz = fl.lockMHz * 1000u +
                 host.world.gpus[0].profile.boostBinStepKHz + 5000u;
             const int wBefore105 = host.world.gpus[0].totalHardwareWrites;
@@ -636,7 +636,7 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
                 host.ctl.activeDesired.lockMHz != prevActive105.lockMHz ||
                 live[lastCi].freq_kHz > targetKHz ||
                 live[55].freq_kHz > targetKHz)
-                return 16011;
+                return 21011;
             // Feasible +20, 0, and -30 preserve FLATTEN ceiling and scalar=0.
             for (int off : {20, 0, -30}) {
                 DesiredSettings u = make_base_desired();
@@ -647,17 +647,17 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
                     host.world.gpus[0].active_scalar_gpu_offset_mhz() != 0 ||
                     !host.ctl.activeDesired.hasLock ||
                     live[55].freq_kHz > targetKHz || live[lastCi].freq_kHz > targetKHz)
-                    return 16012;
+                    return 21012;
             }
             // Sparse fan Apply & suspend/resume keep the retained FLATTEN ceiling.
             DesiredSettings fa = make_base_desired();
             fa.hasFan = true; fa.fanAuto = true; fa.fanMode = FAN_MODE_AUTO;
-            if (host.apply(fa).status != SERVICE_STATUS_OK) return 16013;
+            if (host.apply(fa).status != SERVICE_STATUS_OK) return 21013;
             host.world.suspend_for(30000ull, 30, true);
-            if (host.resume_restore().status != SERVICE_STATUS_OK) return 16013;
+            if (host.resume_restore().status != SERVICE_STATUS_OK) return 21013;
             host.world.gpus[0].evaluate_live_curve(live, nullptr, nullptr);
             if (live[55].freq_kHz > targetKHz || live[lastCi].freq_kHz > targetKHz)
-                return 16013;
+                return 21013;
             host.stop_daemon(true);
         }
     }
@@ -670,26 +670,26 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
             host.reset_all();
             host.world.add_gpu(gc_sim::make_turing_tu102_profile(1), 50, 25);
             host.world.gpus[0].set_workload(220, 92, 70);
-            if (!host.start_daemon()) return 16014;
+            if (!host.start_daemon()) return 21014;
             DesiredSettings sel = make_base_desired();
             sel.hasGpuOffset = true; sel.gpuOffsetMHz = 90; sel.gpuOffsetExcludeLowCount = 35;
             sel.hasCurvePoint[32] = true;
             const unsigned int base32 = host.world.gpus[0].profile.stockBaseKHz[32] / 1000u;
             sel.curvePointMHz[32] = negEdit ? (base32 - 15u) : (base32 + 36u);
             if (host.apply(sel, nullptr, SERVICE_APPLY_ORIGIN_GUI, true).status != SERVICE_STATUS_OK)
-                return 16014;
+                return 21014;
             const unsigned int targetKHz = sel.curvePointMHz[32] * 1000u;
             const unsigned int tolKHz = host.world.gpus[0].profile.boostBinStepKHz + 5000u;
             DesiredSettings u0 = make_base_desired();
             u0.hasGpuOffset = true; u0.gpuOffsetMHz = 0;
             VFCurvePoint live[VF_NUM_POINTS]{};
             if (host.apply(u0, nullptr, SERVICE_APPLY_ORIGIN_GUI, false).status != SERVICE_STATUS_OK)
-                return 16015;
+                return 21015;
             host.world.gpus[0].evaluate_live_curve(live, nullptr, nullptr);
             if (host.world.gpus[0].active_scalar_gpu_offset_mhz() != 0 ||
                 live[32].freq_kHz + tolKHz < targetKHz ||
                 live[32].freq_kHz > targetKHz + tolKHz)
-                return 16015;
+                return 21015;
             const int wBefore180 = host.world.gpus[0].totalHardwareWrites;
             const bool prevUncertain180 = host.ctl.stateUncertain;
             const bool prevHasActive180 = host.ctl.hasActiveDesired;
@@ -709,7 +709,7 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
                              host.ctl.stateUncertain ? 1 : 0, prevUncertain180 ? 1 : 0,
                              host.ctl.hasActiveDesired ? 1 : 0, prevHasActive180 ? 1 : 0,
                              host.ctl.activeDesired.curvePointMHz[32], prevPt32);
-                return 16016;
+                return 21016;
             }
             // Confirm a subsequent valid Apply still succeeds cleanly.
             DesiredSettings uNext = make_base_desired();
@@ -717,7 +717,7 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
             const ServiceResponse rn = host.apply(uNext, nullptr, SERVICE_APPLY_ORIGIN_GUI, false);
             if (rn.status != SERVICE_STATUS_OK) {
                 std::fprintf(stderr, "16016b neg=%d st=%u msg=%s\n", negEdit, (unsigned)rn.status, rn.message);
-                return 16016;
+                return 21016;
             }
             host.stop_daemon(true);
         }
@@ -729,49 +729,49 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
         // C: unowned -27 MHz VF -> non-resetting uniform +76 refused.
         host.reset_all();
         host.world.add_gpu(gc_sim::make_blackwell_gb205_profile(1), 34, 25);
-        if (!host.start_daemon()) return 16017;
+        if (!host.start_daemon()) return 21017;
         DesiredSettings s = make_base_desired();
         s.hasGpuOffset = true; s.gpuOffsetMHz = -27; s.gpuOffsetExcludeLowCount = 16;
         if (host.apply(s, nullptr, SERVICE_APPLY_ORIGIN_GUI, true).status != SERVICE_STATUS_OK)
-            return 16017;
+            return 21017;
         host.stop_daemon(false);
         char rmErr[128] = {};
-        if (!linux_daemon_state_remove(GC_DAEMON_STATE_FILE, rmErr, sizeof(rmErr))) return 16017;
-        if (!host.start_daemon() || host.ctl.hasActiveDesired) return 16017;
+        if (!linux_daemon_state_remove(GC_DAEMON_STATE_FILE, rmErr, sizeof(rmErr))) return 21017;
+        if (!host.start_daemon() || host.ctl.hasActiveDesired) return 21017;
         const int wBefore = host.world.gpus[0].totalHardwareWrites;
         DesiredSettings u76 = make_base_desired();
         u76.hasGpuOffset = true; u76.gpuOffsetMHz = 76;
         const ServiceResponse rC = host.apply(u76, nullptr, SERVICE_APPLY_ORIGIN_GUI, false);
         if (rC.status == SERVICE_STATUS_OK || host.world.gpus[0].totalHardwareWrites != wBefore)
-            return 16017;
+            return 21017;
         host.stop_daemon(true);
 
         // D: unowned scalar +73 -> non-resetting selective +7 excl=27 refused;
         // resetOc=true succeeds and zeroes excluded [0..26].
         host.reset_all();
         host.world.add_gpu(gc_sim::make_lovelace_ad102_profile(1), 56, 25);
-        if (!host.start_daemon()) return 16018;
+        if (!host.start_daemon()) return 21018;
         DesiredSettings s73 = make_base_desired();
         s73.hasGpuOffset = true; s73.gpuOffsetMHz = 73;
         if (host.apply(s73, nullptr, SERVICE_APPLY_ORIGIN_GUI, true).status != SERVICE_STATUS_OK)
-            return 16018;
+            return 21018;
         host.stop_daemon(false);
-        if (!linux_daemon_state_remove(GC_DAEMON_STATE_FILE, rmErr, sizeof(rmErr))) return 16018;
-        if (!host.start_daemon() || host.ctl.hasActiveDesired) return 16018;
+        if (!linux_daemon_state_remove(GC_DAEMON_STATE_FILE, rmErr, sizeof(rmErr))) return 21018;
+        if (!host.start_daemon() || host.ctl.hasActiveDesired) return 21018;
         const int wBeforeD = host.world.gpus[0].totalHardwareWrites;
         DesiredSettings sel7 = make_base_desired();
         sel7.hasGpuOffset = true; sel7.gpuOffsetMHz = 7; sel7.gpuOffsetExcludeLowCount = 27;
         const ServiceResponse rD = host.apply(sel7, nullptr, SERVICE_APPLY_ORIGIN_GUI, false);
         if (rD.status == SERVICE_STATUS_OK || host.world.gpus[0].totalHardwareWrites != wBeforeD ||
             host.world.gpus[0].active_scalar_gpu_offset_mhz() != 73)
-            return 16018;
+            return 21018;
         if (host.apply(sel7, nullptr, SERVICE_APPLY_ORIGIN_GUI, true).status != SERVICE_STATUS_OK ||
             host.world.gpus[0].active_scalar_gpu_offset_mhz() != 0 ||
             vf_graphics_offset_khz(host.world.gpus[0].profile.backend,
                                    host.world.gpus[0].rawControlDelta[0]) != 0 ||
             vf_graphics_offset_khz(host.world.gpus[0].profile.backend,
                                    host.world.gpus[0].rawControlDelta[30]) != 7000)
-            return 16019;
+            return 21019;
         host.stop_daemon(true);
     }
 
@@ -781,10 +781,10 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
     {
         host.reset_all();
         host.world.add_gpu(gc_sim::make_turing_tu102_profile(1), 50, 25);
-        if (!host.start_daemon()) return 16020;
+        if (!host.start_daemon()) return 21020;
         DesiredSettings f35 = make_base_desired();
         f35.hasFan = true; f35.fanMode = FAN_MODE_FIXED; f35.fanPercent = 35;
-        if (host.apply(f35).status != SERVICE_STATUS_OK) return 16020;
+        if (host.apply(f35).status != SERVICE_STATUS_OK) return 21020;
         host.world.gpus[0].fans[0].autoRefused = true;
         host.world.faultScheduler.clear_rules();
         const int rNoop = host.world.faultScheduler.add_api_fault(
@@ -793,21 +793,21 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
         if (!host.world.faultScheduler.rule_triggered(rNoop) ||
             host.world.gpus[0].fans[0].policy != NVML_FAN_POLICY_MANUAL ||
             host.world.gpus[0].fans[0].targetDutyPct != 100)
-            return 16020;
+            return 21020;
 
         // F + rand 709: uncertain handback with Auto refused publishes FIXED
         // (never AUTO), and subsequent Auto handback clears stale fault.
         host.reset_all();
         host.world.add_gpu(gc_sim::make_blackwell_gb205_profile(1), 54, 25);
-        if (!host.start_daemon()) return 16021;
+        if (!host.start_daemon()) return 21021;
         DesiredSettings fc = make_base_desired();
         fc.hasFan = true; fc.fanMode = FAN_MODE_CURVE;
         fc.fanCurve = make_safe_fan_curve(false, 3, 6);
-        if (host.apply(fc).status != SERVICE_STATUS_OK) return 16021;
+        if (host.apply(fc).status != SERVICE_STATUS_OK) return 21021;
         DesiredSettings flF = make_base_desired();
         flF.hasLock = true; flF.lockMode = LOCK_MODE_FLATTEN; flF.lockCi = 55;
         flF.lockMHz = host.world.gpus[0].profile.stockBaseKHz[55] / 1000u + 45u;
-        if (host.apply(flF).status != SERVICE_STATUS_OK) return 16021;
+        if (host.apply(flF).status != SERVICE_STATUS_OK) return 21021;
         host.world.gpus[0].fans[1].autoRefused = true;
         host.world.faultScheduler.clear_rules();
         host.world.faultScheduler.add_api_fault(
@@ -819,7 +819,7 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
         if (snapEmg.snapshot.activeFanMode != FAN_MODE_FIXED ||
             snapEmg.snapshot.fanFault.handback != SERVICE_FAN_HANDBACK_EMERGENCY_MAX ||
             !host.ctl.fanOwnershipMarkerCommitted)
-            return 16021;
+            return 21021;
         host.world.gpus[0].fans[1].autoRefused = false;
         host.world.faultScheduler.clear_rules();
         host.world.faultScheduler.add_api_fault(
@@ -829,7 +829,7 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
         if (host.ctl.fanOwnershipMarkerCommitted ||
             snapCleared.snapshot.fanFault.kind != SERVICE_FAN_FAULT_NONE ||
             snapCleared.snapshot.activeFanMode != FAN_MODE_AUTO)
-            return 16022;
+            return 21022;
         host.stop_daemon(true);
     }
 
@@ -839,11 +839,11 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
     {
         host.reset_all();
         host.world.add_gpu(gc_sim::make_turing_tu102_profile(1), 50, 25);
-        if (!host.start_daemon()) return 16023;
+        if (!host.start_daemon()) return 21023;
         DesiredSettings sel = make_base_desired();
         sel.hasGpuOffset = true; sel.gpuOffsetMHz = 90;
         if (host.apply(sel, nullptr, SERVICE_APPLY_ORIGIN_GUI, true).status != SERVICE_STATUS_OK)
-            return 16023;
+            return 21023;
         // Inject a retained pin over the raised curve, then SIGKILL + wipe state.
         host.world.gpus[0].pinActive = true;
         host.world.gpus[0].pinMaxMHz = 1800;
@@ -853,14 +853,14 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
         (void)linux_daemon_state_remove(GC_DAEMON_STATE_FILE, rmErr, sizeof(rmErr));
         if (!host.start_daemon() || host.ctl.hasActiveDesired ||
             host.ctl.gpu.retainedTransitionCeilingMHz != 0)
-            return 16023;
+            return 21023;
         if (!host.world.gpus[0].pinActive || host.world.gpus[0].pinMaxMHz != 1800)
-            return 16023;
+            return 21023;
         DesiredSettings fa = make_base_desired();
         fa.hasFan = true; fa.fanAuto = true; fa.fanMode = FAN_MODE_AUTO;
         if (host.apply(fa).status != SERVICE_STATUS_OK ||
             !host.world.gpus[0].pinActive || host.world.gpus[0].pinMaxMHz != 1800)
-            return 16024;
+            return 21024;
         host.stop_daemon(true);
     }
 
@@ -871,7 +871,7 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
         for (int useCurve = 0; useCurve < 2; ++useCurve) {
             host.reset_all();
             host.world.add_gpu(gc_sim::make_blackwell_gb205_profile(1), 54, 25);
-            if (!host.start_daemon()) return 16030;
+            if (!host.start_daemon()) return 21030;
             DesiredSettings init = make_base_desired();
             init.hasFan = true; init.fanAuto = false;
             if (useCurve) {
@@ -882,11 +882,11 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
                 init.fanPercent = 35;
             }
             init.hasPowerLimit = true; init.powerLimitPct = 90;
-            if (host.apply(init).status != SERVICE_STATUS_OK) return 16030;
+            if (host.apply(init).status != SERVICE_STATUS_OK) return 21030;
             DesiredSettings fl = make_base_desired();
             fl.hasLock = true; fl.lockMode = LOCK_MODE_FLATTEN; fl.lockCi = 55;
             fl.lockMHz = host.world.gpus[0].profile.stockBaseKHz[55] / 1000u + 45u;
-            if (host.apply(fl).status != SERVICE_STATUS_OK) return 16030;
+            if (host.apply(fl).status != SERVICE_STATUS_OK) return 21030;
             const int lastFan = (int)host.world.gpus[0].profile.fanCount - 1;
             host.world.gpus[0].fans[lastFan].autoRefused = true;
             host.world.faultScheduler.clear_rules();
@@ -898,40 +898,40 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
             if (!host.ctl.fanRecoveryHold ||
                 host.world.gpus[0].fans[lastFan].policy != NVML_FAN_POLICY_MANUAL ||
                 host.world.gpus[0].fans[lastFan].targetDutyPct != 100)
-                return 16030;
+                return 21030;
             // Unrelated GPU-offset Apply + worker ticks must NOT drop fan to 35%/curve.
             DesiredSettings gpuOnly = make_base_desired();
             gpuOnly.hasGpuOffset = true; gpuOnly.gpuOffsetMHz = 10;
             if (host.apply(gpuOnly, nullptr, SERVICE_APPLY_ORIGIN_GUI, false).status != SERVICE_STATUS_OK)
-                return 16031;
+                return 21031;
             for (int t = 0; t < 4; ++t) host.step_time(2000ull);
             if (!host.ctl.fanRecoveryHold || !host.ctl.stateUncertain ||
                 host.ctl.activeDesired.hasFan ||
                 host.world.gpus[0].fans[lastFan].targetDutyPct < 100 ||
                 host.ctl.fanFault.kind == SERVICE_FAN_FAULT_NONE)
-                return 16031;
+                return 21031;
             // Power-only Apply + worker ticks must ALSO keep emergency hold active.
             DesiredSettings pwrOnly = make_base_desired();
             pwrOnly.hasPowerLimit = true; pwrOnly.powerLimitPct = 95;
             if (host.apply(pwrOnly, nullptr, SERVICE_APPLY_ORIGIN_GUI, false).status != SERVICE_STATUS_OK)
-                return 16032;
+                return 21032;
             for (int t = 0; t < 4; ++t) host.step_time(2000ull);
             if (!host.ctl.fanRecoveryHold || !host.ctl.stateUncertain ||
                 host.world.gpus[0].fans[lastFan].targetDutyPct < 100)
-                return 16032;
+                return 21032;
             // Restart while Auto still refused keeps hold and 100% emergency duty.
             host.stop_daemon(false);
-            if (!host.start_daemon()) return 16033;
+            if (!host.start_daemon()) return 21033;
             for (int t = 0; t < 3; ++t) host.step_time(2000ull);
             if (!host.ctl.fanRecoveryHold ||
                 host.world.gpus[0].fans[lastFan].targetDutyPct < 100)
-                return 16033;
+                return 21033;
             // Explicit Reset after clearing Auto refusal restores Auto cleanly.
             host.world.gpus[0].fans[lastFan].autoRefused = false;
             if (host.reset_gpu().status != SERVICE_STATUS_OK ||
                 host.ctl.fanRecoveryHold || host.ctl.stateUncertain ||
                 !host.world.gpus[0].all_fans_auto())
-                return 16034;
+                return 21034;
             host.stop_daemon(true);
         }
     }
@@ -943,13 +943,13 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
         for (int variant = 0; variant < 2; ++variant) {
             host.reset_all();
             host.world.add_gpu(gc_sim::make_blackwell_gb205_profile(1), variant ? 54 : 34, 25);
-            if (!host.start_daemon()) return 16035;
+            if (!host.start_daemon()) return 21035;
             if (variant == 0) {
                 DesiredSettings fl = make_base_desired();
                 fl.hasLock = true; fl.lockMode = LOCK_MODE_FLATTEN; fl.lockCi = 55;
                 fl.lockMHz = host.world.gpus[0].profile.stockBaseKHz[55] / 1000u + 45u;
                 if (host.apply(fl, nullptr, SERVICE_APPLY_ORIGIN_GUI, true).status != SERVICE_STATUS_OK)
-                    return 16035;
+                    return 21035;
                 // Force uncertain state via failed rollback (inject failure on reset).
                 host.world.faultScheduler.clear_rules();
                 host.world.faultScheduler.add_api_fault(
@@ -963,7 +963,7 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
                 combo.hasLock = true; combo.lockMode = LOCK_MODE_FLATTEN; combo.lockCi = 55;
                 combo.lockMHz = host.world.gpus[0].profile.stockBaseKHz[55] / 1000u + 45u;
                 if (host.apply(combo, nullptr, SERVICE_APPLY_ORIGIN_GUI, true).status != SERVICE_STATUS_OK)
-                    return 16035;
+                    return 21035;
                 host.world.faultScheduler.clear_rules();
                 host.world.faultScheduler.add_api_fault(
                     "nvmlDeviceSetClockOffsets(MEM)", gc_sim::SIM_FAULT_FAIL_BEFORE_MUTATION, 1, 1, 0);
@@ -971,15 +971,15 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
                 failMem.hasMemOffset = true; failMem.memOffsetMHz = 450;
                 (void)host.apply(failMem);
             }
-            if (!host.ctl.stateUncertain) return 16036;
+            if (!host.ctl.stateUncertain) return 21036;
             const unsigned int stockPwr = host.world.gpus[0].profile.powerDefaultMw;
             host.world.suspend_for(30000ull, 30, true);
-            if (host.resume_restore().status == SERVICE_STATUS_OK) return 16036;
+            if (host.resume_restore().status == SERVICE_STATUS_OK) return 21036;
             DesiredSettings fa = make_base_desired();
             fa.hasFan = true; fa.fanAuto = true; fa.fanMode = FAN_MODE_AUTO;
             if (host.apply(fa, nullptr, SERVICE_APPLY_ORIGIN_GUI, false).status != SERVICE_STATUS_OK ||
                 !host.ctl.stateUncertain)
-                return 16037;
+                return 21037;
             // Second suspend/resume MUST still refuse to resurrect untouched domains.
             const int wBefore = host.world.gpus[0].totalHardwareWrites;
             host.world.suspend_for(30000ull, 30, true);
@@ -987,10 +987,10 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
             if (r2.status == SERVICE_STATUS_OK ||
                 host.world.gpus[0].totalHardwareWrites != wBefore ||
                 host.world.gpus[0].powerLimitMw != stockPwr)
-                return 16038;
+                return 21038;
             // Crash+restart MUST preserve uncertainty across the partial fan-only Auto commit.
             host.stop_daemon(false);
-            if (!host.start_daemon() || !host.ctl.stateUncertain) return 16039;
+            if (!host.start_daemon() || !host.ctl.stateUncertain) return 21039;
             host.stop_daemon(true);
         }
     }
@@ -1002,21 +1002,21 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
             const int initOff = resSign ? 45 : -45;
             host.reset_all();
             host.world.add_gpu(gc_sim::make_turing_tu102_profile(1), 50, 25);
-            if (!host.start_daemon()) return 16040;
+            if (!host.start_daemon()) return 21040;
             DesiredSettings sInit = make_base_desired();
             sInit.hasGpuOffset = true; sInit.gpuOffsetMHz = initOff; sInit.gpuOffsetExcludeLowCount = 3;
             if (host.apply(sInit, nullptr, SERVICE_APPLY_ORIGIN_GUI, true).status != SERVICE_STATUS_OK)
-                return 16040;
+                return 21040;
             host.stop_daemon(false);
             char rmErr[128] = {};
-            if (!linux_daemon_state_remove(GC_DAEMON_STATE_FILE, rmErr, sizeof(rmErr))) return 16040;
-            if (!host.start_daemon() || host.ctl.hasActiveDesired) return 16040;
+            if (!linux_daemon_state_remove(GC_DAEMON_STATE_FILE, rmErr, sizeof(rmErr))) return 21040;
+            if (!host.start_daemon() || host.ctl.hasActiveDesired) return 21040;
             DesiredSettings s90 = make_base_desired();
             s90.hasGpuOffset = true; s90.gpuOffsetMHz = 90; s90.gpuOffsetExcludeLowCount = 20;
             if (host.apply(s90, nullptr, SERVICE_APPLY_ORIGIN_GUI, false).status != SERVICE_STATUS_OK ||
                 vf_graphics_offset_khz(host.world.gpus[0].profile.backend,
                                        host.world.gpus[0].rawControlDelta[12]) != initOff * 1000)
-                return 16041;
+                return 21041;
             for (int uOff : {66, -30}) {
                 const int wBefore = host.world.gpus[0].totalHardwareWrites;
                 DesiredSettings uni = make_base_desired();
@@ -1026,7 +1026,7 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
                     host.world.gpus[0].totalHardwareWrites != wBefore ||
                     vf_graphics_offset_khz(host.world.gpus[0].profile.backend,
                                            host.world.gpus[0].rawControlDelta[12]) != initOff * 1000)
-                    return 16042;
+                    return 21042;
             }
             // Explicit resetOc=true succeeds and replaces the unowned residual.
             DesiredSettings uniRst = make_base_desired();
@@ -1035,17 +1035,17 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
                 host.world.gpus[0].active_scalar_gpu_offset_mhz() != 66 ||
                 vf_graphics_offset_khz(host.world.gpus[0].profile.backend,
                                        host.world.gpus[0].rawControlDelta[12]) != 0)
-                return 16043;
+                return 21043;
             host.stop_daemon(true);
         }
         // Selective prior intent (excl=22) over live scalar (+40) must refuse non-resetting selective.
         host.reset_all();
         host.world.add_gpu(gc_sim::make_unsupported_future_profile(1), 46, 25);
-        if (!host.start_daemon()) return 16044;
+        if (!host.start_daemon()) return 21044;
         DesiredSettings s22 = make_base_desired();
         s22.hasGpuOffset = true; s22.gpuOffsetMHz = 30; s22.gpuOffsetExcludeLowCount = 22;
         if (host.apply(s22, nullptr, SERVICE_APPLY_ORIGIN_GUI, true).status != SERVICE_STATUS_OK)
-            return 16044;
+            return 21044;
         host.world.gpus[0].scalarGpuOffsetP0MHz = 40;
         const int wBeforeS = host.world.gpus[0].totalHardwareWrites;
         DesiredSettings s28 = make_base_desired();
@@ -1054,7 +1054,7 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
         if (rs.status == SERVICE_STATUS_OK ||
             host.world.gpus[0].totalHardwareWrites != wBeforeS ||
             host.world.gpus[0].active_scalar_gpu_offset_mhz() != 40)
-            return 16044;
+            return 21044;
         host.stop_daemon(true);
     }
 
@@ -1066,10 +1066,10 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
         // setFanControlPolicy(AUTO) fails while fan 1 is readable Auto.
         host.reset_all();
         host.world.add_gpu(gc_sim::make_lovelace_ad102_profile(1), 48, 25);
-        if (!host.start_daemon()) return 16045;
+        if (!host.start_daemon()) return 21045;
         DesiredSettings f35 = make_base_desired();
         f35.hasFan = true; f35.fanMode = FAN_MODE_FIXED; f35.fanPercent = 35;
-        if (host.apply(f35).status != SERVICE_STATUS_OK) return 16045;
+        if (host.apply(f35).status != SERVICE_STATUS_OK) return 21045;
         auto& fs = host.world.faultScheduler;
         fs.clear_rules();
         fs.add_api_fault("nvmlDeviceGetFanControlPolicy_v2",
@@ -1083,7 +1083,7 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
         if (okA || repA.outcome != FAN_HANDBACK_OUTCOME_EMERGENCY_COOLING ||
             repA.assumedAutoCount != 0 ||
             host.world.gpus[0].fans[0].targetDutyPct != 100)
-            return 16045;
+            return 21045;
         // Emergency duty also failing surfaces auto-setter-conflict explicitly.
         host.world.gpus[0].fans[0].targetDutyPct = 35;
         fs.clear_rules();
@@ -1100,15 +1100,15 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
         if (okA2 || repA2.outcome != FAN_HANDBACK_OUTCOME_PARTIAL ||
             repA2.assumedAutoCount != 0 ||
             std::strstr(repA2.summary, "auto-setter-conflict") == nullptr)
-            return 16045;
+            return 21045;
         host.stop_daemon(true);
 
         // Case B: pass-1 Auto OK -> policy read fails -> emergency SILENT_NOOP ->
         // recovery Auto fails -> one bounded final emergency retry secures 100%.
         host.reset_all();
         host.world.add_gpu(gc_sim::make_turing_tu102_profile(1), 50, 25);
-        if (!host.start_daemon()) return 16046;
-        if (host.apply(f35).status != SERVICE_STATUS_OK) return 16046;
+        if (!host.start_daemon()) return 21046;
+        if (host.apply(f35).status != SERVICE_STATUS_OK) return 21046;
         auto& fsB = host.world.faultScheduler;
         fsB.clear_rules();
         fsB.add_api_fault("nvmlDeviceGetFanControlPolicy_v2",
@@ -1125,18 +1125,18 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
             repB.recoveryAutoAttemptedCount != 1 ||
             repB.recoveryEmergencyAttemptedCount != 1 ||
             host.world.gpus[0].fans[0].targetDutyPct != 100)
-            return 16046;
+            return 21046;
         host.stop_daemon(true);
 
         // Finding 9.4: intermittent sensor failure, external policy tamper,
         // and fan curve recovery under rising thermal load.
         host.reset_all();
         host.world.add_gpu(gc_sim::make_lovelace_ad102_profile(1), 46, 25);
-        if (!host.start_daemon()) return 16047;
+        if (!host.start_daemon()) return 21047;
         DesiredSettings fc = make_base_desired();
         fc.hasFan = true; fc.fanMode = FAN_MODE_CURVE;
         fc.fanCurve = make_safe_fan_curve(false, 3, 6);
-        if (host.apply(fc).status != SERVICE_STATUS_OK) return 16047;
+        if (host.apply(fc).status != SERVICE_STATUS_OK) return 21047;
         auto& g9 = host.world.gpus[0];
         g9.set_workload(240, 95, 75);
         g9.tempReadFails = true;
@@ -1146,7 +1146,7 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
         // External controller forces fan 0 back to Auto; worker restores curve control.
         g9.fans[0].policy = NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW;
         host.step_time(6000ull);
-        if (g9.effective_temp_c() > 90) return 16047;
+        if (g9.effective_temp_c() > 90) return 21047;
         gc_sim::SimViolation v9{};
         if (!host.verify_oracles(0, 92, "lnx-f94-fan-runtime", v9)) return v9.code;
         host.stop_daemon(true);
@@ -1189,7 +1189,7 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
         // 1. selective_gpu_excl10
         host.reset_all();
         host.world.add_gpu(gc_sim::make_turing_tu102_profile(1), 50, 25);
-        if (!host.start_daemon()) return 15924;
+        if (!host.start_daemon()) return 20924;
         DesiredSettings sel = make_base_desired();
         sel.hasGpuOffset = true; sel.gpuOffsetMHz = 90; sel.gpuOffsetExcludeLowCount = 10;
         ServiceResponse r = host.apply(sel, nullptr, SERVICE_APPLY_ORIGIN_GUI, true);
@@ -1207,7 +1207,7 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
         // 3. mem_preserves_fan
         host.reset_all();
         host.world.add_gpu(gc_sim::make_lovelace_ad102_profile(1), 48, 25);
-        if (!host.start_daemon()) return 15924;
+        if (!host.start_daemon()) return 20924;
         DesiredSettings f60 = make_base_desired();
         f60.hasFan = true; f60.fanMode = FAN_MODE_FIXED; f60.fanPercent = 60;
         (void)host.apply(f60);
@@ -1228,7 +1228,7 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
         // 5. flatten_to_hard_pin
         host.reset_all();
         host.world.add_gpu(gc_sim::make_lovelace_ad102_profile(1), 48, 25);
-        if (!host.start_daemon()) return 15924;
+        if (!host.start_daemon()) return 20924;
         ServiceResponse s0 = host.get_snapshot();
         DesiredSettings fl = make_base_desired();
         fl.hasLock = true; fl.lockMode = LOCK_MODE_FLATTEN; fl.lockCi = 60;
@@ -1243,7 +1243,7 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
         // 5b. flatten_scalar_uniform (Turing FLATTEN@55 -> +20 MHz uniform non-reset)
         host.reset_all();
         host.world.add_gpu(gc_sim::make_turing_tu102_profile(1), 50, 25);
-        if (!host.start_daemon()) return 15924;
+        if (!host.start_daemon()) return 20924;
         DesiredSettings flt = make_base_desired();
         flt.hasLock = true; flt.lockMode = LOCK_MODE_FLATTEN; flt.lockCi = 55;
         flt.lockMHz = host.world.gpus[0].profile.stockBaseKHz[55] / 1000u + 45u;
@@ -1258,7 +1258,7 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
         // 6. emergency_handback_3fan (capture fresh r from host.apply(f35)!)
         host.reset_all();
         host.world.add_gpu(gc_sim::make_lovelace_ad102_profile(1), 48, 25);
-        if (!host.start_daemon()) return 15924;
+        if (!host.start_daemon()) return 20924;
         DesiredSettings f35 = make_base_desired();
         f35.hasFan = true; f35.fanMode = FAN_MODE_FIXED; f35.fanPercent = 35;
         r = host.apply(f35);
@@ -1290,7 +1290,7 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
         host.reset_all();
         host.world.add_gpu(gc_sim::make_lovelace_ad102_profile(1), 48, 25);
         host.world.add_gpu(gc_sim::make_pascal_gp102_profile(7), 44, 25);
-        if (!host.start_daemon()) return 15924;
+        if (!host.start_daemon()) return 20924;
         ServiceResponse ms = host.get_snapshot();
         r = host.apply(f60, &ms.snapshot.adapters[0]);
         emit_diff("multi_gpu_isolation", host.world.gpus[0],
@@ -1301,7 +1301,7 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
         // 9. failed_apply_rollback
         host.reset_all();
         host.world.add_gpu(gc_sim::make_lovelace_ad102_profile(1), 48, 25);
-        if (!host.start_daemon()) return 15924;
+        if (!host.start_daemon()) return 20924;
         DesiredSettings combo = make_base_desired();
         combo.hasGpuOffset = true; combo.gpuOffsetMHz = 95;
         combo.hasPowerLimit = true; combo.powerLimitPct = 90;
