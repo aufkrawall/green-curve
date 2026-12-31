@@ -262,6 +262,8 @@ Source anchors: `tests/sim_gpu_profiles.h`, `tests/sim_virtual_world.h`,
   or fault often enough. A failing input is shrunk and printed as bytes; `--seq N`
   repeats one, `--wide --replay <file>` the shortened bytes. Known limit: offsets a failed Apply left on idle low points are owned by
   nobody until the next Reset or full profile.
+- **Recorded inputs (`tests/wide_sim_corpus.h`):** shortened campaign inputs that once failed;
+  every campaign and the default fuzz run replay them first. Add new ones there.
 - **Fixed sequences from the campaign**, for both services: `tests/sim_failed_write_scenarios.h`
   (`22120-22125`), `tests/sim_left_out_scenarios.h` (`22130-22140`: points a new setting
   leaves out, the way between two settings, a change that fails half way, a lost write) and
@@ -271,10 +273,11 @@ Source anchors: `tests/sim_gpu_profiles.h`, `tests/sim_virtual_world.h`,
 - **Service loops (`tests/windows_service_loop_scenarios.h`):** the production main, fan and
   lifecycle passes run on virtual time (`main_service_host_passes.h`).
 - **Data races:** `python tools/sim_build.py --sanitize=thread linux_race_fixture` runs the
-  daemon's real threads (`FreeRunning` in `linux_full_sim_harness.h`). Linux only.
+  daemon's real threads (`FreeRunning` in `linux_full_sim_harness.h`). Linux only. Only one CPU count
+  shows some races: repeat it pinned to two or three cores (`taskset`).
 - **Coverage:** `python tools/sim_build.py --coverage` lists line coverage per write-path file
   and the functions no simulation runs. A list to read, not a gate.
-- **Mutations `M79`-`M119` (`tools/sim_extended_mutations.py`):** one per defect found this way.
+- **Mutations `M79`-`M121` (`tools/sim_extended_mutations.py`):** one per defect found this way.
   A new Windows id has to be named in a shard of `sim-extended.yml`.
 - **Two accounts against the installed daemon:** `tools/linux_package_container_inner.sh`
   starts the packaged daemon and asserts socket mode, a served group member, a refused

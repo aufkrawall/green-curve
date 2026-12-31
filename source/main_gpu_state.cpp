@@ -661,6 +661,7 @@ static bool live_selective_gpu_offset_matches_requested_state(int gpuOffsetMHz) 
 // `fromHardware` reports whether the answer is a driver reading or remembered
 // intent.  Two branches deliberately answer with intent so the editor stays
 // populated when detection is ambiguous; protocol v14 must not publish those.
+#include "service_own_offset_on_curve.h"
 static int current_applied_gpu_offset_mhz(bool* fromHardware) {
     if (fromHardware) *fromHardware = g_app.readback.gpuOffset;
     if (!vf_curve_selective_gpu_offset_supported()) {
@@ -701,6 +702,11 @@ static int current_applied_gpu_offset_mhz(bool* fromHardware) {
         g_app.appliedGpuOffsetExcludeLowCount = persistedExcludeLowCount;
         if (fromHardware) *fromHardware = false;  // remembered request
         return persistedOffsetMHz;
+    }
+    if (app_is_service_process() && g_serviceHasActiveDesired &&
+        service_own_offset_is_on_curve(g_serviceActiveDesired, g_app.curve, g_app.freqOffsets)) {
+        g_app.appliedGpuOffsetExcludeLowCount = g_serviceActiveDesired.gpuOffsetExcludeLowCount;
+        return g_app.appliedGpuOffsetMHz = g_serviceActiveDesired.gpuOffsetMHz;
     }
     int detectedSelectiveOffsetMHz = 0, detectedExcludeLowCount = 0;
     if (detect_live_selective_gpu_offset_state(&detectedSelectiveOffsetMHz, nullptr, &detectedExcludeLowCount)) {

@@ -3,6 +3,7 @@
 #include "gpu_core.h"
 #include "platform.h"
 #include "service_scoped_apply_policy.h"
+#include "service_own_offset_on_curve.h"
 #include "service_lifecycle_policy.h"
 #include "linux_curve_targets.h"
 #include <cstring>
@@ -178,5 +179,22 @@ int run_scoped_apply_tests() {
         !hardware.curvePointCaptured[6] || hardware.curvePointCapturedOffsetHz[6] != -20000000) return 8166;
     if (service_release_dropped_points(&old, dropped, true, curve, floor, true, &hardware)) return 8166;
     offsets[6] = 0;
+    // The tail of a lock the request ends goes with it.
+    old.hasLock = true; old.lockMode = LOCK_MODE_FLATTEN; old.lockCi = 6; old.lockMHz = 1500;
+    dropped = {}; dropped.hasCurvePoint[4] = 1; dropped.curvePointMHz[4] = 1500; dropped.lockCi = -1;
+    hardware = dropped;
+    if (service_release_dropped_points(&old, dropped, false, curve, floor, true, &hardware) < 1 ||
+        !hardware.curvePointCaptured[6] || hardware.curvePointCapturedOffsetHz[6]) return 8167;
+    // The own selective offset is recognised where nothing else covers the curve.
+    VFCurvePoint flat[VF_NUM_POINTS] = {};
+    int kHz[VF_NUM_POINTS] = {};
+    for (int ci = 0; ci < 12; ++ci) { flat[ci].freq_kHz = 1000000u; kHz[ci] = ci < 3 ? 0 : ci >= 8 ? 45000 : -22000; }
+    DesiredSettings own{}; own.lockCi = -1; own.hasGpuOffset = true; own.gpuOffsetMHz = -22; own.gpuOffsetExcludeLowCount = 3;
+    for (int ci = 8; ci < 12; ++ci) { own.hasCurvePoint[ci] = 1; own.curvePointMHz[ci] = 1045; }
+    if (!service_own_offset_is_on_curve(own, flat, kHz)) return 8168;
+    for (int ci = 3; ci < 8; ++ci) kHz[ci] = 0;
+    if (service_own_offset_is_on_curve(own, flat, kHz)) return 8168;
+    own.gpuOffsetExcludeLowCount = 0;
+    if (service_own_offset_is_on_curve(own, flat, kHz)) return 8168;
     return 0;
 }

@@ -31,13 +31,18 @@ which they change decides whether a point runs above both settings for a moment.
 - **An offset in the VF table also sits on the low points nobody can set one by one.**
   Settings without that offset clear them (`apply_release_own_floor_offsets()`), or the next
   offset adds up with it.
+- **A lock the request ends takes its flat tail along** (`ownTail` in
+  `service_release_dropped_points()`), or the card stays capped with no lock shown.
+- **The own selective offset is looked up on the points it alone covers**
+  (`service_own_offset_is_on_curve()`) before the curve is searched for one: a run of
+  raised points looks like another offset.
 - **A point without a clock of its own is judged by its offset**
   (`apply_untargeted_points_hold()`): matching clocks elsewhere never excuse it. The exact
   write repeats one failed driver call before it gives up.
 - **A batch in which nothing moved was dropped, not refused**
   (`vf_zero_readbacks_prove_refusal()`), and is repeated; single failed points once more.
 
-Tests `22120-22140`, `8161-8166`; mutations `M90-M119`. Open: whether real drivers ever drop
+Tests `22120-22140`, `8161-8168`; mutations `M90-M121`. Open: whether real drivers ever drop
 or half-apply a VF write as modelled is unverified.
 
 ## Headless multi-generation overdrive verification (2026-12-29)

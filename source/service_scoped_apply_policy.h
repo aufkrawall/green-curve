@@ -407,7 +407,7 @@ static inline bool service_build_scoped_apply_plan(const DesiredSettings* previo
 }
 
 // A request without a scope that names an offset, a lock or points replaces the
-// owned points.  Those it leaves out must also leave the GPU: each gets the
+// owned points and lock.  Those it leaves out must also leave the GPU: each gets the
 // offset that covers it from now on, or none.  Returns how many were added.
 // `offsetsInDoubtKHz`: a failed Apply may have left offsets no saved setting
 // names, so for a request that replaces everything each one found counts as owned.
@@ -433,7 +433,10 @@ static inline int service_release_dropped_points(const DesiredSettings* active, 
     for (int ci = 0; ci < VF_NUM_POINTS; ++ci) {
         const int pointOrdinal = ordinal;
         if (ci < floor.graphicsEnd && curve[ci].freq_kHz) ++ordinal;
-        const bool was = (active && unscoped && desired_curve_point_present(active, ci)) ||
+        // Without a scope the lock ends, too, and its tail with it.
+        const bool ownTail = active && active->hasLock && active->lockMode != LOCK_MODE_NONE &&
+            active->lockCi >= 0 && ci >= active->lockCi;
+        const bool was = (active && unscoped && (desired_curve_point_present(active, ci) || ownTail)) ||
             (offsetsInDoubtKHz && offsetsInDoubtKHz[ci] != 0);
         if (!was || desired_curve_point_present(&request, ci) || request.curvePointCaptured[ci] ||
             vf_point_target_status(floor, curve, ci) != VF_POINT_TARGET_OK) continue;

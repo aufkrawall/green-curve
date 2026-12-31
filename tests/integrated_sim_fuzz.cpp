@@ -918,6 +918,7 @@ static void generate_seq_bytes(unsigned int baseSeed, int seqIdx, uint8_t buf[32
     }
 }
 
+#include "wide_sim_corpus.h"
 #include "wide_sim_fuzz.h"
 
 static int run_wide_input(const uint8_t* data, size_t size, WideStats* stats = nullptr, bool trace = false) {
@@ -925,11 +926,23 @@ static int run_wide_input(const uint8_t* data, size_t size, WideStats* stats = n
 }
 
 // --wide: its own campaign, 64 bytes a sequence.
+static int run_wide_corpus() {
+    for (const WideCorpusInput& input : kWideCorpus) {
+        const int rc = run_wide_input(input.bytes, input.size);
+        if (!rc) continue;
+        std::fprintf(stderr, "integrated_sim_fuzz: the recorded input '%s' failed again (rc=%d)\n", input.name, rc);
+        return 1;
+    }
+    std::printf("integrated_sim_fuzz: %d recorded two-GPU inputs passed\n", (int)(sizeof(kWideCorpus) / sizeof(kWideCorpus[0])));
+    return 0;
+}
+
 static int run_wide_campaign(unsigned int seed, int start, int count, int single, bool keepGoing) {
     if (!shrinker_works()) {
         std::fprintf(stderr, "integrated_sim_fuzz: the shrinker does not find the shortest input\n");
         return 1;
     }
+    if (single < 0 && start == 0 && run_wide_corpus() != 0) return 1;
     WideStats stats{};
     int failures = 0;
     for (int s = single >= 0 ? single : start; s < (single >= 0 ? single + 1 : start + count); ++s) {
@@ -1159,6 +1172,7 @@ int main(int argc, char** argv) {
     };
     FuzzCampaignStats stats{};
     int failures = 0;
+    if (run_wide_corpus() != 0) return 1;
     if (const int rc = run_baseline_reset_controls()) {
         std::fprintf(stderr, "integrated_sim_fuzz: baseline-reset control failed rc=%d\n", rc);
         return 1;

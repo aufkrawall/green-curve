@@ -45,6 +45,7 @@ public:
             for (unsigned int nth = 1; nth <= 3; ++nth)
                 for (const unsigned int count : {2u, 40u})
                     if (const int rc = lost_write_is_noticed(profile, nth, count)) return rc;
+            if (const int rc = points_end_the_flat_tail(profile)) return rc;
             for (unsigned int nth = 1; nth <= 5; ++nth)
                 if (const int rc = lost_offset_is_noticed(profile, nth)) return rc;
             for (unsigned int nth = 1; nth <= 3; ++nth)
@@ -322,6 +323,18 @@ private:
             SimViolation v{};
             if (!watched(&next, r, v)) return fail(8, v.detail, r);
         }
+        return 0;
+    }
+
+    // Points without a scope and without a lock end the flat tail: on the card, too.
+    int points_end_the_flat_tail(const SimGpuProfile& profile) {
+        if (!begin(profile)) return code;
+        ServiceResponse r = ops.apply(host, with_points(flattened(base), 0));
+        if (r.status != SERVICE_STATUS_OK) return 0;  // needs a lock control
+        r = ops.apply(host, with_points(base, 0));
+        if (r.status != SERVICE_STATUS_OK) return fail(1, "points after a flat tail were refused", r);
+        if (r.desired.hasLock && r.desired.lockMode != LOCK_MODE_NONE) return 0;
+        if (wrong_point(0, 0, r) >= 0) return fail(1, "the flat tail stayed on the card without a lock", r);
         return 0;
     }
 
