@@ -1044,15 +1044,39 @@ def _workflow_runner_errors(path, text):
     return errors
 
 
+def _campaign_workflow_errors(path, text):
+    """The scheduled campaign runs unattended: bounded, and never an unchecked compiler.
+
+    --fetch-toolchain only downloads archives; a job that relies on it finds no
+    compiler on a cold cache and runs whatever the cache holds on a warm one.
+    The composite action unpacks and verifies.
+    """
+    errors = []
+    for job in re.split(r"(?m)^  (?=[\w-]+:\n)", text.split("\njobs:\n", 1)[-1])[1:]:
+        name = job.split(":", 1)[0]
+        if "    timeout-minutes: " not in job:
+            errors.append(f"{path}: job {name} has no timeout-minutes")
+        if job.count("actions/checkout@") != job.count("persist-credentials: false"):
+            errors.append(f"{path}: job {name} keeps the checkout token")
+        if "runs-on: windows" in job and "uses: ./.github/actions/windows-toolchain\n" not in job:
+            errors.append(f"{path}: job {name} does not provision a verified toolchain")
+    for forbidden in ("--fetch-toolchain", "actions/cache@"):
+        if forbidden in text:
+            errors.append(f"{path}: {forbidden} does not provide a verified compiler")
+    return errors
+
+
 def check_workflow_structure(ctx):
     """Keep the security/test merge workflows loadable."""
     all_errors = []
-    for name in ("ci.yml", "release.yml", "freshness.yml"):
+    for name in ("ci.yml", "release.yml", "freshness.yml", "sim-extended.yml"):
         path = os.path.join(ctx.SCRIPT_DIR, ".github", "workflows", name)
         with open(path, "r", encoding="utf-8") as handle:
             workflow_text = handle.read()
         all_errors.extend(_workflow_structure_errors(path, workflow_text))
         all_errors.extend(_workflow_runner_errors(path, workflow_text))
+        if name == "sim-extended.yml":
+            all_errors.extend(_campaign_workflow_errors(path, workflow_text))
     # The freshness reminder: a daily, read-only, secret-free check whose
     # failure is the maintainer's prompt to renew (tools/freshness_watch.py).
     freshness_path = os.path.join(ctx.SCRIPT_DIR, ".github", "workflows", "freshness.yml")

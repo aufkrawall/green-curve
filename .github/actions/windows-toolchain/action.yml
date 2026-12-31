@@ -1,6 +1,13 @@
 name: Windows toolchain
 description: Python, the pinned toolchains and the LLVM that the Visual Studio 2026 STL needs.
 
+inputs:
+  msvc:
+    description: >-
+      "false" leaves out the upstream LLVM for the MSVC-ABI build.  Enough for the
+      simulations, which only use the pinned llvm-mingw.
+    default: "true"
+
 runs:
   using: composite
   steps:
@@ -13,6 +20,7 @@ runs:
     # toolchains against the pinned digests. The separate upstream LLVM
     # archive is verified before extraction on every run.
     - name: Cache toolchains
+      if: inputs.msvc == 'true'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
       with:
         path: |
@@ -22,7 +30,18 @@ runs:
           build-tmp/ci-msvc-llvm/LLVM-22.1.8-win64.exe
         key: toolchain-windows-${{ hashFiles('build.py', 'compilers/*/manifest.json', '.github/actions/windows-toolchain/action.yml') }}
         restore-keys: toolchain-windows-
+    - name: Cache release toolchains
+      if: inputs.msvc != 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+      with:
+        path: |
+          llvm-mingw
+          zig
+          seven-zip
+        key: toolchain-sim-windows-${{ hashFiles('build.py', 'compilers/*/manifest.json', '.github/actions/windows-toolchain/action.yml') }}
+        restore-keys: toolchain-sim-windows-
     - name: Provision LLVM for the Visual Studio 2026 STL
+      if: inputs.msvc == 'true'
       shell: pwsh
       run: |
         $archive = 'build-tmp/ci-msvc-llvm/LLVM-22.1.8-win64.exe'
@@ -42,6 +61,13 @@ runs:
         & $sevenZip x $archive "-o$root" -y 'bin\clang-cl.exe' 'bin\lld-link.exe' 'bin\llvm-pdbutil.exe' 'lib\clang' | Out-Null
         if ($LASTEXITCODE -ne 0) { throw 'LLVM extraction failed' }
         "GREENCURVE_MSVC_LLVM_BIN=$(Join-Path $root 'bin')" >> $env:GITHUB_ENV
+    # Unpacks what is missing and checks every binary, cached or not, against the
+    # pinned digests before anything runs it.
     - name: Verify the pinned toolchain
+      if: inputs.msvc == 'true'
       shell: pwsh
       run: python build.py --verify-toolchain
+    - name: Verify the pinned release toolchain
+      if: inputs.msvc != 'true'
+      shell: pwsh
+      run: python build.py --verify-toolchain --toolchain llvm-mingw --target windows

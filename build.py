@@ -5149,6 +5149,7 @@ def check_toolchain_pinning(build_script):
         forbid_text(release_workflow, "Stable release built manually from commit",
                     "release notes lead with human-facing changes, not build metadata")
     problems = toolchain.unpinned_actions([release_workflow, os.path.join(workflows, "ci.yml"),
+                                           os.path.join(workflows, "sim-extended.yml"),
                                            os.path.join(SCRIPT_DIR, ".github", "actions", "windows-toolchain", "action.yml")])
     if problems:
         print("Regression source check FAILED: GitHub Actions must be pinned to "

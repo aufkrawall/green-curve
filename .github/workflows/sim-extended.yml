@@ -17,6 +17,7 @@ on:
 jobs:
   linux-extended:
     runs-on: ubuntu-24.04
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -27,7 +28,7 @@ jobs:
           python-version: '3.12.10'
       - name: Build and run Linux extended random walk (160x400)
         run: GC_SIM_EXTENDED=1 GC_SIM_STEPS=400 GC_SIM_PROGRESS=1 python tools/sim_build.py linux_full_sim_fixture
-      - name: Run Linux integrated production-path fuzzer (multi-seed 45,000 sequences)
+      - name: Run Linux integrated production-path fuzzer (multi-seed 65,000 sequences)
         run: >-
           python tools/sim_build.py integrated_sim_fuzz
           -- --seed 0xC0FFEE42 --count 15000
@@ -52,23 +53,15 @@ jobs:
           - {start: 81, end: 120}
           - {start: 121, end: 160}
     runs-on: windows-2025-vs2026
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
         with:
-          python-version: '3.12.10'
-      - name: Cache toolchains
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+          persist-credentials: false
+      - name: Set up the pinned toolchain
+        uses: ./.github/actions/windows-toolchain
         with:
-          path: |
-            llvm-mingw
-            zig
-            seven-zip
-          key: toolchain-windows-${{ hashFiles('build.py', 'compilers/*/manifest.json', '.github/workflows/ci.yml') }}
-          restore-keys: toolchain-windows-
-      - name: Fetch pinned toolchain if absent
-        run: python build.py --fetch-toolchain
+          msvc: "false"
       - name: Run sharded Windows extended random walk
         env:
           GC_SIM_EXTENDED: "1"
@@ -100,21 +93,12 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
         with:
-          python-version: '3.12.10'
-      - name: Cache toolchains
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+          persist-credentials: false
+      - name: Set up the pinned toolchain
+        uses: ./.github/actions/windows-toolchain
         with:
-          path: |
-            llvm-mingw
-            zig
-            seven-zip
-          key: toolchain-windows-${{ hashFiles('build.py', 'compilers/*/manifest.json', '.github/workflows/ci.yml') }}
-          restore-keys: toolchain-windows-
-      - name: Fetch pinned toolchain if absent
-        run: python build.py --fetch-toolchain
+          msvc: "false"
       - name: Run Windows integrated production-path fuzzer (1,200 sequences)
         run: >-
           python tools/sim_build.py integrated_sim_fuzz -- --seed ${{ matrix.shard.seed }}
@@ -137,22 +121,14 @@ jobs:
           - {name: recovery, only: "M49,M50,M51,M52,M60,M61,M62,M63,M64,M65,M66"}
           - {name: handback, only: "M122,M123,M124,M125,M126,M127"}
     runs-on: windows-2025-vs2026
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
         with:
-          python-version: '3.12.10'
-      - name: Cache toolchains
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+          persist-credentials: false
+      - name: Set up the pinned toolchain
+        uses: ./.github/actions/windows-toolchain
         with:
-          path: |
-            llvm-mingw
-            zig
-            seven-zip
-          key: toolchain-windows-${{ hashFiles('build.py', 'compilers/*/manifest.json', '.github/workflows/ci.yml') }}
-          restore-keys: toolchain-windows-
-      - name: Fetch pinned toolchain if absent
-        run: python build.py --fetch-toolchain
+          msvc: "false"
       - name: Run full Windows mutation campaign (${{ matrix.shard.name }})
         run: python tools/sim_mutation_check.py --platform=win --timeout=600 --only=${{ matrix.shard.only }}
