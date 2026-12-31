@@ -60,6 +60,15 @@ static inline const char* fan_recovery_refusal_text(FanRecoveryVerdict verdict =
            " setting explicitly, select Auto, or Reset. Nothing was changed.";
 }
 
+// The ownership a held fan has: the emergency duty, never the setting that failed.
+static inline void fan_intent_hold_emergency(DesiredSettings* desired, int emergencyPercent) {
+    if (!desired) return;
+    desired->hasFan = true;
+    desired->fanAuto = false;
+    desired->fanMode = FAN_MODE_FIXED;
+    desired->fanPercent = emergencyPercent;
+}
+
 // Leaves the request or intent without any fan claim.
 static inline void fan_intent_strip(DesiredSettings* desired) {
     if (!desired) return;

@@ -34,6 +34,7 @@ struct VirtualFanState {
     bool autoRefused = false;         // setDefaultFanSpeed / auto policy returns error
     bool policyReadFails = false;     // getFanControlPolicy returns operational error
     bool policyReadUnsupported = false;
+    bool policyWriteUnsupported = false;  // the entry point exists, the GPU has no fan policy
     bool targetReadUnsupported = false;
     bool rpmUnsupported = false;
     bool spinUpLagNextRead = false;   // measured reads 0 on first read after manual write
@@ -203,7 +204,7 @@ struct VirtualGpuDevice {
         windowPeakTempMilliC = gpuTempMilliC;
         for (unsigned int i = 0; i < MAX_GPU_FANS; ++i) {
             fans[i] = VirtualFanState{};
-            fans[i].policyReadUnsupported = !prof.supportsFanPolicyApi;
+            fans[i].policyReadUnsupported = fans[i].policyWriteUnsupported = !prof.supportsFanPolicyApi;
             fans[i].targetReadUnsupported = !prof.supportsFanTargetApi;
             fans[i].rpmUnsupported = !prof.supportsFanRpmApi;
         }

@@ -209,7 +209,7 @@ if (!service_route_admits(request, response)) {
             unlock_service_runtime();
             break;
         }
-        const bool fanHoldCarried = service_fan_hold_carry_locked(&request->desired);
+        const bool fanHoldKept = service_fan_hold_kept_locked(request->desired);
         if (request->expectedControlFingerprint) {
             if (!service_prepare_requested_gpu(request, false, result, sizeof(result)) ||
                 !service_control_preconditions_match_locked(request, result, sizeof(result))) {
@@ -293,8 +293,9 @@ if (!service_route_admits(request, response)) {
                     request, &profileSource, &profileSlot));
         DesiredSettings hardwareRequest = request->desired;
         if (replaceActiveIntent) {
+            DesiredSettings withoutHeldFan = {};
             service_build_profile_transition_request(
-                hadPreviousIntent ? &g_serviceActiveDesired : nullptr,
+                service_intent_without_held_fan(fanHoldKept, &withoutHeldFan),
                 &request->desired, &hardwareRequest);
         }
         if (ok) {
@@ -332,7 +333,7 @@ if (!service_route_admits(request, response)) {
             result, sizeof(result), &writeAttempted,
             replaceActiveIntent,
             replaceActiveIntent ? &request->desired : nullptr,
-            &applySeverity, false, fanHoldCarried);
+            &applySeverity, false, fanHoldKept);
         if (!writeAttempted && hadPreviousIntent) {
             service_refresh_selected_gpu_notification_best_effort(
                 &previousRestoreTarget,

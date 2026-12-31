@@ -74,8 +74,8 @@ CLIENT_MUTATIONS = (
      "desc": "The service restarts a dormant manual fan during the emergency duty"},
     {"id": "M50_win_hold_not_carried", "suite": "win_sim", "expect": ("17403", "17404", "17407"),
      "file": "source/main_service_fan_fault.cpp",
-     "old": "    if (!hold || desired->hasFan) return false;",
-     "new": "    if (true || !hold || desired->hasFan) return false;",
+     "old": "    if (!hold || desired.hasFan) return false;",
+     "new": "    if (true || !hold || desired.hasFan) return false;",
      "desc": "An Apply without a fan ends the emergency duty"},
     {"id": "M51_win_stale_offset_reading", "suite": "win_sim", "expect": ("17421", "17422", "17463"),
      "file": "source/main_service_apply_runtime.cpp",
@@ -115,9 +115,9 @@ CLIENT_MUTATIONS = (
      "desc": "A fan is reported as held although the driver controls it again"},
     {"id": "M66_win_hold_carry_leaks", "suite": "win_sim", "expect": ("17443", "17493"),
      "file": "source/main_service_pipe_switch.cpp",
-     "old": "        const bool fanHoldCarried = service_fan_hold_carry_locked(&request->desired);",
-     "new": "        static bool fanHoldCarried = false;\n"
-            "        if (service_fan_hold_carry_locked(&request->desired)) fanHoldCarried = true;",
+     "old": "        const bool fanHoldKept = service_fan_hold_kept_locked(request->desired);",
+     "new": "        static bool fanHoldKept = false;\n"
+            "        if (service_fan_hold_kept_locked(request->desired)) fanHoldKept = true;",
      "desc": "Whether one Apply keeps a held fan leaks into the next one"},
     {"id": "M67_gui_restores_old_draft", "suite": "win_gui", "parts": TWO_WINDOWS, "expect": _part(TWO_WINDOWS),
      "file": "source/gui_draft_rebase.h",

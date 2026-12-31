@@ -362,9 +362,6 @@ static bool daemon_fan_reconcile_driver_auto(LinuxGpuController& ctl, const char
     }
     ctl.fanRecoveryHold = false;
     linux_daemon_clear_stale_handback_fault(ctl);
-    // A stall stays reported, but no longer as a fan nobody took back.
-    if (fan_recovery_hold_published(ctl.fanFault))
-        ctl.fanFault.handback = SERVICE_FAN_HANDBACK_DRIVER_AUTO;
     const gc_u32 before = linux_daemon_unverified_domains(ctl);
     ctl.uncertainDomains &= ~fanBit;
     ctl.lifecycleLostDomains &= ~fanBit;
@@ -404,28 +401,30 @@ static void daemon_enter_uncertain_state(LinuxGpuController& ctl, const char* re
 // forced the emergency duty if that failed), so this records the uncertainty
 // without writing the fan again.  A fan the driver took back is no longer
 // owned; one it refused keeps the marker for the next start's handback.
-
 static void daemon_enter_uncertain_after_fan_lockout(LinuxGpuController& ctl, const char* reason,
-                                                     bool autoOk) {
+                                                     bool autoOk, gc_u32 alsoUnconfirmed = 0) {
     const char* why = reason && reason[0] ? reason : "unspecified";
-    if (!ctl.stateUncertain)
-        dlog("daemon state: entering uncertain state (%s)\n", why);
-    ctl.uncertainDomains |= linux_daemon_owned_domains_mask(ctl) |
-                            (gc_u32)SERVICE_MUTATION_DOMAIN_FAN | ctl.lifecycleLostDomains;
+    const gc_u32 before = ctl.uncertainDomains;
+    // The lockout wrote the fan and nothing else: clocks and power are as
+    // confirmed as they were before it, unless the caller knows better.
+    ctl.uncertainDomains |= (gc_u32)SERVICE_MUTATION_DOMAIN_FAN | ctl.lifecycleLostDomains | alsoUnconfirmed;
+    dlog("daemon state: %s uncertain state (%s); unconfirmed 0x%x -> 0x%x\n",
+         ctl.stateUncertain ? "extending the" : "entering", why, (unsigned)before,
+         (unsigned)ctl.uncertainDomains);
     ctl.lifecycleLostDomains = 0;
     ctl.stateUncertain = true;
     ++ctl.uncertainSerial;
-    if (!ctl.fanOwnershipMarkerCommitted) return;
+    // Whether the fan is held does not depend on the record of it: that one can
+    // be missing after an I/O error.
+    ctl.fanRecoveryHold = !autoOk;
     if (autoOk) {
-        daemon_fan_ownership_retire(ctl, why);
+        if (ctl.fanOwnershipMarkerCommitted) daemon_fan_ownership_retire(ctl, why);
         linux_daemon_clear_stale_handback_fault(ctl);
-        ctl.fanRecoveryHold = false;
-    } else {
-        ctl.fanRecoveryHold = true;
-        ctl.fanOwnershipHandbackPending = true;
-        dlog("daemon fan ownership: marker retained (%s); the driver did not "
-             "take the fan back\n", why);
+        return;
     }
+    if (ctl.fanOwnershipMarkerCommitted) ctl.fanOwnershipHandbackPending = true;
+    dlog("daemon fan ownership: marker %s (%s); the driver did not take the fan back\n",
+         ctl.fanOwnershipMarkerCommitted ? "retained" : "MISSING", why);
 }
 
 // Latch the automatic-restore guard with the reason clients show as "run

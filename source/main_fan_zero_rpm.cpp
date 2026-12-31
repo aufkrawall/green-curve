@@ -60,8 +60,7 @@ static bool apply_fan_curve_zero_rpm_tick(const FanCurveConfig* curve,
             startC, stopC);
     }
     if (app_is_service_process()) {
-        populate_control_state(&g_serviceControlState);
-        g_serviceControlStateValid = true;
+        service_publish_control_state();
     }
     sync_fan_ui_from_cached_state(window_should_redraw_fan_controls());
     LeaveCriticalSection(&g_appLock);

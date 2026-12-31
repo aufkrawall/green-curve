@@ -35,22 +35,15 @@ static FanRuntimeOutcome daemon_fixed_fan_maintain(LinuxGpuController& ctl, cons
     return ok ? FAN_RUNTIME_OUTCOME_SUCCESS : FAN_RUNTIME_OUTCOME_WRITE_FAILED;
 }
 
-static void daemon_fan_fault_clear(LinuxGpuController& ctl, const char* why) {
-    if (ctl.fanFault.kind == SERVICE_FAN_FAULT_NONE) return;
-    dlog("daemon fan fault: record kind=%u serial=%u cleared by %s\n",
-         (unsigned int)ctl.fanFault.kind, (unsigned int)ctl.fanFault.serial,
-         why ? why : "unspecified");
-    ctl.fanFault = ServiceFanFault{};
-}
+#include "linux_fan_fault_record.h"
 
-// A committed Apply or Reset ends any worker lockout: its failure count and its
-// fault record are history.  Caller holds g_lock.
+// A committed Reset ends any worker lockout: its failure count and its fault
+// record are history.  An Apply settles them with the fan it wrote
+// (daemon_settle_committed_fan).  Caller holds g_lock.
 static void daemon_fan_runtime_note_commit(LinuxGpuController& ctl, const char* why) {
     ctl.fanFailureCount = 0;
     daemon_fan_fault_clear(ctl, why);
 }
-
-#include "linux_fan_fault_record.h"
 
 // The worker gives the fan up: driver automatic control first, maximum cooling
 // when the driver refuses it, an UNCERTAIN record, the v39 fault record, and
@@ -219,7 +212,8 @@ static void daemon_fan_report_unproven(LinuxGpuController& ctl) {
     daemon_fan_ownership_latch_incomplete(ctl, kUnproven);
     daemon_fan_fault_record(ctl, SERVICE_FAN_FAULT_REPEATED_FAILURES, SERVICE_FAN_HANDBACK_FAILED,
                             0, 0, 0, kUnproven);
-    daemon_enter_uncertain_after_fan_lockout(ctl, kUnproven, false);  // marker kept, no write
+    // Marker kept, no write.  Which card carries the other settings is unknown, too.
+    daemon_enter_uncertain_after_fan_lockout(ctl, kUnproven, false, linux_daemon_owned_domains_mask(ctl));
     dlog("daemon: %s; no fan write, ownership retained for Reset\n", kUnproven);
 }
 

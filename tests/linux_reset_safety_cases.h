@@ -287,8 +287,8 @@ static int run_linux_reset_safety_cases(LinuxGpuState& lim) {
     RS_ASSERT(!underManual.success && g_rsMock.fanSpeedCalls == 0, 15893, "manual Apply refuses undercount 1<2");
     cooled = {};
     RS_ASSERT(!lifetime_backend_emergency_fan_handback(&lim, &cooled) && g_rsMock.fanSpeedCalls == 1 &&
-        g_rsMock.fanAutoCalls == 0 && cooled.outcome == FAN_HANDBACK_OUTCOME_EMERGENCY_COOLING,
-        15894, "an undercounted handback cools the visible fan instead of claiming Auto");
+        g_rsMock.fanAutoCalls == 0 && cooled.outcome == FAN_HANDBACK_OUTCOME_PARTIAL,
+        15894, "an undercounted handback cools the visible fan and does not call the other one safe");
     lim.ownedFanCount = lim.persistedOwnedFanCount = 0u; lim.fanOwnershipMarkerActive = false;
 
     // Astra R6 B1: read-only zero-valued P0 (no setClockOffsets) must NOT block Reset of writable GLOBAL.

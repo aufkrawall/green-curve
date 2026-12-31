@@ -724,7 +724,7 @@ static LinuxAutoRestoreOutcome daemon_automatic_restore_write(LinuxGpuController
     ctl.uncertainDomains = 0;
     ctl.lifecycleLostDomains = 0;
     ctl.fanFailureCount = 0;
-    daemon_settle_committed_fan(ctl, hardware, committed, "automatic restore");
+    daemon_settle_committed_fan(ctl, hardware, committed, "automatic restore", false);
     if (!hasOwned && keepRecovery)
         daemon_enter_uncertain_state(ctl, "unreleased recovery coverage remains");
     wake_fan_runtime(ctl);

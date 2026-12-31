@@ -32,7 +32,7 @@ static bool service_apply_desired_settings(const DesiredSettings* desired, bool 
     bool replaceActiveIntent,
     const DesiredSettings* replacementIntent,
     gc_u32* outcomeSeverityOut,
-    bool standbyStashReplay, bool fanHoldCarried) {
+    bool standbyStashReplay, bool fanHoldKept) {
     if (writeAttemptedOut) *writeAttemptedOut = false;
     // Same rule as the backend: every early return here is a refusal.
     if (outcomeSeverityOut)
@@ -58,6 +58,11 @@ static bool service_apply_desired_settings(const DesiredSettings* desired, bool 
         set_last_apply_phase("service apply: hardware initialize failed");
         return false;
     }
+    service_read_controls_after_loss("before an Apply");
+    // A held fan is not part of what this request changes.  Ownership of its
+    // emergency duty is put back once the write is done.
+    DesiredSettings withoutHeldFan = {};
+    const DesiredSettings* basis = service_intent_without_held_fan(fanHoldKept, &withoutHeldFan);
     // After initialization, so the probe bits describe this GPU: a cold
     // service must not drop a field its surface is about to offer.
     DesiredSettings sanitizedRequest = *desired;
@@ -87,8 +92,7 @@ static bool service_apply_desired_settings(const DesiredSettings* desired, bool 
     }
     sanitizedRequest = *desired;
     const gc_u32 legacyRequestScope = sanitizedRequest.applicationScope;
-    const gc_u32 legacyKept = service_upgrade_legacy_scalar_scope(
-        g_serviceHasActiveDesired ? &g_serviceActiveDesired : nullptr,
+    const gc_u32 legacyKept = service_upgrade_legacy_scalar_scope(basis,
         &sanitizedRequest, replaceActiveIntent);
     if (legacyRequestScope != sanitizedRequest.applicationScope) {
         debug_log("apply-scope: legacy request upgraded to scope=%lu replacement=%d kept mem=%d power=%d fan=%d"
@@ -99,8 +103,7 @@ static bool service_apply_desired_settings(const DesiredSettings* desired, bool 
             (legacyKept & SERVICE_LEGACY_UPGRADE_KEPT_FAN) ? 1 : 0,
             sanitizedRequest.hasFan ? sanitizedRequest.fanMode : -1);
     }
-    if (!replaceActiveIntent && service_legacy_reset_keeps_offset(
-            g_serviceHasActiveDesired ? &g_serviceActiveDesired : nullptr,
+    if (!replaceActiveIntent && service_legacy_reset_keeps_offset(basis,
             &sanitizedRequest, vf_curve_global_gpu_offset_supported(),
             legacyRequestScope == DESIRED_SCOPE_LEGACY &&
                 sanitizedRequest.applicationScope == DESIRED_SCOPE_REPLACE_PROFILE)) {
@@ -125,8 +128,7 @@ static bool service_apply_desired_settings(const DesiredSettings* desired, bool 
     }
     ServiceScopedApplyPlan scopedPlan{};
     if (desired->applicationScope != DESIRED_SCOPE_LEGACY) {
-        const bool curveWork = service_scoped_graphics_work(
-            g_serviceHasActiveDesired ? &g_serviceActiveDesired : nullptr,
+        const bool curveWork = service_scoped_graphics_work(basis,
             *desired, vf_curve_global_gpu_offset_supported());
         if (curveWork && (!nvapi_read_curve() || !nvapi_read_offsets())) {
             set_message(result, resultSize, "Fresh VF controls are required for scoped Apply");
@@ -134,7 +136,7 @@ static bool service_apply_desired_settings(const DesiredSettings* desired, bool 
         }
         if (curveWork) vf_floor_binding_update(&g_app.vfFloorBinding,
             g_app.curve, g_app.freqOffsets, VF_NUM_POINTS, 0);
-        if (!service_build_scoped_apply_plan(g_serviceHasActiveDesired ? &g_serviceActiveDesired : nullptr,
+        if (!service_build_scoped_apply_plan(basis,
                 *desired, g_app.curve, g_app.vfFloorBinding.floor,
                 vf_curve_global_gpu_offset_supported(), &scopedPlan, result, resultSize)) {
             g_app.lastApplyRefusedAsImpossible = true;
@@ -293,6 +295,7 @@ static bool service_apply_desired_settings(const DesiredSettings* desired, bool 
             mergedActiveDesired.videoClkOffsetKhz = 0;
         }
         mergedActiveDesired.resetOcBeforeApply = false;
+        if (fanHoldKept) fan_intent_hold_emergency(&mergedActiveDesired, FAN_RUNTIME_EMERGENCY_PERCENT);
         GpuAdapterInfo nextActiveGpu = {};
         if (g_app.selectedGpu.valid) {
             nextActiveGpu = g_app.selectedGpu;
@@ -322,8 +325,9 @@ static bool service_apply_desired_settings(const DesiredSettings* desired, bool 
         service_clear_restart_reapply_snapshot();
         // The runtime must now drive exactly what the published intent owns
         // (main_service_fan_intent.cpp); a divergence is repaired and reported.
+        // A held fan has no runtime: its duty was written once, by the handback.
         char fanInvariantNote[384] = {};
-        const ServiceFanIntentEnforcement fanInvariant =
+        const ServiceFanIntentEnforcement fanInvariant = fanHoldKept ? SERVICE_FAN_INTENT_HELD :
             service_enforce_fan_runtime_matches_intent("apply", fanInvariantNote,
                 sizeof(fanInvariantNote));
         if (fanInvariant != SERVICE_FAN_INTENT_HELD) {
@@ -339,7 +343,7 @@ static bool service_apply_desired_settings(const DesiredSettings* desired, bool 
         // A successful Apply that wrote the fan re-established it on purpose:
         // a previous runtime handback is history unless post-Apply invariant
         // repair failed (main_service_fan_fault.cpp).
-        if (fanHoldCarried) {
+        if (fanHoldKept) {
             debug_log("fan fault: hold kept; this Apply did not choose a fan setting\n");
         } else if (fan_fault_should_clear_after_apply(desired && desired->hasFan,
                 fanInvariant == SERVICE_FAN_INTENT_REPAIR_FAILED)) {

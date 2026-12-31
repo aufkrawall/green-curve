@@ -38,9 +38,7 @@ bool linux_backend_emergency_fan_handback(LinuxGpuState* g,
     }
     const nvmlReturn_t countRc = a->getNumFans(g->nvmlDevice, &numFans);
     if (countRc == NVML_SUCCESS) {
-        g->lastKnownFanCount = numFans;
-        g->lastKnownFanCountValid = true;
-        g->lastKnownFanCountGpu = g->selectedGpu;
+        linux_backend_note_fan_count(g, numFans);
     } else if (g->lastKnownFanCountValid && g->lastKnownFanCount > 0 &&
                g->selectedGpu.valid && g->lastKnownFanCountGpu.valid &&
                linux_gpu_identity_matches(&g->lastKnownFanCountGpu, &g->selectedGpu)) {
@@ -77,7 +75,6 @@ bool linux_backend_emergency_fan_handback(LinuxGpuState* g,
                numFans, ownedFloor);
     auto tryAutoEx = [&](unsigned int fan) -> FanHandbackAutoResult {
         FanHandbackAutoResult res = {};
-        if (undercounted) return res;
         nvmlReturn_t defRc = NVML_ERROR_NOT_SUPPORTED;
         nvmlReturn_t polRc = NVML_ERROR_NOT_SUPPORTED;
         if (a->setDefaultFanSpeed) {
@@ -86,10 +83,9 @@ bool linux_backend_emergency_fan_handback(LinuxGpuState* g,
             res.defaultWriteOk = (defRc == NVML_SUCCESS);
         }
         if (a->setFanControlPolicy) {
-            res.policyWriteAttempted = true;
             polRc = a->setFanControlPolicy(g->nvmlDevice, fan,
                 NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW);
-            res.policyWriteOk = (polRc == NVML_SUCCESS);
+            fan_handback_note_auto_policy(&res, polRc);
         }
         res.accepted = res.defaultWriteOk || res.policyWriteOk;
         if (!res.accepted) {
@@ -133,7 +129,7 @@ bool linux_backend_emergency_fan_handback(LinuxGpuState* g,
                 rd.policyKnown = true;
                 rd.isAuto = (policy == NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW);
                 rd.isManual = (policy == NVML_FAN_POLICY_MANUAL);
-            } else if (pr == NVML_ERROR_NOT_SUPPORTED) {
+            } else if (fan_policy_api_absent(pr)) {
                 rd.readOk = true;
                 rd.policyUnsupported = true;
             }
@@ -161,15 +157,20 @@ bool linux_backend_emergency_fan_handback(LinuxGpuState* g,
     };
     FanEmergencyHandbackReport report = fan_emergency_handback_execute_ex2(
         numFans, g->fanMinPct, g->fanMaxPct, g->fanRangeKnown,
-        tryAutoEx, tryEmergency, readFan);
+        tryAutoEx, tryEmergency, readFan, undercounted);
     unsigned int countAfter = numFans;
-    if (countRc == NVML_SUCCESS && fan_emergency_handback_is_fully_auto(report.outcome) &&
-        (a->getNumFans(g->nvmlDevice, &countAfter) != NVML_SUCCESS || countAfter != numFans ||
-         undercounted)) {
+    if (undercounted && fan_emergency_handback_is_safe(report.outcome)) {
+        // Nobody knows what the missing fan does, whatever the listed ones reached
+        // and however their number was found.
         report.outcome = FAN_HANDBACK_OUTCOME_PARTIAL;
         snprintf(report.summary, sizeof(report.summary),
-                 "driver took %u of %u fan(s) back (listed now: %u)", numFans,
-                 ownedFloor > numFans ? ownedFloor : numFans, countAfter);
+                 "only %u of %u owned fan(s) reachable (auto=%u cooling=%u)", numFans, ownedFloor,
+                 report.autoVerifiedCount, report.emergencyVerifiedCount);
+    } else if (countRc == NVML_SUCCESS && fan_emergency_handback_is_fully_auto(report.outcome) &&
+        (a->getNumFans(g->nvmlDevice, &countAfter) != NVML_SUCCESS || countAfter != numFans)) {
+        report.outcome = FAN_HANDBACK_OUTCOME_PARTIAL;
+        snprintf(report.summary, sizeof(report.summary),
+                 "driver took %u fan(s) back (listed now: %u)", numFans, countAfter);
     }
     const bool autoVerified = fan_emergency_handback_is_fully_auto(report.outcome);
     if (autoVerified) {

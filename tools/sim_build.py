@@ -37,7 +37,10 @@ LINUX_SOURCES = ("fan_curve.cpp", "config_text_utils.cpp", "app_shared.cpp", "vf
                  "platform_posix.cpp")
 # The Windows service simulation in parts; the first two take most of the time.
 WINDOWS_SUITE_PARTS = ("--suites=8-8", "--suites=12-12", "--suites=1-7", "--suites=9-11", "--suites=13-13", "--suites=14-14", "--suites=15-15",
-                       "--suites=16-16")
+                       "--suites=16-16", "--suites=17-17")
+
+# The same for the Linux daemon simulation.
+LINUX_SUITE_PARTS = tuple(f"--suites={number}-{number}" for number in range(1, 10))
 
 
 def version(root=ROOT):

@@ -94,7 +94,10 @@ bool linux_backend_capture_snapshot(LinuxGpuState* g, LinuxHardwareSnapshot* sna
         if (fans > MAX_GPU_FANS) fans = MAX_GPU_FANS;
         snapshot->fanCountReported = true;
         snapshot->fanCount = fans;
-        if (fans > 0) g->lastObservedFanCount = fans;
+        if (fans > 0) {
+            g->lastObservedFanCount = fans;
+            linux_backend_note_fan_count(g, fans);
+        }
         snapshot->fanValid = fans > 0;
         for (unsigned int i = 0; i < fans; ++i) {
             int intended = 0;

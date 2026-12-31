@@ -9,6 +9,14 @@
 // deduplicates client announcements on (serial, kind) without GPU identity.
 static gc_u32 g_daemonFanFaultSerial = 0;
 
+static void daemon_fan_fault_clear(LinuxGpuController& ctl, const char* why) {
+    if (ctl.fanFault.kind == SERVICE_FAN_FAULT_NONE) return;
+    dlog("daemon fan fault: record kind=%u serial=%u cleared by %s\n",
+         (unsigned int)ctl.fanFault.kind, (unsigned int)ctl.fanFault.serial,
+         why ? why : "unspecified");
+    ctl.fanFault = ServiceFanFault{};
+}
+
 // The v39 record clients announce (service_fan_fault.h).  Caller holds g_lock.
 static void daemon_fan_fault_record(LinuxGpuController& ctl, gc_u32 kind, gc_u8 handback,
                                     unsigned int fanIndex, int commandedPercent,

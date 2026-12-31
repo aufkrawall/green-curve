@@ -236,7 +236,8 @@ static bool store_daemon_record(LinuxGpuController&, int, const GpuAdapterInfo*,
     storedUncertainUuid = uuid ? *uuid : FixtureUuid{};
     return !storeFails;
 }
-static void daemon_enter_uncertain_after_fan_lockout(LinuxGpuController& ctl, const char*, bool autoOk) {
+static gc_u32 linux_daemon_owned_domains_mask(const LinuxGpuController&) { return SERVICE_MUTATION_DOMAIN_FAN; }
+static void daemon_enter_uncertain_after_fan_lockout(LinuxGpuController& ctl, const char*, bool autoOk, gc_u32 = 0) {
     ++lockouts;
     lockoutAtMs = nowMs;
     lockoutAutoOk = autoOk;

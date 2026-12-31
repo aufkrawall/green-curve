@@ -627,6 +627,7 @@ inline nvmlReturn_t sim_nvml_set_fan_policy(nvmlDevice_t dev, unsigned int fan, 
     if (!g || !g->present) return NVML_ERROR_NOT_FOUND;
     if (g->gpuLost) return NVML_ERROR_GPU_IS_LOST;
     if (fan >= g->profile.fanCount || g->profile.fanCountRefused) return NVML_ERROR_NOT_SUPPORTED;
+    if (g->fans[fan].policyWriteUnsupported) return NVML_ERROR_NOT_SUPPORTED;
     if (policy == NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW && g->fans[fan].autoRefused)
         return NVML_ERROR_NO_PERMISSION;
     if (policy == NVML_FAN_POLICY_MANUAL && g->fans[fan].writeRefused)

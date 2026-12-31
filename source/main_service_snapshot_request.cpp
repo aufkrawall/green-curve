@@ -113,8 +113,8 @@ static void service_handle_snapshot_request(const ServiceRequest* request,
         }
         if (authoritativeRefresh) {
             service_fan_hold_reconcile_locked("snapshot", false);
-            populate_control_state(&g_serviceControlState);
-            g_serviceControlStateValid = true;
+            g_serviceControlsNeedRead = false;
+            service_publish_control_state();
         } else {
             g_serviceControlStateValid = false;
             memset(&g_serviceControlState, 0, sizeof(g_serviceControlState));

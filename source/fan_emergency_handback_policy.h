@@ -62,6 +62,17 @@ struct FanHandbackAutoResult {
     bool policyWriteOk;
 };
 
+// A GPU without fan-policy control still has the entry points and answers this.
+// There is no policy then, so nothing contradicts an accepted default-speed write.
+static inline bool fan_policy_api_absent(nvmlReturn_t result) {
+    return result == NVML_ERROR_NOT_SUPPORTED || result == NVML_ERROR_FUNCTION_NOT_FOUND;
+}
+
+static inline void fan_handback_note_auto_policy(FanHandbackAutoResult* res, nvmlReturn_t result) {
+    res->policyWriteAttempted = !fan_policy_api_absent(result);
+    res->policyWriteOk = result == NVML_SUCCESS;
+}
+
 struct FanHandbackEmergencyResult {
     bool policyWriteAttempted;
     bool policyWriteOk;
@@ -152,6 +163,8 @@ static inline gc_u8 fan_emergency_handback_to_wire(
 //   tryAuto(unsigned int fan) -> bool (true if driver accepted Auto write)
 //   tryEmergencyEx(unsigned int fan, int pct) -> FanHandbackEmergencyResult
 //   readFan(unsigned int fan) -> FanHandbackReadResult
+// `coolEveryFan`: a fan is out of reach, so the listed ones cool for it.  None
+// is asked for Auto, and one that already is in Auto gets the emergency duty.
 template <typename TryAutoEx, typename TryEmergencyEx, typename ReadFan>
 static inline FanEmergencyHandbackReport fan_emergency_handback_execute_ex2(
     unsigned int fanCount,
@@ -160,7 +173,8 @@ static inline FanEmergencyHandbackReport fan_emergency_handback_execute_ex2(
     bool rangeKnown,
     TryAutoEx&& tryAutoEx,
     TryEmergencyEx&& tryEmergencyEx,
-    ReadFan&& readFan) {
+    ReadFan&& readFan,
+    bool coolEveryFan = false) {
     FanEmergencyHandbackReport report = {};
     report.emergencyPercent = fan_manual_effective_percent(
         FAN_RUNTIME_EMERGENCY_PERCENT, minPct, maxPct, rangeKnown);
@@ -180,12 +194,12 @@ static inline FanEmergencyHandbackReport fan_emergency_handback_execute_ex2(
     bool setterConflictAuto[MAX_GPU_FANS] = {};
     bool recoveryUnverified[MAX_GPU_FANS] = {};
 
-    for (unsigned int f = 0; f < fanCount; ++f) {
+    for (unsigned int f = 0; f < fanCount && !coolEveryFan; ++f) {
         autoRes[f] = tryAutoEx(f);
         autoWriteOk[f] = autoRes[f].accepted;
     }
 
-    for (unsigned int f = 0; f < fanCount; ++f) {
+    for (unsigned int f = 0; f < fanCount && !coolEveryFan; ++f) {
         const FanHandbackReadResult rd = readFan(f);
         if (rd.readOk && rd.policyKnown && rd.isAuto) {
             report.perFan[f] = FAN_HANDBACK_FAN_VERIFIED_AUTO;

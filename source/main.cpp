@@ -327,7 +327,8 @@ static bool service_apply_desired_settings(const DesiredSettings* desired, bool 
     char* result, size_t resultSize, bool* writeAttemptedOut = nullptr,
     bool replaceActiveIntent = false,
     const DesiredSettings* replacementIntent = nullptr, gc_u32* outcomeSeverityOut = nullptr,
-    bool standbyStashReplay = false, bool fanHoldCarried = false);
+    bool standbyStashReplay = false, bool fanHoldKept = false);
+static void service_publish_control_state();
 static bool service_reset_all(char* result, size_t resultSize, bool* hardwareWriteAttemptedOut = nullptr);
 static bool service_update_install_reserved();
 static void service_update_set_install_reserved(bool reserved);

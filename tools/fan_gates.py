@@ -569,7 +569,7 @@ def check_fan_fault_reporting(ctx, require_text, forbid_text, require_order):
     fault_cpp = _p(ctx, "main_service_fan_fault.cpp")
     require_text(fault_cpp, "g_serviceActiveDesired.hasFan = 0;",
                  "the service stops claiming a fan the driver took back")
-    require_text(fault_cpp, "g_serviceActiveDesired.fanPercent = FAN_RUNTIME_EMERGENCY_PERCENT;",
+    require_text(fault_cpp, "fan_intent_hold_emergency(&g_serviceActiveDesired, FAN_RUNTIME_EMERGENCY_PERCENT);",
                  "a refused handback owns the emergency duty, never the failed curve")
     require_text(fault_cpp, "service_clear_restart_reapply_snapshot();",
                  "releasing the last domain on handback clears the restart reapply snapshot")
@@ -629,8 +629,13 @@ def check_fan_fault_reporting(ctx, require_text, forbid_text, require_order):
                  "ctl.activeDesired.fanPercent = FAN_RUNTIME_EMERGENCY_PERCENT;",
                  "a Linux refused fan lockout owns the emergency duty, never the failed curve")
     require_text(_p(ctx, "linux_daemon.cpp"),
-                 'if (hardware.hasFan) daemon_fan_runtime_note_commit(ctl, "a committed Apply");',
+                 'daemon_settle_committed_fan(ctl, hardware, committedDesired, "a committed Apply", true);',
+                 "a committed Linux Apply settles the fan fault record")
+    settlement_h = _p(ctx, "linux_apply_settlement.h")
+    require_text(settlement_h, "if (deliberate && hardware.hasFan) daemon_fan_fault_clear(ctl, why);",
                  "only a Linux Apply that sets the fan clears the fan fault record")
+    require_order(settlement_h, "linux_backend_fans_are_auto(&ctl.gpu)", "        settled();\n        return;\n    }\n    if (hardware.hasFan) {",
+                  "the record goes only after the driver confirmed the fan as its own")
     require_text(_p(ctx, "linux_daemon.cpp"),
                  'daemon_fan_runtime_note_commit(ctl, "a committed Reset");',
                  "a committed Linux Reset clears the fan fault record")
@@ -713,7 +718,7 @@ def check_linux_standby_fan_stash(ctx, require_text, forbid_text, require_order)
                   "the lockout notes the fault kind and stash after it entered uncertainty (serial bumped)")
     ownership_h = _p(ctx, "linux_fan_ownership.h")
     for anchor in ("    ctl.stateUncertain = true;\n    ++ctl.uncertainSerial;\n    daemon_fan_ownership_release_for_uncertain",
-                   "    ctl.stateUncertain = true;\n    ++ctl.uncertainSerial;\n    if (!ctl.fanOwnershipMarkerCommitted) return;"):
+                   "    ctl.stateUncertain = true;\n    ++ctl.uncertainSerial;\n    // Whether the fan is held"):
         require_text(ownership_h, anchor,
                      "every entry into uncertainty bumps the serial a stash is tagged with")
     stash_h = _p(ctx, "linux_standby_fan_stash.h")

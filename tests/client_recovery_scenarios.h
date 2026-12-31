@@ -265,7 +265,16 @@ int run_recovery_sequences(Client& a, Client& b, const gc_sim::SimGpuProfile* pr
                     if (heldBefore && answers && manualFan) ++stats->chosen;
                     // Written is what was shown, setting by setting.
                     Settings want = settings_of(shown);
-                    if (m.held()) { want.fanMode = FAN_MODE_FIXED; want.fanPct = 100; }
+                    if (m.held()) {
+                        // Only the fan the driver refused is held, checked below.  The
+                        // others are the driver's again; this Apply wrote none of them.
+                        for (unsigned f = 0; f < profile.fanCount; ++f) {
+                            const gc_sim::VirtualFanState& fan = e.gpu().fans[f];
+                            if (fan.policy == NVML_FAN_POLICY_MANUAL && fan.targetDutyPct != 100u)
+                                return fail(__LINE__, "a fan runs neither for the driver nor at the emergency duty");
+                        }
+                        want.fanMode = client_model::kFanNotCompared;
+                    }
                     if (!e.unverified() && want.fanMode != FAN_MODE_CURVE && !client_model::gpu_matches(e.gpu(), want, why, sizeof(why)))
                         return fail(__LINE__, why);
                     answered[who] = 0;

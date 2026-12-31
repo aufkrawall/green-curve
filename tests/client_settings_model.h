@@ -18,6 +18,9 @@
 
 namespace client_model {
 
+// Settings::fanMode for a check that leaves the fans to the caller.
+constexpr int kFanNotCompared = -1;
+
 struct Settings {
     int offsetMHz = 0;
     int excludeLow = 0;
@@ -117,7 +120,7 @@ inline bool gpu_matches(const gc_sim::VirtualGpuDevice& gpu, const Settings& wan
         if (gpu.powerLimitMw + 1u < milliwatt || gpu.powerLimitMw > milliwatt + 1u)
             CLIENT_MODEL_FAIL("power limit is %u mW, expected %u", gpu.powerLimitMw, milliwatt);
     }
-    for (unsigned int f = 0; f < gpu.profile.fanCount; ++f) {
+    for (unsigned int f = 0; want.fanMode != kFanNotCompared && f < gpu.profile.fanCount; ++f) {
         const gc_sim::VirtualFanState& fan = gpu.fans[f];
         const bool manual = fan.policy == NVML_FAN_POLICY_MANUAL;
         if (want.fanMode == FAN_MODE_AUTO && manual)

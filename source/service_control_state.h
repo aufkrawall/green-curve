@@ -41,11 +41,42 @@ static void service_set_unverified_domains(gc_u32 domains, const char* why) {
         (unsigned int)before, (unsigned int)after, names, why ? why : "unspecified");
 }
 
+// The GPU lost its settings after the last reading, so clients must not be shown
+// that reading as what it runs.  Runtime lock held, like every reading.
+static bool g_serviceControlsNeedRead = false;
+
+static void service_publish_control_state() {
+    if (g_serviceControlsNeedRead) {
+        g_serviceControlStateValid = false;
+        memset(&g_serviceControlState, 0, sizeof(g_serviceControlState));
+        return;
+    }
+    populate_control_state(&g_serviceControlState);
+    g_serviceControlStateValid = true;
+}
+
+// Reads the controls again after such a loss; tried until it works.
+static bool service_read_controls_after_loss(const char* why) {
+    if (!g_serviceControlsNeedRead) return true;
+    bool offsetsOk = false;
+    char detail[128] = {};
+    if (!g_app.gpuHandle || !g_app.loaded || g_app.deviceRemoved || nvml_crash_recovery_active()) return false;
+    const bool read = read_live_curve_snapshot_settled(3, 20, &offsetsOk) && offsetsOk &&
+        refresh_global_state(detail, sizeof(detail));
+    if (read) g_serviceControlsNeedRead = false;
+    debug_log_on_change("service state: controls %s read again (%s; offsets=%d)%s%s\n",
+        read ? "were" : "could NOT be", why, offsetsOk ? 1 : 0, detail[0] ? ": " : "", detail);
+    service_publish_control_state();
+    return read;
+}
+
 // The GPU lost its settings and the restore has not run (yet). The fan runtime
 // reasserts and verifies an owned fan by itself.
 static void service_mark_settings_not_in_force(const char* why) {
     service_set_unverified_domains(unverified_request_domains(g_serviceActiveDesired) &
         ~(gc_u32)SERVICE_MUTATION_DOMAIN_FAN, why);
+    g_serviceControlsNeedRead = true;
+    service_publish_control_state();
 }
 
 // After a successful Apply: what it did not write is still not in force. Says so

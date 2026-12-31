@@ -222,7 +222,8 @@ static int test_negative_controls_and_emergency_handback() {
 
     // 1. Finding 3: exit code normalization never truncates %256 codes to 0.
     if (gc_test_exit_code(0) != 0) return 20564;
-    if (gc_test_exit_code(20616) == 0 || gc_test_exit_code(20872) == 0 ||
+    static_assert(20480 % 256 == 0 && 20736 % 256 == 0, "these stand for codes that truncate to 0");
+    if (gc_test_exit_code(20480) == 0 || gc_test_exit_code(20736) == 0 ||
         gc_test_exit_code(256) == 0 || gc_test_exit_code(512) == 0 ||
         gc_test_exit_code(-5) == 0 || gc_test_exit_code(128) == 0)
         return 20565;

@@ -182,11 +182,12 @@ static inline gc_u32 linux_daemon_remaining_unverified_after_apply(gc_u32 unveri
     return rem;
 }
 
+// Nothing holds the fan at its emergency duty any more.  A stall stays reported,
+// but no longer as a fan nobody took back.
 static inline void linux_daemon_clear_stale_handback_fault(LinuxGpuController& ctl) {
-    if (ctl.fanFault.kind == SERVICE_FAN_FAULT_REPEATED_FAILURES &&
-        ctl.fanFault.handback != SERVICE_FAN_HANDBACK_DRIVER_AUTO) {
-        ctl.fanFault = ServiceFanFault{};
-    }
+    if (ctl.fanFault.handback == SERVICE_FAN_HANDBACK_DRIVER_AUTO) return;
+    if (ctl.fanFault.kind == SERVICE_FAN_FAULT_REPEATED_FAILURES) ctl.fanFault = ServiceFanFault{};
+    if (ctl.fanFault.kind == SERVICE_FAN_FAULT_STALL) ctl.fanFault.handback = SERVICE_FAN_HANDBACK_DRIVER_AUTO;
 }
 
 // Sync any backend-recorded identity invalidation (session UUID expiry,

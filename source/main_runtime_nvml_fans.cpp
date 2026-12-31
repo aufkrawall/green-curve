@@ -64,7 +64,7 @@ static bool nvml_read_fans_for_count(char* detail, size_t detailSize, unsigned i
                 g_app.fanPolicy[fan] = pol;
                 g_app.readback.fan.policy[fan] = policyKnown = true;
                 if (pol != NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW) allAuto = false;
-            } else if (pr == NVML_ERROR_NOT_SUPPORTED) {
+            } else if (fan_policy_api_absent(pr)) {
                 g_app.readback.fan.policyUnsupported[fan] = true;
             } else {
                 // Operational read failure: never assume driver Auto.
@@ -264,10 +264,9 @@ static bool nvml_emergency_fan_handback(FanEmergencyHandbackReport* reportOut,
             char phase[128] = {};
             StringCchPrintfA(phase, ARRAY_COUNT(phase), "Emergency handback auto policy: fan=%u", fan);
             set_last_apply_phase(phase);
-            res.policyWriteAttempted = true;
             policyResult = g_nvml_api.setFanControlPolicy(g_app.nvmlDevice, fan,
                 NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW);
-            res.policyWriteOk = (policyResult == NVML_SUCCESS);
+            fan_handback_note_auto_policy(&res, policyResult);
         }
         res.accepted = res.defaultWriteOk || res.policyWriteOk;
         if (!res.accepted) {
@@ -322,7 +321,7 @@ static bool nvml_emergency_fan_handback(FanEmergencyHandbackReport* reportOut,
                 g_app.fanPolicy[fan] = pol;
                 g_app.readback.fan.policy[fan] = true;
                 g_app.readback.fan.policyUnsupported[fan] = false;
-            } else if (pr == NVML_ERROR_NOT_SUPPORTED) {
+            } else if (fan_policy_api_absent(pr)) {
                 rd.readOk = true;
                 rd.policyUnsupported = true;
                 g_app.readback.fan.policy[fan] = false;

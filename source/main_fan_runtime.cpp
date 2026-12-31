@@ -607,8 +607,7 @@ static void apply_fan_curve_tick_once() {
         g_app.activeFanFixedPercent = fixedTargetPercent;
         mark_fan_runtime_success(now);
         if (app_is_service_process()) {
-            populate_control_state(&g_serviceControlState);
-            g_serviceControlStateValid = true;
+            service_publish_control_state();
         }
         sync_fan_ui_from_cached_state(window_should_redraw_fan_controls());
         const unsigned int logFanCount = (unsigned int)g_app.fanCount;
@@ -726,8 +725,7 @@ static void apply_fan_curve_tick_once() {
             fan_curve_first_enabled_temperature(&activeCurve));
     }
     if (app_is_service_process()) {
-        populate_control_state(&g_serviceControlState);
-        g_serviceControlStateValid = true;
+        service_publish_control_state();
     }
     sync_fan_ui_from_cached_state(window_should_redraw_fan_controls());
     const unsigned int logFanCount = (unsigned int)g_app.fanCount;

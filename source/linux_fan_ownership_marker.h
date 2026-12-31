@@ -188,6 +188,7 @@ static inline bool daemon_fan_ownership_ensure_live_count(LinuxGpuController& ct
         return false;
     }
     if (liveFans > MAX_GPU_FANS) liveFans = MAX_GPU_FANS;
+    linux_backend_note_fan_count(&ctl.gpu, liveFans);
     if (ctl.fanOwnershipMarkerCommitted &&
         ctl.fanOwnershipRecord.ownedFanCount > ctl.gpu.persistedOwnedFanCount)
         ctl.gpu.persistedOwnedFanCount = ctl.fanOwnershipRecord.ownedFanCount;

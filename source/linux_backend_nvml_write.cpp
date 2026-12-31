@@ -69,9 +69,7 @@ static bool nvml_set_fan(LinuxGpuState* g, int fanMode, bool fanAuto, int fanPer
         if (refusedBeforeWriteOut) *refusedBeforeWriteOut = true;
         return false;
     }
-    g->lastKnownFanCount = numFans;
-    g->lastKnownFanCountValid = true;
-    g->lastKnownFanCountGpu = g->selectedGpu;
+    linux_backend_note_fan_count(g, numFans);
     if (numFans > MAX_GPU_FANS) numFans = MAX_GPU_FANS;
     const unsigned int ownedFloor =
         g->ownedFanCount > g->persistedOwnedFanCount

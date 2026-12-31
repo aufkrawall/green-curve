@@ -86,26 +86,44 @@ static bool daemon_fan_request_allowed(const LinuxGpuController& ctl, const Desi
     return false;
 }
 
-// The marker says a manual duty may outlive this process.  An intent without a
-// fan does not end that: only a fan the driver confirmed as its own does.
+// What a committed write did to a fan failure.  It is history once the manual
+// setting it asked for runs, or once the driver confirmed the fan as its own.
+// Until then the hold stays, and with it the record that tells clients about it.
+// The marker says a manual duty may outlive this process; an intent without a
+// fan does not end that.  `deliberate`: a user's Apply also ends a stall record.
 static void daemon_settle_committed_fan(LinuxGpuController& ctl, const DesiredSettings& hardware,
-    const DesiredSettings& committed, const char* why) {
-    if (hardware.hasFan) {
+    const DesiredSettings& committed, const char* why, bool deliberate) {
+    auto settled = [&]() {
         ctl.fanRecoveryHold = false;
-        linux_daemon_clear_stale_handback_fault(ctl);
+        if (deliberate && hardware.hasFan) daemon_fan_fault_clear(ctl, why);
+        else linux_daemon_clear_stale_handback_fault(ctl);
+    };
+    if (daemon_desired_takes_manual_fan(&committed)) {
+        if (hardware.hasFan) settled();
+        return;
     }
-    if (!ctl.fanOwnershipMarkerCommitted || daemon_desired_takes_manual_fan(&committed)) return;
+    const bool held = linux_daemon_fan_in_emergency_hold(ctl);
+    if (!ctl.fanOwnershipMarkerCommitted && !(held && hardware.hasFan)) {
+        if (hardware.hasFan) settled();
+        return;
+    }
     // Without a policy getter the accepted Auto write is the only evidence.
     const bool driverOwned = linux_backend_fans_are_auto(&ctl.gpu) ||
         (hardware.hasFan && !ctl.gpu.nvml.getFanControlPolicy);
-    if (!driverOwned) {
-        if (hardware.hasFan) ctl.fanRecoveryHold = true;
-        dlog("daemon fan ownership: marker retained (%s); a fan is still under manual control"
-             " (fanWritten=%d hold=%d)\n", why, hardware.hasFan ? 1 : 0, ctl.fanRecoveryHold ? 1 : 0);
+    if (driverOwned) {
+        if (ctl.fanOwnershipMarkerCommitted) daemon_fan_ownership_retire(ctl, why);
+        settled();
         return;
     }
-    daemon_fan_ownership_retire(ctl, why);
-    linux_daemon_clear_stale_handback_fault(ctl);
+    if (hardware.hasFan) {
+        ctl.fanRecoveryHold = true;
+        if (!fan_recovery_hold_published(ctl.fanFault))
+            daemon_fan_fault_record(ctl, SERVICE_FAN_FAULT_REPEATED_FAILURES, SERVICE_FAN_HANDBACK_FAILED,
+                                    0u, 0, 0ull, "the driver accepted automatic fan control but did not confirm it");
+    }
+    dlog("daemon fan ownership: marker %s (%s); a fan is still under manual control"
+         " (fanWritten=%d hold=%d fault=%u)\n", ctl.fanOwnershipMarkerCommitted ? "retained" : "missing", why,
+         hardware.hasFan ? 1 : 0, ctl.fanRecoveryHold ? 1 : 0, (unsigned)ctl.fanFault.serial);
 }
 
 // After a committed Apply: keep whatever it did not cover unverified.

@@ -381,6 +381,12 @@ static inline bool linux_backend_recovery_binding_matches(const LinuxGpuState* b
         return strcmp(oldUuid->text, newUuid->text) == 0;
     return linux_gpu_identity_matches(&before->selectedGpu, &after->selectedGpu);
 }
+// The fan count an emergency handback falls back on while the driver cannot say.
+static inline void linux_backend_note_fan_count(LinuxGpuState* g, unsigned int count) {
+    g->lastKnownFanCount = count;
+    g->lastKnownFanCountValid = true;
+    g->lastKnownFanCountGpu = g->selectedGpu;
+}
 static inline void linux_backend_preserve_same_gpu_log_state(const LinuxGpuState* before, LinuxGpuState* after) {
     if (!before || !after) return;
     after->identityChangeCount += before->identityChangeCount;
@@ -394,6 +400,9 @@ static inline void linux_backend_preserve_same_gpu_log_state(const LinuxGpuState
         after->clientLocksLog = before->clientLocksLog;
         after->retainedTransitionCeilingMHz = before->retainedTransitionCeilingMHz;
         after->lastObservedFanCount = before->lastObservedFanCount;
+        if (!after->lastKnownFanCountValid && before->lastKnownFanCountValid) {
+            linux_backend_note_fan_count(after, before->lastKnownFanCount);
+        }
         after->ownedFanCount = before->ownedFanCount;
         after->persistedOwnedFanCount = before->persistedOwnedFanCount;
         after->fanOwnershipMarkerActive = before->fanOwnershipMarkerActive;

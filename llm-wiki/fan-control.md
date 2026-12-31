@@ -11,8 +11,18 @@
   (`fan_recovery_request_verdict()`, `source/fan_recovery_policy.h`). A newer failure,
   another service instance or another GPU withdraws the choice in the editor, too
   (`fan_recovery_choice_observe()`). Auto and Reset never need an answer.
-- **An Apply without a fan keeps the hold.** On Windows that decision is a parameter of
-  this one Apply (`service_fan_hold_carry_locked()`), never shared state.
+- **An Apply without a fan keeps the hold and never touches the fan.** On Windows that
+  decision is a parameter of this one Apply (`service_fan_hold_kept_locked()`), never
+  shared state. The plan is built on the owned settings *without* the held fan
+  (`service_intent_without_held_fan()`), so it cannot rewrite, restart or release it;
+  ownership of the emergency duty is put back afterwards. An empty request stays an empty
+  request (`22603-22609`, `M122`, `M123`).
+- **The hold is a fact about the fan, not about its record.** Linux sets `fanRecoveryHold`
+  whenever the driver did not take the fan back, also when the ownership marker could not
+  be written (`22514`, `M133`). A committed Apply ends hold and fault only once its manual
+  fan runs or the driver confirmed Auto (`daemon_settle_committed_fan()`, `22517`, `M134`).
+- **A fan failure puts only the fan in doubt.** Clocks, memory and power keep the
+  confirmation they had (`daemon_enter_uncertain_after_fan_lockout()`, `22511`, `M132`).
 - **The hold ends when the driver has the fan**, whoever gave it back (a suspend, a
   driver restart): `daemon_fan_reconcile_driver_auto()` on Linux and
   `service_fan_hold_reconcile_locked()` on Windows retire hold, marker, fault,
@@ -20,7 +30,10 @@
   Auto on every fan counts; without that getter the hold stays. A Windows standby
   restore that may still replay the older setting goes first.
 - **Windows publishes a hold found at start**, when the handback after an unexpected
-  stop is refused, like the Linux daemon.
+  stop is refused, like the Linux daemon. When the Reset that follows returns the fan, the
+  first refusal is history (`22616`, `M126`).
+- **A returned stall stays reported, not held:** the handback of a `STALL` record becomes
+  driver Auto, the kind stays (`22613`, `M125`).
 - **Text follows the answer:** clients describe the fan from the state the Apply
   returned (`fan_recovery_left_out_note()`), not from the one before it.
 - An editor that withdraws a setting changes its own controls inside a programmatic
@@ -41,6 +54,23 @@
   sensor reaches 90 °C while that setting holds a fan below its maximum, and withdraw it
   below 85 °C (`source/fan_heat_notice_policy.h`). Taking the fan away instead was decided
   against: it would change what the user configured.
+
+## What an emergency handback may count as safe (2026-12-31)
+
+- **No fan-policy control is not a conflict.** Some GPUs export the policy entry points and
+  answer `NOT_SUPPORTED`. `fan_policy_api_absent()` treats that like a missing entry point:
+  an accepted default-speed write is Auto. Any other error still counts against it
+  (`22500`, `22501`, `M128`).
+- **A fan out of reach.** When the driver lists fewer fans than Green Curve owns, the listed
+  ones cool at the emergency duty instead of returning to Auto, and the outcome is
+  `PARTIAL` whatever they reached (`22503-22506`, `M129`, `M130`).
+- **The count to compare with** is remembered on every successful reading and survives a
+  rebuilt backend for the same GPU (`linux_backend_note_fan_count()`, `22507`, `22508`,
+  `M131`).
+- **Windows shows what runs now.** After a loss of settings the cached control state is not
+  served until the controls were read again (`g_serviceControlsNeedRead`,
+  `source/service_control_state.h`, `22621`, `M127`); after a failed Apply it is published
+  again once the old settings are retired (`22612`, `M124`).
 
 ## Shared non-transactional emergency fan handback (2026-12-29)
 
@@ -135,9 +165,8 @@ Source anchors: `source/fan_emergency_handback_policy.h`,
   fallback, preserving fans already verified Auto and retiring the ownership
   marker only when `autoOk`. Incomplete emergency outcomes in
   `source/linux_fan_ownership.h` publish client-visible `ctl.fanFault` records
-  through `linux_daemon_fan_fault_set()` (`source/linux_gpu_controller.h`),
-  sharing one monotonic serial counter (`linux_daemon_fan_fault_serial_ptr()`)
-  with `source/linux_fan_runtime.h`. `LinuxGpuState` caches
+  through `daemon_fan_fault_record()` (`source/linux_fan_fault_record.h`), with one
+  monotonic serial counter shared with `source/linux_fan_runtime.h`. `LinuxGpuState` caches
   `lastKnownFanCount` bound to `lastKnownFanCountGpu` on successful
   `getNumFans` queries (`source/linux_backend.h`,
   `source/linux_backend_nvml_write.cpp`,

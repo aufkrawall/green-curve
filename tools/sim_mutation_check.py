@@ -28,9 +28,10 @@ import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
-from sim_build import WINDOWS_LIBS, WINDOWS_SOURCES, WINDOWS_SUITE_PARTS
+from sim_build import LINUX_SUITE_PARTS, WINDOWS_LIBS, WINDOWS_SOURCES, WINDOWS_SUITE_PARTS
 from sim_client_mutations import CLIENT_MUTATIONS, part_index
 from sim_extended_mutations import EXTENDED_MUTATIONS
+from sim_safety_mutations import SAFETY_MUTATIONS
 
 SCRIPT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SOURCE_DIR = os.path.join(SCRIPT_DIR, "source")
@@ -561,7 +562,7 @@ MUTATIONS = (
         "expect": ("21052",),
         "desc": "Round 5 fuzz seq 62: skip fresh power readback before reset/apply across standby",
     },
-) + CLIENT_MUTATIONS + EXTENDED_MUTATIONS
+) + CLIENT_MUTATIONS + EXTENDED_MUTATIONS + SAFETY_MUTATIONS
 
 
 def find_pinned_win_clang():
@@ -650,7 +651,7 @@ def run_self_tests():
     st, _ = classify_run(1, "", "WIN_FULL_SIM FAIL [20981]: msg", ("20981",))
     assert st == "KILLED", f"exact code failed: {st}"
     # Partial digit prefix MUST NOT match.
-    st, _ = classify_run(1, "", "WIN_FULL_SIM FAIL [159810]: msg", ("20981",))
+    st, _ = classify_run(1, "", "WIN_FULL_SIM FAIL [209810]: msg", ("20981",))
     assert st != "KILLED", "prefix code falsely matched"
     # Abbreviated ID resolution works and unknown IDs fail loudly.
     res, miss = resolve_only_ids(["M12", "M999"], list(MUTATIONS))
@@ -672,20 +673,26 @@ def run_self_tests():
     for header in ("windows_gui_session_scenarios.h", "linux_tui_session_scenarios.h"):
         known = part_index(os.path.join(TESTS_DIR, header))
         suite = "win_gui" if header.startswith("windows") else "linux_tui"
-        for mut in CLIENT_MUTATIONS:
+        for mut in MUTATIONS:
             if mut["suite"] == suite:
-                assert all(name in known for name in mut["parts"]), (mut["id"], header)
+                # Without a part the runner would run nothing and call it survived.
+                assert mut.get("parts") and all(name in known for name in mut["parts"]), (mut["id"], header)
     ids = [m["id"].split("_")[0] for m in MUTATIONS]
     assert len(ids) == len(set(ids)), "duplicate mutation number"
     # Moved code must not quietly retire a mutation: every anchor exists once.
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    moved = []
     for mut in MUTATIONS:
         for edit in mut.get("edits") or ((mut["old"], mut["new"]),):
             path, old = (edit[0], edit[1]) if len(edit) == 3 else (mut["file"], edit[0])
             with open(os.path.join(root, path), encoding="utf-8") as fh:
                 found = fh.read().count(old)
-            assert found == 1, f"{mut['id']}: anchor matched {found} times in {path}"
-    print("sim_mutation_check self-tests passed (9/9)")
+            if found != 1:
+                moved.append(f"{mut['id']}: anchor matched {found} times in {path}")
+    assert not moved, "\n".join(moved)
+    for bad in (["--onyl=M12"], ["M12"], ["--jobs=x"]):
+        assert parse_arguments(bad)[1], f"{bad} was accepted"
+    print("sim_mutation_check self-tests passed (10/10)")
     return 0
 
 
@@ -773,7 +780,8 @@ def run_suite_win(suite, work_root, clang, ver, out_exe, expect, timeout_s, part
                      '#define GREEN_CURVE_POSIX_TEST_ENVIRONMENT_H\n'
                      '#define GC_TEST_EXIT_ENVIRONMENT_BLOCKED 120\n'
                      '#include "test_exit_status.h"\n'
-                     'int main(){ return (gc_test_exit_code(20616)==0 || gc_test_exit_code(20872)==0) ? 1 : 0; }\n')
+                     'static_assert(20480 % 256 == 0 && 20736 % 256 == 0, "codes that truncate to 0");\n'
+                     'int main(){ return (gc_test_exit_code(20480)==0 || gc_test_exit_code(20736)==0) ? 1 : 0; }\n')
         cmd = [clang, "-std=c++17", "-O1", f"-I{tst}", "-o", out_exe, probe]
     else:
         return "UNSUPPORTED", f"unknown win suite {suite}"
@@ -818,7 +826,9 @@ def run_suite_linux(suite, work_root, clang, ver, out_exe, expect, timeout_s, pa
                 return "TIMEOUT", "compile timeout"
             if rc != 0:
                 return "COMPILE_FAIL", err[-300:]
-        rc, _, err, _ = run_bounded([clang, "-o", out_exe, *objects, "-pthread", "-ldl"], work_root, env, timeout_s)
+        rc, _, err, timed = run_bounded([clang, "-o", out_exe, *objects, "-pthread", "-ldl"], work_root, env, timeout_s)
+        if timed:
+            return "TIMEOUT", "link timeout"
         if rc != 0:
             return "COMPILE_FAIL", err[-300:]
         known = part_index(os.path.join(tst, "linux_tui_session_scenarios.h"))
@@ -862,6 +872,8 @@ def run_suite_linux(suite, work_root, clang, ver, out_exe, expect, timeout_s, pa
         return "TIMEOUT", "compile timeout"
     if rc != 0:
         return "COMPILE_FAIL", err[-300:]
+    if suite == "linux_sim":
+        return run_parts_side_by_side([out_exe], work_root, env, parts or LINUX_SUITE_PARTS, expect, timeout_s)
     rc, out, err, timed = run_bounded([out_exe], work_root, env, timeout_s)
     if timed:
         return "TIMEOUT", f"run timeout ({timeout_s}s)"
@@ -882,22 +894,34 @@ def apply_mutation(mut, tree):
     return ""
 
 
+def parse_arguments(argv):
+    """(options, problem).  A mistyped option must not run something else and pass."""
+    host = "win" if sys.platform == "win32" else ("linux" if sys.platform.startswith("linux") else "other")
+    options = {"platform": host, "timeout": 120, "jobs": max(1, (os.cpu_count() or 2) // 4), "only": []}
+    for arg in argv:
+        name, equals, value = arg.partition("=")
+        key, value = name[2:], value.strip()
+        if not name.startswith("--") or key not in options or not equals or not value:
+            return options, f"unknown or incomplete option {arg}"
+        if key == "only":
+            options["only"].extend(x.strip() for x in value.split(",") if x.strip())
+        elif key == "platform":
+            options["platform"] = value
+        elif not value.isdigit() or int(value) < 1:
+            return options, f"{name} needs a positive number"
+        else:
+            options[key] = int(value)
+    return options, ""
+
+
 def main():
-    if "--self-test" in sys.argv:
+    if sys.argv[1:] == ["--self-test"]:
         return run_self_tests()
-    plat = "win" if sys.platform == "win32" else ("linux" if sys.platform.startswith("linux") else "other")
-    timeout_s = 120
-    jobs = max(1, (os.cpu_count() or 2) // 4)
-    only = []
-    for arg in sys.argv[1:]:
-        if arg.startswith("--only="):
-            only.extend(x.strip() for x in arg[7:].split(",") if x.strip())
-        elif arg.startswith("--platform="):
-            plat = arg.split("=", 1)[1].strip()
-        elif arg.startswith("--jobs="):
-            jobs = max(1, int(arg.split("=", 1)[1].strip()))
-        elif arg.startswith("--timeout="):
-            timeout_s = int(arg.split("=", 1)[1].strip())
+    options, problem = parse_arguments(sys.argv[1:])
+    if problem:
+        print(f"ERROR: {problem}", file=sys.stderr)
+        return 2
+    plat, timeout_s, jobs, only = (options[key] for key in ("platform", "timeout", "jobs", "only"))
 
     if plat == "win":
         if sys.platform != "win32":

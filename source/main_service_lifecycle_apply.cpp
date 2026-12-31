@@ -44,7 +44,6 @@ static bool service_release_owned_fan_on_write_failure(const char* origin) {
             g_app.fanMutationAttempted = false;
             service_fan_fault_clear_stale_handback(where);
             EnterCriticalSection(&g_appLock); g_app.activeFanMode = FAN_MODE_AUTO; g_app.activeFanFixedPercent = 0; LeaveCriticalSection(&g_appLock);
-            populate_control_state(&g_serviceControlState); g_serviceControlStateValid = true;
             debug_log("apply failure fan handback: %s (%s; %s)\n", rollbackAuto ? "reused verified rollback Auto" : "returned owned manual fan to driver Auto", where, fanDetail[0] ? fanDetail : "verified");
             return false;
         }
@@ -593,6 +592,10 @@ static void service_lifecycle_attempt_standby_restore() {
         ready = service_select_restart_reapply_gpu(&target,
             detail, sizeof(detail));
     }
+
+    // Clients see what the GPU runs now, also when the restore below has to wait
+    // or is refused.
+    if (ready) service_read_controls_after_loss("resume");
 
     ServiceLifecycleDecision authorization = {};
     if (ready && !g_app.deviceRemoved) {

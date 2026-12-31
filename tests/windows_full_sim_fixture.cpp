@@ -15,6 +15,7 @@ int main() {
 #else
 
 #include "windows_full_sim_scenarios_ext.h"
+#include "windows_fan_hold_scenarios.h"
 #include "windows_recovery_scenarios.h"
 #include "windows_service_loop_scenarios.h"
 #include "sim_failed_write_scenarios.h"
@@ -68,6 +69,7 @@ int main(int argc, char** argv) {
         run_suite_13_settings_changes,
         run_suite_14_settings_changes,
         run_suite_15_quirks,
+        win_sim::run_suite_17_fan_hold,
     };
     // --suites=<first>-<last> (1-based) runs a part, so parts can run side by side.
     int first = 1, last = (int)ARRAYSIZE(suites);

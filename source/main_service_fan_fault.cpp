@@ -100,17 +100,20 @@ static void service_fan_fault_clear(const char* reason, bool clearStandbyStash =
             reason ? reason : "unspecified");
 }
 
+// The driver verifiably has the fan again.  A stall stays reported, but no
+// longer as a fan nobody took back.
 static void service_fan_fault_clear_stale_handback(const char* reason) {
     EnterCriticalSection(&g_appLock);
-    const bool stale = g_serviceFanFault.kind == SERVICE_FAN_FAULT_REPEATED_FAILURES &&
-        g_serviceFanFault.handback != SERVICE_FAN_HANDBACK_DRIVER_AUTO;
     const ServiceFanFault previous = g_serviceFanFault;
-    if (stale) g_serviceFanFault = ServiceFanFault{};
+    const bool stale = fan_recovery_hold_published(previous);
+    const bool stall = previous.kind == SERVICE_FAN_FAULT_STALL;
+    if (stale && stall) g_serviceFanFault.handback = SERVICE_FAN_HANDBACK_DRIVER_AUTO;
+    else if (stale) g_serviceFanFault = ServiceFanFault{};
     LeaveCriticalSection(&g_appLock);
     if (stale)
-        debug_log("fan fault: stale handback kind=%s serial=%u cleared by %s\n",
+        debug_log("fan fault: stale handback kind=%s serial=%u %s by %s\n",
             gc_fan_fault_kind_name(previous.kind), (unsigned int)previous.serial,
-            reason ? reason : "verified Auto handback");
+            stall ? "marked as returned" : "cleared", reason ? reason : "verified Auto handback");
 }
 
 // Called by the runtime handback in the service process, WITHOUT g_appLock and
@@ -163,10 +166,7 @@ static void service_fan_runtime_handback_publish(const ServiceFanFault* fault,
             g_serviceActiveDesired.lockCi = -1;
             g_serviceActiveDesired.powerLimitPct = POWER_LIMIT_DEFAULT_PCT;
         }
-        g_serviceActiveDesired.hasFan = 1;
-        g_serviceActiveDesired.fanAuto = 0;
-        g_serviceActiveDesired.fanMode = FAN_MODE_FIXED;
-        g_serviceActiveDesired.fanPercent = FAN_RUNTIME_EMERGENCY_PERCENT;
+        fan_intent_hold_emergency(&g_serviceActiveDesired, FAN_RUNTIME_EMERGENCY_PERCENT);
     }
     g_serviceHasActiveDesired = service_scoped_has_owned_intent(g_serviceActiveDesired);
     nextHasIntent = g_serviceHasActiveDesired;
@@ -293,19 +293,27 @@ static bool service_fan_hold_admit_apply_locked(const ServiceRequest* request,
 }
 
 // A request without a fan leaves a held fan alone, even one that replaces the
-// whole intent: the service keeps owning the emergency duty. Returns whether it
-// did; the caller passes that on with this one Apply, so no other runtime
-// operation can see it. Runtime lock held.
-static bool service_fan_hold_carry_locked(DesiredSettings* desired) {
+// whole intent: nothing writes the fan, and the service keeps owning the
+// emergency duty.  Returns whether that is the case; the caller passes it on with
+// this one Apply, so no other runtime operation can see it.  The request itself
+// stays as it was sent: a fan added to it would be written, and a release of
+// something else would release the fan.  Runtime lock held.
+static bool service_fan_hold_kept_locked(const DesiredSettings& desired) {
     EnterCriticalSection(&g_appLock);
     const bool hold = fan_recovery_hold_published(g_serviceFanFault);
     const unsigned int serial = g_serviceFanFault.serial;
     LeaveCriticalSection(&g_appLock);
-    if (!hold || desired->hasFan) return false;
-    desired->hasFan = true;
-    desired->fanAuto = false;
-    desired->fanMode = FAN_MODE_FIXED;
-    desired->fanPercent = FAN_RUNTIME_EMERGENCY_PERCENT;
+    if (!hold || desired.hasFan) return false;
     debug_log("service APPLY: no fan setting requested; keeping the emergency duty (serial=%u)\n", serial);
     return true;
+}
+
+// What an Apply that keeps the hold builds on: the owned settings without the
+// held fan, so no plan restarts, rewrites or releases it.
+static const DesiredSettings* service_intent_without_held_fan(bool fanHoldKept, DesiredSettings* storage) {
+    if (!g_serviceHasActiveDesired) return nullptr;
+    if (!fanHoldKept || !g_serviceActiveDesired.hasFan) return &g_serviceActiveDesired;
+    *storage = g_serviceActiveDesired;
+    fan_intent_strip(storage);
+    return storage;
 }

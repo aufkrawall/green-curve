@@ -5,6 +5,19 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2026-12-31: Fans given back, held and reported (PR #25 review)
+
+- A GPU without fan-policy control is returned to Auto after a failed Apply instead of being
+  held at 100 %. With a fan out of reach the others cool for it. A held fan is no longer part
+  of what an unrelated Apply changes, and clients see the state that runs. Rules and test
+  numbers: `fan-control.md`, "What an emergency handback may count as safe".
+- **Rejected:** adding the held fan to the request ("carry"). It was written, restarted or
+  released depending on the scope of that request.
+- The scheduled campaign unpacks and verifies its compiler (`.github/actions/windows-toolchain`
+  with `msvc: "false"`); `--fetch-toolchain` alone only downloads archives. A gate checks it.
+- The mutation tool refuses unknown options, reports every moved anchor at once and runs the
+  Linux daemon suites side by side.
+
 ## 2026-12-31: Two-GPU campaign, write order and leftovers (PR #25)
 
 - **New layers:** the `--wide` campaign with shrinking, a driver-quirk matrix, simulated

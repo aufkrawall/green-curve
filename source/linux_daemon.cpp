@@ -364,8 +364,8 @@ static void handle_request(LinuxGpuController& ctl, const ServiceRequest* wireRe
                 if (mutation.memoryReleased) ctl.gpu.memoryControlSurfaces = 0;
                 if (!hasOwned) { ctl.activeTarget = {}; ctl.activeTargetUuid = {}; ctl.activeTargetRole = GPU_LOCATION_ROLE_REQUIRED; }
                 daemon_settle_committed_domains(ctl, unverifiedAfter);
-                if (hardware.hasFan) daemon_fan_runtime_note_commit(ctl, "a committed Apply"); else if (!fanHoldBefore) ctl.fanFailureCount = 0;
-                daemon_settle_committed_fan(ctl, hardware, committedDesired, "committed Apply");
+                if (hardware.hasFan || !fanHoldBefore) ctl.fanFailureCount = 0;
+                daemon_settle_committed_fan(ctl, hardware, committedDesired, "a committed Apply", true);
                 if (!hasOwned && keepRecovery) daemon_enter_uncertain_state(ctl, "unreleased recovery coverage remains");
                 char guardErr[256] = {};
                 if (!auto_restore_note_explicit_success(ctl, "apply", guardErr,

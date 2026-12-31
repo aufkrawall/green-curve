@@ -45,7 +45,7 @@ Safer recovery after a failed Apply, sleep or a crash, and per-GPU saved state o
 
 ### Fixed
 
-- **Fan after a failed Apply:** it stays at 100% until you choose a fan setting, select Auto or reset.
+- **Fan after a failed Apply:** the driver gets it back; only if it refuses, the fan stays at 100% until you choose a fan setting, Auto or Reset.
 - **Linux fan curve:** it no longer freezes at its last speed after an incomplete resume.
 - **Windows fan control:** checks respect hysteresis, and 1-2% changes apply.
 - **Windows resume from sleep:** power limits and uniform GPU offsets are really put back.

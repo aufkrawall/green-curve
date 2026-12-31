@@ -81,6 +81,9 @@ static void service_disable_automatic_restore(DWORD lockoutReason,
     } else {
         stop_service_fan_runtime_thread();
     }
+    // What was published before still names the settings retired above.
+    if (g_serviceControlStateValid && service_runtime_lock_held_by_current_thread())
+        service_publish_control_state();
     debug_log("automatic restore: disabled without a hardware write (%s%s)\n",
         context && context[0] ? context : "unspecified safety condition",
         keepEmergencyOwnership ? "; emergency fan ownership retained" : "");

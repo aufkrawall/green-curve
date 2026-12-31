@@ -8,6 +8,7 @@
 
 #if !defined(_WIN32)
 #include "linux_full_sim_scenarios_ext.h"
+#include "linux_fan_handback_scenarios.h"
 #include "linux_recovery_scenarios.h"
 #include "sim_failed_write_scenarios.h"
 #include "sim_left_out_scenarios.h"
@@ -31,41 +32,35 @@ static int run_suite_quirks(linux_sim::SimDaemonHost& host) {
     return gc_sim::run_quirk_matrix(host, Ops{}, linux_sim::make_base_desired(), 22100);
 }
 
-int main() {
+int main(int argc, char** argv) {
+    struct Suite { const char* name; int (*run)(linux_sim::SimDaemonHost&); };
+    static const Suite suites[] = {
+        {"generations/VF", linux_sim::run_suite_generations_and_vf_shapes},
+        {"thermal/fan", linux_sim::run_suite_thermal_and_fans},
+        {"boot/standby/recovery", linux_sim::run_suite_boot_standby_and_recovery},
+        {"multi-GPU/security", linux_sim::run_suite_multi_gpu_and_security},
+        {"stateful random walk", linux_sim::run_suite_stateful_random_walk},
+        {"extended coverage", linux_sim::run_suite_extended_coverage},
+        {"failure recovery", linux_sim::run_suite_failure_recovery},
+        {"driver quirk", run_suite_quirks},
+        {"fan handback", linux_sim::run_suite_fan_handback},
+    };
+    const int count = (int)(sizeof(suites) / sizeof(suites[0]));
+    // --suites=<first>-<last> (1-based) runs a part, so parts can run side by side.
+    int first = 1, last = count;
+    if (argc > 1 && (argc != 2 || std::sscanf(argv[1], "--suites=%d-%d", &first, &last) != 2 || first < 1 || first > last || last > count)) {
+        std::fprintf(stderr, "linux_full_sim_fixture: unknown argument %s\n", argv[1]);
+        return 2;
+    }
     auto host = std::make_unique<linux_sim::SimDaemonHost>();
-    if (int rc = linux_sim::run_suite_generations_and_vf_shapes(*host)) {
-        std::fprintf(stderr, "linux_full_sim_fixture: generations/VF suite failed (%d)\n", rc);
-        return gc_test_exit_code(rc, "linux_full_sim_fixture: ");
+    for (int i = first; i <= last; ++i) {
+        if (const int rc = suites[i - 1].run(*host)) {
+            std::fprintf(stderr, "linux_full_sim_fixture: %s suite failed (%d)\n", suites[i - 1].name, rc);
+            return gc_test_exit_code(rc, "linux_full_sim_fixture: ");
+        }
     }
-    if (int rc = linux_sim::run_suite_thermal_and_fans(*host)) {
-        std::fprintf(stderr, "linux_full_sim_fixture: thermal/fan suite failed (%d)\n", rc);
-        return gc_test_exit_code(rc, "linux_full_sim_fixture: ");
-    }
-    if (int rc = linux_sim::run_suite_boot_standby_and_recovery(*host)) {
-        std::fprintf(stderr, "linux_full_sim_fixture: boot/standby/recovery suite failed (%d)\n", rc);
-        return gc_test_exit_code(rc, "linux_full_sim_fixture: ");
-    }
-    if (int rc = linux_sim::run_suite_multi_gpu_and_security(*host)) {
-        std::fprintf(stderr, "linux_full_sim_fixture: multi-GPU/security suite failed (%d)\n", rc);
-        return gc_test_exit_code(rc, "linux_full_sim_fixture: ");
-    }
-    if (int rc = linux_sim::run_suite_stateful_random_walk(*host)) {
-        std::fprintf(stderr, "linux_full_sim_fixture: stateful random-walk failed (%d)\n", rc);
-        return gc_test_exit_code(rc, "linux_full_sim_fixture: ");
-    }
-    if (int rc = linux_sim::run_suite_extended_coverage(*host)) {
-        std::fprintf(stderr, "linux_full_sim_fixture: extended coverage suite failed (%d)\n", rc);
-        return gc_test_exit_code(rc, "linux_full_sim_fixture: ");
-    }
-    if (int rc = linux_sim::run_suite_failure_recovery(*host)) {
-        std::fprintf(stderr, "linux_full_sim_fixture: failure recovery suite failed (%d)\n", rc);
-        return gc_test_exit_code(rc, "linux_full_sim_fixture: ");
-    }
-    if (int rc = run_suite_quirks(*host)) {
-        std::fprintf(stderr, "linux_full_sim_fixture: driver quirk suite failed (%d)\n", rc);
-        return gc_test_exit_code(rc);
-    }
-    std::printf("linux_full_sim_fixture: all 8 suites passed (generations, thermal/fans, hot/cold boot, standby, crash/boot-end, multi-GPU, multi-user, random walk, extended faults/handback/rollback/mutex/fidelity, failure recovery matrix, driver quirks)\n");
+    if (first > 1 || last < count) std::printf("linux_full_sim_fixture: suites %d-%d passed\n", first, last);
+    else std::printf("linux_full_sim_fixture: all %d suites passed (generations, thermal/fans, hot/cold boot, standby, crash/boot-end, multi-GPU, multi-user, random walk, extended faults/handback/rollback/mutex/fidelity, failure recovery matrix, driver quirks, fan handback)\n", count);
     return 0;
 }
 #else

@@ -427,6 +427,11 @@ static bool service_ownership_handback_run_locked(const char* origin,
         debug_log("ownership handback (%s): reset to stock ok=%d attempted=%d detail=%s\n",
             origin, resetOk ? 1 : 0, resetAttempted ? 1 : 0,
             resetDetail[0] ? resetDetail : "none");
+        if (resetOk && !fanOk) {
+            // Reset verified driver control itself and retired marker and fault.
+            fanOk = true;
+            debug_log("ownership handback (%s): the Reset returned the fan the first attempt could not\n", origin);
+        }
     }
     g_serviceHandbackRunning = false;
 
@@ -454,6 +459,7 @@ static bool service_ownership_handback_run_locked(const char* origin,
         set_message(fault.detail, sizeof(fault.detail), "%s; %s handback",
             fanReport.summary[0] ? fanReport.summary : "emergency handback incomplete", origin);
         service_fan_runtime_handback_publish(&fault, scope == OWNERSHIP_HANDBACK_SCOPE_FULL);
+        service_publish_control_state();
     }
     if (!success) {
         set_message(detail, detailSize, "%s%s%s",

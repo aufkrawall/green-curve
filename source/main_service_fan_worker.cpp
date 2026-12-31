@@ -108,8 +108,7 @@ static bool service_refresh_idle_telemetry(char* detail, size_t detailSize) {
         return false;
     }
 
-    populate_control_state(&g_serviceControlState);
-    g_serviceControlStateValid = true;
+    service_publish_control_state();
     mark_service_telemetry_cache_updated("idle telemetry");
     return true;
 }
@@ -149,6 +148,7 @@ static bool service_refresh_telemetry_for_request(char* detail, size_t detailSiz
         }
     }
 
+    service_read_controls_after_loss("telemetry");
     ULONGLONG now = GetTickCount64();
     if (runtimeActive) {
         if (!service_telemetry_cache_is_fresh(now)) {
@@ -200,10 +200,7 @@ static bool service_refresh_telemetry_for_request(char* detail, size_t detailSiz
         }
     }
 
-    if (!g_serviceControlStateValid) {
-        populate_control_state(&g_serviceControlState);
-        g_serviceControlStateValid = true;
-    }
+    if (!g_serviceControlStateValid) service_publish_control_state();
     if (detail && detailSize > 0) detail[0] = 0;
     return true;
 }

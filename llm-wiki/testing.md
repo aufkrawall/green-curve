@@ -59,7 +59,7 @@ Source anchors: `tests/sim_gpu_profiles.h`, `tests/sim_virtual_world.h`,
   replacement from Linux legacy composition semantics.
 - **Centralized POSIX exit normalization (`tests/test_exit_status.h`):**
   `gc_test_exit_code()` preserves `0` and `GC_TEST_EXIT_ENVIRONMENT_BLOCKED`
-  (`120`) while mapping codes divisible by 256 (e.g., `20616`, `20872`) to
+  (`120`) while mapping codes divisible by 256 (e.g., `20480`, `20736`) to
   nonzero `[1..119]`, wired into `regression_main.cpp`,
   `linux_full_sim_fixture.cpp`, and `windows_full_sim_fixture.cpp`.
 - **Integrated Linux daemon simulator (`tests/linux_full_sim_fixture.cpp`, 6 suites):**
@@ -277,8 +277,13 @@ Source anchors: `tests/sim_gpu_profiles.h`, `tests/sim_virtual_world.h`,
   shows some races: repeat it pinned to two or three cores (`taskset`).
 - **Coverage:** `python tools/sim_build.py --coverage` lists line coverage per write-path file
   and the functions no simulation runs. A list to read, not a gate.
-- **Mutations `M79`-`M121` (`tools/sim_extended_mutations.py`):** one per defect found this way.
-  A new Windows id has to be named in a shard of `sim-extended.yml`.
+- **Fans given back and held:** `tests/linux_fan_handback_scenarios.h` (suite 9, `22500-22519`)
+  and `tests/windows_fan_hold_scenarios.h` (suite 17, `22600-22622`).
+- **Mutations `M79`-`M121` (`tools/sim_extended_mutations.py`):** one per defect found this way;
+  from `M122` on in `tools/sim_safety_mutations.py`. A new Windows id has to be named in a
+  shard of `sim-extended.yml`.
+- **Both service simulations take `--suites=a-b`**; `tools/sim_build.py` lists the parts, and the
+  mutation tool runs them side by side.
 - **Two accounts against the installed daemon:** `tools/linux_package_container_inner.sh`
   starts the packaged daemon and asserts socket mode, a served group member, a refused
   outsider and private state files on every packaged distribution.
