@@ -26,6 +26,22 @@
 - An editor that withdraws a setting changes its own controls inside a programmatic
   update; otherwise the change counts as a choice.
 
+## Pause of the Linux fan worker (2026-12-31)
+
+- The worker pauses while the fan itself is in doubt or held, not because some other
+  setting is (`linux_daemon_fan_dormant()`, `source/linux_gpu_controller.h`). Entering the
+  uncertain state after a failed write hands the fan back and drops the setting, so there
+  is nothing left to run. A partial Apply after an incomplete resume also marks the state
+  uncertain, without a handback: a general pause there would leave the fan standing at
+  its last manual speed. Pinned by `21427-21429`, mutation `M106`.
+
+## Critical temperature under a user's fan setting (2026-12-31)
+
+- The configured fan is obeyed at any temperature. Both clients show a notice when the
+  sensor reaches 90 °C while that setting holds a fan below its maximum, and withdraw it
+  below 85 °C (`source/fan_heat_notice_policy.h`). Taking the fan away instead was decided
+  against: it would change what the user configured.
+
 ## Shared non-transactional emergency fan handback (2026-12-29)
 
 Source anchors: `source/fan_emergency_handback_policy.h`,
@@ -40,9 +56,9 @@ Source anchors: `source/fan_emergency_handback_policy.h`,
 `source/linux_backend_fan_control.h` (`linux_backend_emergency_fan_handback()`),
 `source/linux_fan_ownership.h`,
 `source/linux_fan_runtime.h`,
-`tests/windows_full_sim_scenarios_ext.h` (Suite 9A/9B, `15820-15831`),
-`tests/linux_full_sim_scenarios_ext.h` (`15905-15909`),
-`tests/sim_virtual_world_tests.cpp` (`15580-15583`),
+`tests/windows_full_sim_scenarios_ext.h` (Suite 9A/9B, `20820-15831`),
+`tests/linux_full_sim_scenarios_ext.h` (`20905-15909`),
+`tests/sim_virtual_world_tests.cpp` (`20580-15583`),
 `tools/sim_gates.py`.
 
 - **Why transactional fan writes failed emergency cooling:** ordinary manual
@@ -69,7 +85,7 @@ Source anchors: `source/fan_emergency_handback_policy.h`,
   confirms Auto; if `!autoWriteOk[f]`, one bounded emergency duty retry
   (`recoveryEmergencyAttemptedCount` / `recoveryEmergencyVerifiedCount`) runs
   so a transient error or one-shot `SILENT_NOOP` recovers to protective duty
-  when the manual emergency path works (`15587`, `15980-15981`, `16020`,
+  when the manual emergency path works (`20587`, `20980-15981`, `21020`,
   `M29`).
   Mixed-fan `unsupportedAutoCount` is tracked explicitly, and compact summary
   tags (`rec-auto-unverified`, `auto+emg-fail`, `emg-pol+duty-fail`,
@@ -84,7 +100,7 @@ Source anchors: `source/fan_emergency_handback_policy.h`,
   records with `handback != SERVICE_FAN_HANDBACK_DRIVER_AUTO` are cleared
   (preserving confirmed stalls and standby stashes): Windows via
   `service_fan_fault_clear_stale_handback()` (`source/main_service_fan_fault.cpp`,
-  `16025-16026`, `M35`) and Linux in `source/linux_fan_ownership.h` (`16022`,
+  `21025-16026`, `M35`) and Linux in `source/linux_fan_ownership.h` (`21022`,
   `M32`).
 - **First-Apply fan mutation tracking & rollback Auto dedup (Windows):**
   `AppData` tracks `fanMutationAttempted`,
@@ -97,12 +113,12 @@ Source anchors: `source/fan_emergency_handback_policy.h`,
   AUTO || fanMutationAttempted` and records both verified Auto and incomplete
   outcomes instead of discarding them;
   `service_release_owned_fan_on_write_failure()` skips a duplicate second
-  handback pass when rollback already verified Auto (`M28`, `15981`), or
+  handback pass when rollback already verified Auto (`M28`, `20981`), or
   consumes an incomplete rollback record directly and publishes the non-Auto
   `ServiceFanFault` even when no prior manual fan intent existed.
-  Verified by Suite 10F-1 (`15980-15981`, fail-after-mutation, 1-shot
+  Verified by Suite 10F-1 (`20980-15981`, fail-after-mutation, 1-shot
   `SILENT_NOOP` recovery to 100%, persistent `SILENT_NOOP` at 35% with fault
-  and ownership, and `defaultFanCalls == 3` dedup), `10F-1c` (`16025-16026`),
+  and ownership, and `defaultFanCalls == 3` dedup), `10F-1c` (`21025-16026`),
   and `M21`/`M28`/`M29`/`M35`.
 - **Emergency ownership separation (Windows):** both
   `service_fan_runtime_handback_publish(..., retireNonFanIntent = true)`
@@ -132,9 +148,9 @@ Source anchors: `source/fan_emergency_handback_policy.h`,
   handback is incomplete. In `source/linux_daemon_snapshot_runtime.cpp`,
   `populate_snapshot()` reports `FAN_MODE_FIXED` (with emergency duty and
   dormant worker flags) whenever the ownership marker matches the selected GPU
-  and `fanFault` holds non-Auto emergency/unresolved ownership (`16021`,
+  and `fanFault` holds non-Auto emergency/unresolved ownership (`21021`,
   `M30`), so snapshots never claim `AUTO` while manual emergency cooling holds
-  a fan. Covered by Linux Suite 8b (`15986`), 8c (`15987`), 8j (`16020-16022`),
+  a fan. Covered by Linux Suite 8b (`20986`), 8c (`20987`), 8j (`21020-16022`),
   and `M23`/`M30`/`M32`.
 - **Watchdog coverage:** `service_release_owned_fan_on_write_failure()`,
   `service_shutdown_owned_fan()`, `escalate_fan_runtime_handback()`, and the
@@ -146,9 +162,9 @@ Source anchors: `source/fan_emergency_handback_policy.h`,
   owned manual fan was caught by Suite 8 random-walk exploration and fixed via
   `service_release_owned_fan_on_write_failure()`. Ordinary Reset continues to
   use `service_reset_fan_to_driver()`.
-- **Verification:** Suite 9A/9B (`15820-15831`, including standalone
-  no-worker watchdog check), Linux Suite 6 (`15905-15909`), virtual-world
-  policy permutations (`15580-15583`), `stateful_sim` libFuzzer (20,000 runs),
+- **Verification:** Suite 9A/9B (`20820-15831`, including standalone
+  no-worker watchdog check), Linux Suite 6 (`20905-15909`), virtual-world
+  policy permutations (`20580-15583`), `stateful_sim` libFuzzer (20,000 runs),
   mutation checks (`M1`-`M4`, `M8` all killed), and source gates in
   `tools/sim_gates.py`, `tools/fan_gates.py`, and `tools/apply_ceiling_gates.py`.
   Software-simulated only; physical multi-fan partial-refusal hardware remains
@@ -1068,10 +1084,6 @@ validates every byte of the summary as UTF-8 on Linux.
 
 ## Open questions
 
-- No thermal failsafe: a user curve may request a low duty at a high
-  temperature and the runtime obeys it. Handing back to driver auto above a
-  critical temperature would change configured semantics, so it is a product
-  decision, not a fix.
 - The fan pulse cannot run while an Apply holds the runtime mutex (up to the
   ~20 s handler budget); the fan keeps its last duty for that time.
 - Stall detection needs sensor proof from this process: after a service or
@@ -1092,9 +1104,9 @@ validates every byte of the summary as UTF-8 on Linux.
     `source/linux_fan_runtime.h`, `source/linux_fan_ownership.h`,
     `source/linux_auto_restore_runtime.h`). Unrelated non-fan Applies strip
     dormant `hasFan` intent and keep `fanRecoveryHold = true` so emergency
-    cooling never drops back to 35% or a custom curve (`16030-16034`, `M36`);
+    cooling never drops back to 35% or a custom curve (`21030-16034`, `M36`);
     fan-only Auto Applies clear only `SERVICE_MUTATION_DOMAIN_FAN` while
-    leaving untouched uncertain domains uncertain (`16035-16039`, `M38`), and
+    leaving untouched uncertain domains uncertain (`21035-16039`, `M38`), and
     `linux_daemon_commit_record_state()` persists `LINUX_DAEMON_RECORD_UNCERTAIN`
     when uncertainty remains so crash/restart preserves recovery gating.
     Partial manual-fan Applies while other domains remain uncertain refuse
@@ -1105,10 +1117,10 @@ validates every byte of the summary as UTF-8 on Linux.
     adds `FanHandbackAutoResult` and `assumedAutoCount`: when policy readback
     is unsupported and `setDefaultFanSpeed` succeeded silently while
     `setFanControlPolicy(AUTO)` explicitly failed, it tags
-    `auto-setter-conflict` instead of assuming Auto (`15590`, `16045`, `16050`,
+    `auto-setter-conflict` instead of assuming Auto (`20590`, `21045`, `21050`,
     `M41`). When initial Auto succeeded, emergency cooling failed/no-oped, and
     bounded Auto recovery failed or stayed unverified, it executes one bounded
-    final emergency duty retry (`15591`, `16046`, `16051`, `M42`).
+    final emergency duty retry (`20591`, `21046`, `21051`, `M42`).
   - No live GPU hardware run.
 - 2026-11-20: Fan stall detection and the v39 fan fault record (top of page).
   Native Windows `python build.py --test` and `--gates` passed after each

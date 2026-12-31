@@ -5,22 +5,22 @@
 Source anchors: `tests/sim_gpu_profiles.h`, `tests/sim_virtual_world.h`,
 `tests/sim_driver_dispatch.h`, `tests/sim_fault_scheduler.h`,
 `tests/sim_reference_model.h`, `tests/sim_invariants.h`,
-`tests/test_exit_status.h`, `tests/sim_virtual_world_tests.cpp` (`15520-15545`,
-`15564-15589`),
+`tests/test_exit_status.h`, `tests/sim_virtual_world_tests.cpp` (`20520-15545`,
+`20564-15589`),
 `tests/linux_full_sim_fixture.cpp` + `tests/linux_full_sim_harness.h` +
-`tests/linux_full_sim_scenarios.h` + `tests/linux_full_sim_scenarios_ext.h` (`15900-15943`, `15986-15996`, `16010-16024`),
+`tests/linux_full_sim_scenarios.h` + `tests/linux_full_sim_scenarios_ext.h` (`20900-15943`, `20986-15996`, `21010-16024`),
 `tests/windows_full_sim_fixture.cpp` + `tests/windows_full_sim_win32_shim.h` +
 `tests/windows_full_sim_harness.h` + `tests/windows_full_sim_scenarios_core.h` +
-`tests/windows_full_sim_scenarios_sys.h` + `tests/windows_full_sim_scenarios_ext.h` (`15820-15847`) +
-`tests/windows_full_sim_scenarios_s2.h` (Suite 10A-10F, `15950-15984`, `15997-16000`, `16025-16026`),
-`tests/sim_differential_tests.cpp` (`15850-15899`),
+`tests/windows_full_sim_scenarios_sys.h` + `tests/windows_full_sim_scenarios_ext.h` (`20820-15847`) +
+`tests/windows_full_sim_scenarios_s2.h` (Suite 10A-10F, `20950-15984`, `20997-16000`, `21025-16026`),
+`tests/sim_differential_tests.cpp` (`20850-15899`),
 `tests/stateful_sim_fuzz.h` + `tests/fuzz-corpus/stateful_sim/`,
 `tests/integrated_sim_fuzz.cpp`,
 `.github/workflows/ci.yml`, `.github/workflows/sim-extended.yml`,
 `tools/sim_gates.py`, `tools/sim_differential_compare.py`,
 `tools/sim_mutation_check.py`, `tools/security_gates.py`.
 
-- **Unified virtual GPU/OS world (`15520-15545`, `15564-15586`):** deterministic
+- **Unified virtual GPU/OS world (`20520-15545`, `20564-15586`):** deterministic
   integer milli-°C closed-loop thermal plant with configurable
   `excursionTempThresholdC` / `excursionSafeDutyPct` (capped by `fanMaxPct`),
   observation-window peak, excursion-time fan health snapshots, and sustained
@@ -37,21 +37,21 @@ Source anchors: `tests/sim_gpu_profiles.h`, `tests/sim_virtual_world.h`,
   Windows shims and Linux `sim_pl_mutex_*` / `sim_cond_*wait` hooks plus
   `check_disk_io()`; and 9 GPU profiles (unsupported/future GPUs keep default
   read+write).
-- **Oracles and persistent independent reference model (`15500-15515`, `15550-15568`):**
+- **Oracles and persistent independent reference model (`20500-15515`, `20550-15568`):**
   `oracle_check_no_orphaned_manual_fan_ex()` checks every fan `0..fanCount-1`
   across all GPUs (matched by physical PCI identity) and requires truthful
   emergency/unresolved ownership, non-AUTO fault, and `activeFanMode != AUTO`
   even at 100% emergency duty. `oracle_check_thermal_safety_ex` distinguishes
   `seized` from `writeRefused`, catches historical excursions after cooldown,
   and enforces `requireFaultOnAllDead`; `oracle_check_sensor_plausibility`
-  (`15512`) runs inside both harnesses. `RefDomainState` tracks persistent
+  (`20512`) runs inside both harnesses. `RefDomainState` tracks persistent
   intent, retired domains, `expectedPinActive` / `expectedFlattenActive`, and
   ownership-aware excluded-prefix points (`ci >= priorState->gpuOffsetExcludeLow`),
   while `RefWalkStats` keeps acceptance statistics independent of
   `ref_model_reset()`. Verifies every populated editable VF point (not a
-  3-point sample; negative control `15588`), retained `FLATTEN` ceilings even
+  3-point sample; negative control `20588`), retained `FLATTEN` ceilings even
   when a later sparse request omits `hasLock` (with quantized thermal-boost
-  allowance strictly on sparse non-graphics updates; negative control `15589`),
+  allowance strictly on sparse non-graphics updates; negative control `20589`),
   retained explicit absolute edits, `HARD` pin and `FLATTEN` state, untouched
   memory/power preservation gated on trusted prior hardware, full
   split-backend residual VF deltas (all signs), and full Reset-to-stock VF
@@ -59,22 +59,22 @@ Source anchors: `tests/sim_gpu_profiles.h`, `tests/sim_virtual_world.h`,
   replacement from Linux legacy composition semantics.
 - **Centralized POSIX exit normalization (`tests/test_exit_status.h`):**
   `gc_test_exit_code()` preserves `0` and `GC_TEST_EXIT_ENVIRONMENT_BLOCKED`
-  (`120`) while mapping codes divisible by 256 (e.g., `15616`, `15872`) to
+  (`120`) while mapping codes divisible by 256 (e.g., `20616`, `20872`) to
   nonzero `[1..119]`, wired into `regression_main.cpp`,
   `linux_full_sim_fixture.cpp`, and `windows_full_sim_fixture.cpp`.
 - **Integrated Linux daemon simulator (`tests/linux_full_sim_fixture.cpp`, 6 suites):**
   proper `pl_mutex_init`/`pl_mutex_destroy` lifetime across 8x start/stop/crash/
-  restart cycles (`15900-15904`), exact 3-fan emergency-handback permutations
-  (`15905-15909`), distinct successful vs true failed rollback (`15910-15918`),
-  3-adapter fidelity/metamorphic checks (`15919-15923`), non-resetting
-  selective→uniform (`15926-15931`, random walk includes non-resetting ops),
-  stale-Auto handback (`15932-15935`), post-`stop_daemon(true)` 2-fan shutdown
-  (`15936-15937`), baseline unlock-after-VF (`15938-15939`),
-  fault/interleaving/thermal checks (`15940-15943`), third-review Suites 8b–8f
-  (`15986-15996`: shutdown `SILENT_NOOP`, cached `getNumFans`, 6-way sign
+  restart cycles (`20900-15904`), exact 3-fan emergency-handback permutations
+  (`20905-15909`), distinct successful vs true failed rollback (`20910-15918`),
+  3-adapter fidelity/metamorphic checks (`20919-15923`), non-resetting
+  selective→uniform (`20926-15931`, random walk includes non-resetting ops),
+  stale-Auto handback (`20932-15935`), post-`stop_daemon(true)` 2-fan shutdown
+  (`20936-15937`), baseline unlock-after-VF (`20938-15939`),
+  fault/interleaving/thermal checks (`20940-15943`), third-review Suites 8b–8f
+  (`20986-15996`: shutdown `SILENT_NOOP`, cached `getNumFans`, 6-way sign
   matrix on Turing+Pascal, minimized `seed=8` post-crash exclusion, live curve
-  runtime under frozen 40 °C), fourth-review Suites 8g–8k (`16010-16024`,
-  plus updated `15929`: Turing/Lovelace/Blackwell `FLATTEN` + uniform scalar
+  runtime under frozen 40 °C), fourth-review Suites 8g–8k (`21010-16024`,
+  plus updated `20929`: Turing/Lovelace/Blackwell `FLATTEN` + uniform scalar
   and resume, Turing pos/neg explicit `ci=32` + `0`/`+180`, post-crash unowned
   VF scalar refusal `seq=260`, post-crash unowned scalar exclusion refusal
   `seq=3810` + reset control, shutdown 1-shot `SILENT_NOOP` duty retry,
@@ -87,20 +87,20 @@ Source anchors: `tests/sim_gpu_profiles.h`, `tests/sim_virtual_world.h`,
   `hiddenPinObsBoundedEvents`).
 - **Integrated Windows service simulator (`tests/windows_full_sim_fixture.cpp`, 11 suites):**
   8.3 short-path normalization via `GetLongPathNameA()` and checked directory
-  creation (`15803`), cold-boot overflow refusal (`15747`), PnP
-  disable/re-enable/swap recovery (`15779`), Suite 9A-9F (`15820-15847`), and
-  Suite 10A-10F (`tests/windows_full_sim_scenarios_s2.h`, `15950-15984`,
-  `15997-16000`, `16025-16026`): emergency ownership intent retirement
-  (`15950-15957`), 9-case mixed-sign VF/scalar matrix (`15958-15962`),
-  stale-Auto handback (`15963-15967`), real `g_serviceLifecycleInbox` /
-  `g_serviceLifecycleState` mid-transaction interleaving (`15971`),
-  third- and fourth-review 10F-1..10F-4 (`15980-15984`, `16025-16026`:
+  creation (`20803`), cold-boot overflow refusal (`20747`), PnP
+  disable/re-enable/swap recovery (`20779`), Suite 9A-9F (`20820-15847`), and
+  Suite 10A-10F (`tests/windows_full_sim_scenarios_s2.h`, `20950-15984`,
+  `20997-16000`, `21025-16026`): emergency ownership intent retirement
+  (`20950-15957`), 9-case mixed-sign VF/scalar matrix (`20958-15962`),
+  stale-Auto handback (`20963-15967`), real `g_serviceLifecycleInbox` /
+  `g_serviceLifecycleState` mid-transaction interleaving (`20971`),
+  third- and fourth-review 10F-1..10F-4 (`20980-15984`, `21025-16026`:
   first-Apply manual fan ownership across fail-after-mutation, 1-shot
   `SILENT_NOOP` emergency duty recovery to 100%, and persistent `SILENT_NOOP`
   at 35% with retained ownership and fault; 10F-1b verified-rollback Auto
   dedup `defaultFanCalls == 3`; 10F-1c stale `REPEATED_FAILURES` fault clear;
   Pascal `-10→+66` stale selective cache; live curve runtime under frozen
-  40 °C), and extended-walk regressions 10F-5..10F-8 (`15997-16000`, including
+  40 °C), and extended-walk regressions 10F-5..10F-8 (`20997-16000`, including
   strengthened `10F-7b` and `10F-7c` for Windows `HARD`-lock anchor release
   and `FLATTEN -> HARD` clamped-tail anchor skip, split into `GC_NOINLINE`
   sibling functions with `static SimServiceHost` in
@@ -151,13 +151,13 @@ Source anchors: `tests/sim_gpu_profiles.h`, `tests/sim_virtual_world.h`,
   `build.py --gates` and `--test`.
 - **Round 5 additions (PR #25, 2026-12-29):**
   - **Targeted Round 5 regressions:** `tests/sim_virtual_world_tests.cpp`
-    (`15590-15594`, Finding 8 Cases A/B + Finding 7 multi-excursion / >8
+    (`20590-15594`, Finding 8 Cases A/B + Finding 7 multi-excursion / >8
     overflow negative controls); `tests/linux_full_sim_scenarios_ext.h`
-    (`16011`/`16016` zero-write assertions, `16030-16034` emergency hold,
-    `16035-16039` per-domain uncertainty across resume & crash/restart,
-    `16040-16044` per-point unowned excluded-prefix and selective-over-scalar
-    refusals, `16045-16047` Linux handback Cases A/B and fan runtime faults);
-    `tests/windows_full_sim_scenarios_s2.h` (`16050-16052`, Windows handback
+    (`21011`/`21016` zero-write assertions, `21030-16034` emergency hold,
+    `21035-16039` per-domain uncertainty across resume & crash/restart,
+    `21040-16044` per-point unowned excluded-prefix and selective-over-scalar
+    refusals, `21045-16047` Linux handback Cases A/B and fan runtime faults);
+    `tests/windows_full_sim_scenarios_s2.h` (`21050-16052`, Windows handback
     Cases A/B and fuzz `seq=62` standby power-limit restore).
   - **Integrated fuzzing & mutation expansion:** `tests/integrated_sim_fuzz.cpp`
     now carries 19 named seeds + 4 pinned fifth-review RNG sequences
@@ -218,24 +218,24 @@ Source anchors: `tests/sim_gpu_profiles.h`, `tests/sim_virtual_world.h`,
   `client_settings_model.h`, `stateful_sim_fuzz.h`. *Virtual:* GPU, driver, clocks,
   temperature, power states, registry, service manager, session list. Physical
   cards, real suspend and driver updates are not covered by any of them.
-- **Recovery matrices:** `tests/linux_recovery_scenarios.h` (`16300-16499`) and
+- **Recovery matrices:** `tests/linux_recovery_scenarios.h` (`21300-16499`) and
   `tests/windows_recovery_scenarios.h` (suite 11, `17400-17493`) send every scope
   with and without a fan during an emergency hold and restart the service with a
   driver that still refuses Auto, then accepts it. Suite 11 also pins that an
   owned GPU offset survives a suspend, an outside reset and a lock-only baseline
   reset, for all five generations and all scopes; that a fan choice answers one
-  failure only (`17440-17443`, Linux `16450-16453`); that a request built on
+  failure only (`17440-17443`, Linux `21450-16453`); that a request built on
   changed settings writes nothing (`17450-17454`); offset, curve and lock in every
   order with a warmer or colder wake and what may follow a refused restore
   (`17460-17472`); a driver that takes a held fan back (`17480-17485`, Linux
-  `16440-16449`); and two overlapping requests with different hold decisions
+  `21440-16449`); and two overlapping requests with different hold decisions
   (`17490-17493`).
 - **Fuzz model (`tests/integrated_fuzz_model.h`):** what may be unconfirmed is
   derived from what the fuzzer did (a fault that fired, a crash, a suspend), never
   from the service's own opinion. After every operation `check_reported_state()`
   requires, setting by setting, that a value the service does not call missing is
   on the GPU, clock pin included, and that it calls nothing missing that was not
-  disturbed (`15568-15571`). There is no blanket exemption for an uncertain state. A
+  disturbed (`20568-15571`). There is no blanket exemption for an uncertain state. A
   baseline-reset control runs before every campaign, with a deliberately wrong
   model and a deliberately stale GPU. `--extended` adds scoped, whole-profile,
   impossible and (Windows) crash operations; the default byte format is unchanged
@@ -251,6 +251,35 @@ Source anchors: `tests/sim_gpu_profiles.h`, `tests/sim_virtual_world.h`,
   part; service and daemon defects must fail their recovery codes. Suites
   `win_gui` and `linux_tui` build the whole client. `sim-extended.yml` runs them in
   shards, together with eight bounded Windows fuzz shards.
+- **Two-GPU campaign (`tests/wide_sim_fuzz.h`, `integrated_sim_fuzz --wide`, 2026-12-31):**
+  generated sequences over two cards: offsets, own curve points, locks, memory, power,
+  fan, every scope, a fault at any write (fails before, fails after it took effect, or
+  vanishes), suspend, service death, reboot, driver update used before the restart, an
+  outdated editor and (Windows) another user. It judges every step: the other card is
+  untouched, what is reported is on the GPU, no single voltage point runs above both
+  settings (`TransientPointCheck`, `20516`), own points hold (`22306`), and Reset ends at
+  stock (`22301-22304`). Coverage floors fail a campaign that did not reach an operation
+  or fault often enough. A failing input is shrunk and printed as bytes; `--seq N`
+  repeats one, `--wide --replay <file>` the shortened bytes. Known limit: offsets a failed Apply left on idle low points are owned by
+  nobody until the next Reset or full profile.
+- **Fixed sequences from the campaign**, for both services: `tests/sim_failed_write_scenarios.h`
+  (`22120-22125`), `tests/sim_left_out_scenarios.h` (`22130-22140`: points a new setting
+  leaves out, the way between two settings, a change that fails half way, a lost write) and
+  `tests/sim_quirk_matrix.h` (`22100-22106`: driver peculiarities times operations).
+  Linux only: `21427-21429` and `21480-21490` in `linux_recovery_scenarios.h` (fan curve
+  after an incomplete resume; double, early and interrupted wake-ups).
+- **Service loops (`tests/windows_service_loop_scenarios.h`):** the production main, fan and
+  lifecycle passes run on virtual time (`main_service_host_passes.h`).
+- **Data races:** `python tools/sim_build.py --sanitize=thread linux_race_fixture` runs the
+  daemon's real threads (`FreeRunning` in `linux_full_sim_harness.h`). Linux only.
+- **Coverage:** `python tools/sim_build.py --coverage` lists line coverage per write-path file
+  and the functions no simulation runs. A list to read, not a gate.
+- **Mutations `M79`-`M119` (`tools/sim_extended_mutations.py`):** one per defect found this way.
+  A new Windows id has to be named in a shard of `sim-extended.yml`.
+- **Two accounts against the installed daemon:** `tools/linux_package_container_inner.sh`
+  starts the packaged daemon and asserts socket mode, a served group member, a refused
+  outsider and private state files on every packaged distribution.
+- **What only hardware can show:** [hardware-checks.md](hardware-checks.md).
 - **Verification limits:** all hardware, driver, thermal, power-state, WTS,
   and registry interactions remain software simulations; physical GPUs, live
   SCM/systemd lifecycle transitions, and real driver upgrades remain separately

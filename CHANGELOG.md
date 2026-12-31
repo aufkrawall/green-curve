@@ -29,49 +29,53 @@
 
 ## Unreleased
 
-Safer recovery after a failed Apply, sleep or an unexpected shutdown, no settings that change back behind your back, and per-GPU saved state on Linux.
+Safer recovery after a failed Apply, sleep or a crash, and per-GPU saved state on Linux.
+
+### New
+
+- **Critical temperature:** a clear warning appears when the GPU overheats under your own fan setting, which is still obeyed.
+- **Auxiliary clocks:** SYS and VIDEO offsets now appear in the Windows dialog.
 
 ### Improved
 
-- **Several windows or users:** a draft follows settings changed elsewhere; an outdated one is not written but shown again for review.
-- **Settings lost in sleep:** what could not be restored is named and no longer shown as running.
-- **Service logs:** they name what a slow read waited for and survive a restart after a driver hang.
+- **Several windows or users:** a draft follows settings changed elsewhere.
+- **Settings lost in sleep:** what could not be restored is named.
+- **GPU offset result:** the message says when the driver delivered less.
 - **Config file:** the Windows service no longer writes its own records into your `config.ini`.
-- **Auxiliary clocks:** SYS and VIDEO offsets now appear in the Windows dialog.
 
 ### Fixed
 
-- **Fan after a failed Apply:** it stays at 100% until you choose a fan setting for that failure, select Auto or reset, and "held" ends once the driver has the fan again.
-- **Windows fan control:** periodic checks respect hysteresis, 1-2% changes apply, and a failed Apply returns fans one by one.
+- **Fan after a failed Apply:** it stays at 100% until you choose a fan setting, select Auto or reset.
+- **Linux fan curve:** it no longer freezes at its last speed after an incomplete resume.
+- **Windows fan control:** checks respect hysteresis, and 1-2% changes apply.
 - **Windows resume from sleep:** power limits and uniform GPU offsets are really put back.
-- **GPU offset and locks:** switching between uniform, selective and locked settings no longer stacks, loses or leaves offsets behind.
+- **Offsets, curve points and locks:** switching settings no longer stacks, loses or leaves any behind.
+- **Brief overshoots:** changing settings no longer lifts points above both the old and new curve.
+- **Hard clock lock:** unrelated changes no longer release it (Windows).
+- **Lost driver writes:** curve writes the driver drops are repeated, never reported as success.
+- **Reset:** works on GPUs without a clock limit.
 - **GTX 10 memory offset:** a failed lock no longer blocks it until Reset.
-- **Windows profiles:** Save after Load stores what the window shows, fixed-fan slots always load, and large files are preserved.
-- **Edits during an Apply:** changes made while Windows is still applying are kept.
+- **Windows multi-GPU:** switching GPUs no longer skips the top of the curve.
+- **Windows display:** the temperature updates with a fixed fan; the fan curve window stays on screen.
+- **Windows profiles:** Save after Load stores what the window shows, and fixed-fan slots always load.
 - **Unreachable profiles:** they are refused before anything changes.
-- **Windows driver recovery:** a stuck driver call, an Apply or a Reset during it no longer stops the service or automatic restore.
-- **Windows restart detection:** a new boot is no longer taken for the previous one.
-- **Windows service answers:** an occasional false "not responding" is gone.
-- **Linux after a failed write:** unconfirmed settings stay marked and are not reapplied at the next start.
-- **Linux shutdown:** Auto fans are left alone and emergency cooling is retried.
-- **Linux setup:** install and uninstall no longer overlap, and uninstall removes all systemd units.
-- **Linux TUI:** broken input cannot trigger Apply, and a closed terminal exits cleanly.
-- **Multi-GPU requests:** non-switching requests for another GPU are refused; only full state reads switch GPUs.
-- **Linux multi-GPU state:** saved settings stay with their GPU's UUID until that GPU is Reset.
+- **Windows driver recovery:** a stuck driver call no longer stops the service.
+- **Linux after a failed write:** unconfirmed settings are not reapplied at the next start.
+- **Linux TUI and setup:** broken input cannot trigger Apply; uninstall removes all systemd units.
+- **Linux multi-GPU:** saved settings stay with their GPU until it is Reset.
 
 ### Changed
 
-- **Automatic restore after an unexpected shutdown:** settings that were applied when the PC crashed or lost power wait for your next Apply.
-- **Matching versions:** update the app and its service or daemon together; an older one is refused.
+- **Automatic restore after an unexpected shutdown:** settings applied when the PC crashed or lost power wait for your next Apply.
 
 ### Security
 
-- **Windows service and installer:** hardened the app connection, internal locks, temporary folders and the relaunch after an update.
+- **Windows service and installer:** hardened the app connection, temporary folders and relaunch after an update.
 
 ### Compatibility notes
 
 - **Linux setup:** needs `flock`.
-- Update the app and its service or daemon together (protocol v43).
+- Update the app and its service or daemon together; an older one is refused.
 
 ## 0.34.0
 
