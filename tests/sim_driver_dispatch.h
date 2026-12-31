@@ -1017,8 +1017,16 @@ inline int sim_nvapi_get_arch_info(GPU_HANDLE h, nvapiGpuArchInfo_t* info) {
 inline int sim_nvapi_vf_read(void* h, void* buffer, int kind) {
     VirtualOsWorld* w = active_world();
     if (!w || !buffer) return -5;
-    w->enter_driver(kind == 0 ? "vfGetInfo" : (kind == 1 ? "vfGetStatus" : "vfGetControl"));
-    VirtualGpuDevice* g = w->gpu_from_handle(h);
+    const char* const api = kind == 0 ? "vfGetInfo" : (kind == 1 ? "vfGetStatus" : "vfGetControl");
+    w->enter_driver(api);
+    unsigned int gpuIdx = 0;
+    VirtualGpuDevice* g = w->gpu_from_handle(h, &gpuIdx);
+    const SimFaultDecision fd = w->faultScheduler.evaluate(api, SIM_FAULT_OP_READ, (int)gpuIdx, -1, w->monotonicMs);
+    if (fd.kind != SIM_FAULT_NONE) {
+        w->faultScheduler.note_applied(fd.ruleId);
+        sim_trace_nvml(w, (int)gpuIdx, -1, api, false, 0, 0, -1, fd);
+        return fd.kind == SIM_FAULT_GPU_LOST ? -6 : -1;
+    }
     if (!g || !g->present || g->nvapiHandleInvalidated || g->gpuLost) return -6;
     if (kind == 1 && g->vfStatusFails) return -1;
     if (kind == 2 && g->vfControlFails) return -1;
@@ -1036,7 +1044,8 @@ inline int sim_nvapi_vf_read(void* h, void* buffer, int kind) {
     VFCurvePoint live[VF_NUM_POINTS]{};
     g->evaluate_live_curve(live, nullptr, nullptr);
     for (int i = 0; i < g->profile.pointCount && i < VF_NUM_POINTS; ++i) {
-        bytes[masks[kind] + (unsigned int)(i / 8)] |= (unsigned char)(1u << (i % 8));
+        if (!g->notEditable[i])
+            bytes[masks[kind] + (unsigned int)(i / 8)] |= (unsigned char)(1u << (i % 8));
         if (kind == 1) {
             const unsigned int at = b.statusEntriesOffset + (unsigned int)i * b.statusEntryStride;
             const unsigned int rawFreq = live[i].freq_kHz * b.graphicsFrequencyScale;
@@ -1093,7 +1102,7 @@ inline int sim_nvapi_vf_control_set(void* h, void* buffer) {
     for (int i = 0; i < g->profile.pointCount && i < VF_NUM_POINTS; ++i) {
         if ((bytes[b.controlMaskOffset + (unsigned int)(i / 8)] & (1u << (i % 8))) == 0)
             continue;
-        if (g->ignoreVfMask[i]) continue;
+        if (g->ignoreVfMask[i] || g->notEditable[i]) continue;
         if (g->onePointPerBatchWrite && wroteOne) continue;
         const unsigned int at = b.controlEntryBaseOffset +
             (unsigned int)i * b.controlEntryStride + b.controlEntryDeltaOffset;

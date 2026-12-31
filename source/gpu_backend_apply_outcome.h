@@ -7,14 +7,22 @@
 // what was asked for: say how many follow, and return how many do not.
 static int apply_note_uniform_offset_shortfall(int offsetMHz, char* summary, size_t summarySize) {
     if (!vf_curve_global_gpu_offset_supported()) return 0;
-    int followed = 0, short_ = 0, firstShortCi = -1;
+    int followed = 0, short_ = 0, firstShortCi = -1, untouchable = 0;
     for (int vi = 0; vi < g_app.numVisible; ++vi) {
         const int ci = g_app.visibleMap[vi];
         if (g_app.curve[ci].freq_kHz == 0 || vf_point_in_flat_floor(g_app.vfFloorBinding.floor, g_app.curve, ci)) continue;
         if (abs(g_app.freqOffsets[ci] - offsetMHz * 1000) <= 12000) { ++followed; continue; }
+        // Never written, or a placeholder without a clock of its own: nothing is missing.
+        if (!(g_app.vfMask[ci / 8] & (1u << (ci % 8))) ||
+            vf_offset_zero_readback_is_benign(offsetMHz * 1000, g_app.freqOffsets[ci], g_app.curve[ci].freq_kHz,
+                VF_PLACEHOLDER_MAX_FREQ_MHz * 1000u)) {
+            ++untouchable;
+            continue;
+        }
         ++short_;
         if (firstShortCi < 0) firstShortCi = ci;
     }
+    if (untouchable) debug_log("uniform offset: %d point(s) the driver does not let anyone move are not counted\n", untouchable);
     if (short_ == 0) return 0;
     debug_log("uniform offset: %d of %d points follow %+d MHz; first other point %d has %d kHz\n",
         followed, followed + short_, offsetMHz, firstShortCi, g_app.freqOffsets[firstShortCi]);

@@ -611,14 +611,14 @@ def check_all(ctx, require_text, forbid_text, require_order_in_operation):
         require_text(_p(ctx, "gpu_backend.cpp"), function + "\n    g_applyScalarShiftEvidence.clear();",
                      "GPU session changes invalidate retained NVML composition evidence")
     require_order_in_operation(
-        _p(ctx, "gpu_backend.cpp"), "static bool nvapi_set_gpu_offset(int offsetkHz, bool forceWrite, const DesiredSettings* releases)",
+        _p(ctx, "gpu_backend.cpp"), "static bool nvapi_set_gpu_offset(int offsetkHz, bool forceWrite, const bool* writtenAgain)",
         "g_applyScalarShiftEvidence.clear();", "bool ok = nvml_set_clock_offset_domain(",
         "a scalar write invalidates old measurement evidence before reaching the driver")
     require_order_in_operation(
         apply_cpp,
         "static bool apply_desired_settings_service(const DesiredSettings* desired",
         "const auto preScalar = apply_scalar_shift_submission_snapshot(scalarReview.outgoingReleased,",
-        ": nvapi_set_gpu_offset(targetGpuOffsetkHz, false, desired)) {",
+        ": nvapi_set_gpu_offset(targetGpuOffsetkHz)) {",
         "the incoming scalar sample follows handback and precedes the new NVML write")
     # The deferral is only temporary if field logs can answer it: the apply
     # logs NVML/VF composition evidence on the separate NVML route.
@@ -1003,7 +1003,7 @@ def check_all(ctx, require_text, forbid_text, require_order_in_operation):
                  "explicit Windows Reset recognizes an absent Pascal lock domain")
     require_text(linux_ceiling_h, "linux_clock_control_proven_absent(g, t)",
                  "Linux baseline and final lock use the absent-control rule")
-    require_text(linux_rollback_h, "const bool noClockControl = linux_clock_control_proven_absent(g, t);",
+    require_text(linux_rollback_h, "bool noClockControl = linux_clock_control_proven_absent(g, t);",
                  "Pascal rollback restores prior settings when no cap can exist")
     require_text(_p(ctx, "linux_backend_reset.h"), "bool noControl = linux_clock_control_proven_absent(g, *context->ceiling);",
                  "explicit Linux Reset skips an absent locked-clock domain")

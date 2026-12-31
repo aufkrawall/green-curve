@@ -156,12 +156,6 @@ MUTATIONS = (
              "    if (false && !vf_curve_global_gpu_offset_supported() &&\n"
              "        g_app.readback.gpuOffset && g_app.gpuClockOffsetkHz != 0) {\n"
              "        int offsetMHz = g_app.gpuClockOffsetkHz / 1000;"),
-            ("    if (!vf_curve_global_gpu_offset_supported() &&\n"
-             "        g_app.readback.gpuOffset && g_app.gpuClockOffsetkHz != 0) {\n"
-             "        g_app.appliedGpuOffsetMHz = g_app.gpuClockOffsetkHz / 1000;",
-             "    if (false && !vf_curve_global_gpu_offset_supported() &&\n"
-             "        g_app.readback.gpuOffset && g_app.gpuClockOffsetkHz != 0) {\n"
-             "        g_app.appliedGpuOffsetMHz = g_app.gpuClockOffsetkHz / 1000;"),
         ),
         "suite": "win_sim",
         "expect": ("20846", "20847"),
@@ -484,10 +478,8 @@ MUTATIONS = (
     {
         "id": "M37_lnx_drop_prewrite_target_conflict",
         "file": "source/linux_backend_mutation.cpp",
-        "old": "        if (curveBuild.pointCount > 0 && !d->resetOcBeforeApply &&\n"
-               "            linux_curve_targets_conflict_with_absolute_intent(",
-        "new": "        if (false && curveBuild.pointCount > 0 && !d->resetOcBeforeApply &&\n"
-               "            linux_curve_targets_conflict_with_absolute_intent(",
+        "old": "    if (curveConflict) {\n",
+        "new": "    if (false && curveConflict) {\n",
         "suite": "linux_sim",
         "expect": ("21011", "21016"),
         "desc": "Fifth review F2: skip pre-write target conflict refusal (causes writes and uncertain rollback)",

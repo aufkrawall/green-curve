@@ -683,16 +683,20 @@ static int current_applied_gpu_offset_mhz(bool* fromHardware) {
         g_app.appliedGpuOffsetExcludeLowCount = 0;
         return offsetMHz;
     }
+    // Before anything remembered from a guess: own points and a flat tail shift what
+    // is read from the shape, and that would stay.
+    if (app_is_service_process() && g_serviceHasActiveDesired &&
+        service_own_offset_is_on_curve(g_serviceActiveDesired, g_app.curve, g_app.freqOffsets)) {
+        g_app.appliedGpuOffsetExcludeLowCount = g_serviceActiveDesired.gpuOffsetExcludeLowCount;
+        if (fromHardware) *fromHardware = true;  // most of its points were read back with it
+        debug_log_on_change("current_applied_gpu_offset_mhz: own selective offset=%d MHz exclude=%d is on the curve\n",
+            g_serviceActiveDesired.gpuOffsetMHz, g_serviceActiveDesired.gpuOffsetExcludeLowCount);
+        return g_app.appliedGpuOffsetMHz = g_serviceActiveDesired.gpuOffsetMHz;
+    }
     if (g_app.appliedGpuOffsetExcludeLowCount > 0 && g_app.appliedGpuOffsetMHz != 0
         && live_selective_gpu_offset_matches_requested_shape(g_app.appliedGpuOffsetMHz, g_app.appliedGpuOffsetExcludeLowCount, 12, nullptr)) {
         if (fromHardware) *fromHardware = true;
         debug_log_on_change("current_applied_gpu_offset_mhz: preserving session selective value=%d MHz\n", g_app.appliedGpuOffsetMHz);
-        return g_app.appliedGpuOffsetMHz;
-    }
-    if (!g_app.lastApplyUsedGpuOffset) {
-        debug_log_on_change("current_applied_gpu_offset_mhz: last apply did not use GPU offset, skipping detection\n");
-        g_app.appliedGpuOffsetMHz = vf_curve_global_gpu_offset_supported() ? 0 : (g_app.gpuClockOffsetkHz / 1000);
-        g_app.appliedGpuOffsetExcludeLowCount = 0;
         return g_app.appliedGpuOffsetMHz;
     }
     int persistedOffsetMHz = 0, persistedExcludeLowCount = 0;
@@ -703,10 +707,11 @@ static int current_applied_gpu_offset_mhz(bool* fromHardware) {
         if (fromHardware) *fromHardware = false;  // remembered request
         return persistedOffsetMHz;
     }
-    if (app_is_service_process() && g_serviceHasActiveDesired &&
-        service_own_offset_is_on_curve(g_serviceActiveDesired, g_app.curve, g_app.freqOffsets)) {
-        g_app.appliedGpuOffsetExcludeLowCount = g_serviceActiveDesired.gpuOffsetExcludeLowCount;
-        return g_app.appliedGpuOffsetMHz = g_serviceActiveDesired.gpuOffsetMHz;
+    if (!g_app.lastApplyUsedGpuOffset) {
+        debug_log_on_change("current_applied_gpu_offset_mhz: last apply did not use GPU offset, skipping detection\n");
+        g_app.appliedGpuOffsetMHz = vf_curve_global_gpu_offset_supported() ? 0 : (g_app.gpuClockOffsetkHz / 1000);
+        g_app.appliedGpuOffsetExcludeLowCount = 0;
+        return g_app.appliedGpuOffsetMHz;
     }
     int detectedSelectiveOffsetMHz = 0, detectedExcludeLowCount = 0;
     if (detect_live_selective_gpu_offset_state(&detectedSelectiveOffsetMHz, nullptr, &detectedExcludeLowCount)) {
@@ -735,48 +740,11 @@ static int current_applied_gpu_offset_mhz(bool* fromHardware) {
     return offsetMHz;
 }
 
+// The other half of the same answer.  Asked on its own, it is found the same way, so
+// offset and left-out points never describe two different settings.
 static bool current_applied_gpu_offset_excludes_low_points() {
-    if (!vf_curve_selective_gpu_offset_supported()) {
-        g_app.appliedGpuOffsetExcludeLowCount = 0;
-        return false;
-    }
-    if (!vf_curve_global_gpu_offset_supported() &&
-        g_app.readback.gpuOffset && g_app.gpuClockOffsetkHz != 0) {
-        g_app.appliedGpuOffsetMHz = g_app.gpuClockOffsetkHz / 1000;
-        g_app.appliedGpuOffsetExcludeLowCount = 0;
-        return false;
-    }
-    if (g_app.appliedGpuOffsetExcludeLowCount > 0 && g_app.appliedGpuOffsetMHz != 0
-        && live_selective_gpu_offset_matches_requested_shape(g_app.appliedGpuOffsetMHz, g_app.appliedGpuOffsetExcludeLowCount, 12, nullptr)) {
-        return true;
-    }
-    int persistedOffsetMHz = 0, persistedExcludeLowCount = 0;
-    if (load_matching_runtime_selective_gpu_offset_request(&persistedOffsetMHz, &persistedExcludeLowCount)) {
-        g_app.appliedGpuOffsetMHz = persistedOffsetMHz;
-        g_app.appliedGpuOffsetExcludeLowCount = persistedExcludeLowCount;
-        return persistedExcludeLowCount > 0;
-    }
-    if (!g_app.lastApplyUsedGpuOffset) {
-        debug_log_on_change("current_applied_gpu_offset_excludes_low_points: last apply did not use GPU offset, skipping detection\n");
-        g_app.appliedGpuOffsetMHz = vf_curve_global_gpu_offset_supported() ? 0 : (g_app.gpuClockOffsetkHz / 1000);
-        g_app.appliedGpuOffsetExcludeLowCount = 0;
-        return false;
-    }
-    int detectedSelectiveOffsetMHz = 0, detectedExcludeLowCount = 0;
-    if (detect_live_selective_gpu_offset_state(&detectedSelectiveOffsetMHz, nullptr, &detectedExcludeLowCount)) {
-        g_app.appliedGpuOffsetMHz = detectedSelectiveOffsetMHz;
-        g_app.appliedGpuOffsetExcludeLowCount = detectedExcludeLowCount;
-        return detectedExcludeLowCount > 0;
-    }
-    int desiredServiceOffsetMHz = 0, desiredServiceExcludeLowCount = 0;
-    if (service_active_desired_gpu_offset_fallback(&desiredServiceOffsetMHz, &desiredServiceExcludeLowCount)) {
-        g_app.appliedGpuOffsetMHz = desiredServiceOffsetMHz;
-        g_app.appliedGpuOffsetExcludeLowCount = desiredServiceExcludeLowCount;
-        return desiredServiceExcludeLowCount > 0;
-    }
-    g_app.appliedGpuOffsetMHz = g_app.gpuClockOffsetkHz / 1000;
-    g_app.appliedGpuOffsetExcludeLowCount = 0;
-    return false;
+    (void)current_applied_gpu_offset_mhz(nullptr);
+    return g_app.appliedGpuOffsetExcludeLowCount > 0;
 }
 
 static void resolve_effective_gpu_offset_state_for_config_save(const DesiredSettings* desired, int* gpuOffsetMHzOut, int* excludeLowCountOut) {

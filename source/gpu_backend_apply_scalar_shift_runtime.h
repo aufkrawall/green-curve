@@ -3,6 +3,8 @@
 #ifndef GREEN_CURVE_GPU_BACKEND_APPLY_SCALAR_SHIFT_RUNTIME_H
 #define GREEN_CURVE_GPU_BACKEND_APPLY_SCALAR_SHIFT_RUNTIME_H
 
+#include "curve_authoring_targets.h"
+
 // The pre-write readback boundary for retained NVML-shift evidence. Kept out
 // of the pure policy header so fixtures can execute its decisions without
 // application state or GPU libraries.
@@ -53,6 +55,31 @@ static void apply_release_own_floor_offsets(const DesiredSettings* desired, cons
     }
     if (released) debug_log("apply: %d low VF point(s) still carry the outgoing %+d MHz offset; clearing them\n",
         released, ownMHz);
+}
+
+// The points the curve write after an offset change sets anew, whatever they have
+// now.  Exact settings keep points nobody named as they are.
+static void apply_points_set_after_offset(const DesiredSettings* desired, const bool* lockedTail,
+    int excludeLowCount, bool* mask) {
+    const bool exact = curve_authoring_needs_exact_targets(desired);
+    for (int ci = 0; ci < VF_NUM_POINTS; ++ci)
+        mask[ci] = !exact || lockedTail[ci] || desired_curve_point_present(desired, ci) ||
+            gpu_offset_component_mhz_for_point(ci, 1, excludeLowCount) != 0;
+}
+
+// The same for an offset control the request names.  Settings bound to the curve were
+// reviewed before the first write (scalar_curve_submission_plan()): there a rise over
+// points to be lowered needs an installed clock limit.  Others come down here.
+static bool apply_lower_points_before_named_rise(const DesiredSettings* desired, const bool* lockedTail,
+    bool guarded, bool* wrote) {
+    const gc_u32 surface = desired_named_graphics_surface(*desired);
+    if (!surface || guarded || desired->authoring.topologyBound || desired->resetOcBeforeApply ||
+        !nvapi_offset_rises_to((int)(desired_graphics_hz(*desired) / 1000000), graphics_scalar_recovery_bit(surface)))
+        return true;
+    bool writtenAgain[VF_NUM_POINTS] = {};
+    for (int ci = 0; ci < VF_NUM_POINTS; ++ci)
+        writtenAgain[ci] = lockedTail[ci] || desired_curve_point_present(desired, ci);
+    return nvapi_lower_raised_points(writtenAgain, wrote);
 }
 
 // Before writing a dedicated NVML scalar offset of ANY sign (+, 0, or -) on a

@@ -11,6 +11,8 @@
 #ifndef GREEN_CURVE_LINUX_BACKEND_ROLLBACK_H
 #define GREEN_CURVE_LINUX_BACKEND_ROLLBACK_H
 
+#include <initializer_list>
+
 #include "linux_vf_rollback_mask_policy.h"
 
 // The scalar offset adds to the VF offsets, so restoring a higher scalar while
@@ -18,8 +20,28 @@
 // either setting.  Take down whatever lies above the snapshot first; the full
 // restore below writes and verifies the rest.  False: raised points are still
 // there, so the scalar offset must not go up.
+static bool linux_rollback_offset_rises(LinuxGpuState* g, const LinuxHardwareSnapshot* snapshot) {
+    const NvmlClockOffsetReadback live = nvml_read_clock_offset(g, NVML_CLOCK_GRAPHICS);
+    if (!snapshot->gpuOffsetValid || !live.offsetValid || snapshot->gpuOffsetMHz > live.offsetMHz) return true;
+    for (const gc_u32 surface : {(gc_u32)CLOCK_OFFSET_SURFACE_P0, (gc_u32)CLOCK_OFFSET_SURFACE_GLOBAL}) {
+        const gc_u32 bit = graphics_scalar_recovery_bit(surface);
+        if (!(g->graphicsRecovery.attempted & snapshot->graphicsPreimage.validMask & bit)) continue;
+        const auto now = nvml_exact_clock_read(g->nvml, g->nvmlDevice, NVML_CLOCK_GRAPHICS, surface);
+        const int before = surface == CLOCK_OFFSET_SURFACE_P0 ? snapshot->graphicsPreimage.p0MHz
+                                                              : snapshot->graphicsPreimage.globalMHz;
+        if (!now.valid || before > now.value) return true;
+    }
+    return false;
+}
+
 static bool linux_rollback_lower_vf_first(LinuxGpuState* g, const LinuxHardwareSnapshot* snapshot) {
-    if (!snapshot->curveValid || !linux_rollback_refresh_vf(g)) return true;
+    if (!snapshot->curveValid) return true;
+    if (!linux_rollback_refresh_vf(g) && !linux_rollback_refresh_vf(g)) {
+        const bool rises = linux_rollback_offset_rises(g, snapshot);
+        lb_log("rollback: the VF curve cannot be read before the scalar offset is restored%s\n",
+               rises ? "; the offset stays as it is" : "");
+        return !rises;
+    }
     bool editable[VF_NUM_POINTS] = {}, exact[VF_NUM_POINTS] = {}, lower[VF_NUM_POINTS] = {};
     (void)linux_vf_rollback_masks(g->curve, g->vfMask, snapshot->curveMask, snapshot->curveOffsetsHz,
         snapshot->curveOffsetsExact, editable, exact);
@@ -37,8 +59,7 @@ static bool linux_rollback_lower_vf_first(LinuxGpuState* g, const LinuxHardwareS
             snapshot->curveOffsetsExact ? exact : nullptr);
     lb_log("rollback: lowered %d VF point(s) before the scalar offset is restored: %s\n", points, ok ? "ok" : "incomplete");
     if (ok) return true;
-    const NvmlClockOffsetReadback live = nvml_read_clock_offset(g, NVML_CLOCK_GRAPHICS);
-    const bool rises = !snapshot->gpuOffsetValid || !live.offsetValid || snapshot->gpuOffsetMHz > live.offsetMHz;
+    const bool rises = linux_rollback_offset_rises(g, snapshot);
     if (rises) lb_log("rollback: raised VF points could not be taken down; the scalar offset stays as it is\n");
     return !rises;
 }
@@ -77,7 +98,7 @@ bool linux_backend_restore_snapshot(LinuxGpuState* g, LinuxApplyCeilingTransacti
                t.outgoingCeilingMHz, (int)restored);
         if (restored == NVML_SUCCESS) return true;
     }
-    const bool noClockControl = linux_clock_control_proven_absent(g, t);
+    bool noClockControl = linux_clock_control_proven_absent(g, t);
     if (phaseMask & (LINUX_MUTATION_RESET_BASELINE | LINUX_MUTATION_GPU_OFFSET)) {
         g->graphicsRecovery.covered |= g->graphicsRecovery.attempted;
         g->graphicsRecovery.uncertain |= g->graphicsRecovery.attempted;
@@ -91,10 +112,16 @@ bool linux_backend_restore_snapshot(LinuxGpuState* g, LinuxApplyCeilingTransacti
         // writes may have side effects, so require protection before restoring
         // whenever this GPU has a locked-clock control. Pascal cannot install
         // one; restore and verify its prior snapshot without inventing a pin.
-        bool protectedRestore = !noClockControl && bound > 0 &&
-            g->nvml.setGpuLockedClocks &&
-            g->nvml.setGpuLockedClocks(g->nvmlDevice, 0, bound) == NVML_SUCCESS;
-        if (!protectedRestore && bound > 0 && t.outgoingHadHardPin &&
+        const nvmlReturn_t clamp = !noClockControl && bound > 0 && g->nvml.setGpuLockedClocks
+            ? g->nvml.setGpuLockedClocks(g->nvmlDevice, 0, bound) : NVML_ERROR_UNKNOWN;
+        bool protectedRestore = clamp == NVML_SUCCESS;
+        // A driver that answers "not supported" has no such control on any
+        // generation (linux_release_locked_clocks()).
+        const bool answeredAbsent = clamp == NVML_ERROR_NOT_SUPPORTED ||
+            t.armResult == APPLY_CEILING_ARM_UNSUPPORTED || !g->nvml.setGpuLockedClocks;
+        noClockControl |= !protectedRestore && apply_clock_control_proven_absent(answeredAbsent,
+            t.armed || g->retainedTransitionCeilingMHz != 0, t.outgoingHadHardPin);
+        if (!protectedRestore && !noClockControl && bound > 0 && t.outgoingHadHardPin &&
             g->nvml.setGpuLockedClocks)
             protectedRestore = g->nvml.setGpuLockedClocks(
                 g->nvmlDevice, bound, bound) == NVML_SUCCESS;
@@ -108,8 +135,8 @@ bool linux_backend_restore_snapshot(LinuxGpuState* g, LinuxApplyCeilingTransacti
             g->retainedTransitionCeilingMHz = bound;
             lb_log("rollback: clock protection established at %u MHz before restore\n", bound);
         } else {
-            lb_log("rollback: Pascal exposes no NVML clock clamp; restoring"
-                   " the previous snapshot without a transition pin\n");
+            lb_log("rollback: this GPU has no clock limit control (nvml=%d); restoring"
+                   " the previous snapshot without a transition pin\n", (int)clamp);
         }
     }
     bool ok = true;

@@ -249,7 +249,11 @@ static bool nvml_set_gpu_locked_clocks(unsigned int minMHz, unsigned int maxMHz,
     return true;
 }
 
-static bool nvml_reset_gpu_locked_clocks(char* detail, size_t detailSize) {
+// `notSupportedOut`: the driver has no such control, so there is nothing to
+// release unless this process set or inherited a limit
+// (apply_clock_control_proven_absent()).
+static bool nvml_reset_gpu_locked_clocks(char* detail, size_t detailSize, bool* notSupportedOut = nullptr) {
+    if (notSupportedOut) *notSupportedOut = false;
     if (!nvml_ensure_ready() || !g_nvml_api.resetGpuLockedClocks) {
         set_message(detail, detailSize, "NVML not ready or resetGpuLockedClocks unavailable");
         return false;
@@ -257,6 +261,7 @@ static bool nvml_reset_gpu_locked_clocks(char* detail, size_t detailSize) {
     nvmlReturn_t r = g_nvml_api.resetGpuLockedClocks(g_app.nvmlDevice);
     if (r != NVML_SUCCESS) {
         set_message(detail, detailSize, "nvmlDeviceResetGpuLockedClocks: %s", nvml_err_name(r));
+        if (notSupportedOut) *notSupportedOut = r == NVML_ERROR_NOT_SUPPORTED;
         return false;
     }
     g_app.transitionClockCapActive = false;

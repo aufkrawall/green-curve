@@ -11,6 +11,8 @@ struct LinuxApplyTransactionContext {
     const LinuxHardwareSnapshot* snapshot = nullptr;
     const DesiredSettings* previousIntent = nullptr;
     bool vfBaselineResetAttempted = false;
+    bool resetVfBaselineBeforeCurve = false;
+    bool curveMask[VF_NUM_POINTS] = {};
 };
 static int handoffUnlocks;
 static bool apply_curve_offsets_verified(LinuxGpuState*, const int*, const bool*, int, const gc_i64* = nullptr, const bool* = nullptr) {
@@ -19,6 +21,10 @@ static bool apply_curve_offsets_verified(LinuxGpuState*, const int*, const bool*
 static bool nvapi_read_vf_snapshot(LinuxGpuState*, char*, size_t) {
     return true;
 }
+static int linux_vf_add_own_floor_offsets(const LinuxGpuState*, const DesiredSettings*, bool*) { return 0; }
+static int linux_vf_add_points_in_doubt(const LinuxGpuState*, bool*) { return 0; }
+static bool linux_rollback_refresh_vf(LinuxGpuState*) { return true; }
+#include "linux_vf_lower_first.h"
 static bool linux_apply_reset_baseline(LinuxGpuState* g, const LinuxApplyCeilingTransaction&, const DesiredSettings* d) {
     return linux_write_named_graphics(g, desired_named_graphics_surface(*d), 0);
 }

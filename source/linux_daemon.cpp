@@ -315,6 +315,7 @@ static void handle_request(LinuxGpuController& ctl, const ServiceRequest* wireRe
                 (SERVICE_MUTATION_DOMAIN_GPU_OFFSET | SERVICE_MUTATION_DOMAIN_VF_CURVE | SERVICE_MUTATION_DOMAIN_LOCK)) != 0;
             LinuxMutationResult mutation = linux_backend_apply(&ctl.gpu, ceiling, &d,
                 effectivePrevious, &committedDesired, resp->message, sizeof(resp->message), &before);
+            ctl.gpu.curveInDoubt = false;  // for this request only; the record says what is unconfirmed now
             const bool hasOwned = service_scoped_has_owned_intent(committedDesired);
             const bool keepRecovery = (!mutation.memoryReleased && ctl.gpu.memoryControlSurfaces != 0u) ||
                 ctl.gpu.graphicsRecovery.covered != 0u;

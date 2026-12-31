@@ -20,9 +20,21 @@ int main() {
 #include "windows_service_loop_scenarios.h"
 #include "sim_failed_write_scenarios.h"
 #include "sim_left_out_scenarios.h"
+#include "sim_offset_rise_scenarios.h"
 #include "sim_quirk_matrix.h"
 #include "test_exit_status.h"
 
+struct RiseOps {
+    enum { kCurveOffsetsNeedBaseline = 1 };
+    static bool start(win_sim::SimServiceHost& h) { return h.start_service(); }
+    static ServiceResponse apply(win_sim::SimServiceHost& h, const DesiredSettings& d, bool resetFirst) {
+        return h.apply(d, win_sim::SimServiceHost::kSlotAdminA, nullptr, SERVICE_APPLY_ORIGIN_GUI, resetFirst);
+    }
+    static ServiceResponse reset(win_sim::SimServiceHost& h) { return h.reset_gpu(); }
+};
+static int run_suite_18_offset_rise(win_sim::SimServiceHost& host) {
+    return gc_sim::run_offset_rise_scenarios(host, RiseOps{}, win_sim::make_base_desired());
+}
 struct QuirkOps {
     static bool start(win_sim::SimServiceHost& h) { return h.start_service(); }
     static ServiceResponse apply(win_sim::SimServiceHost& h, const DesiredSettings& d) { return h.apply(d); }
@@ -70,6 +82,7 @@ int main(int argc, char** argv) {
         run_suite_14_settings_changes,
         run_suite_15_quirks,
         win_sim::run_suite_17_fan_hold,
+        run_suite_18_offset_rise,
     };
     // --suites=<first>-<last> (1-based) runs a part, so parts can run side by side.
     int first = 1, last = (int)ARRAYSIZE(suites);

@@ -140,12 +140,15 @@ static ApplyRecoveryResult rollback_to_safe_defaults() {
     } else if (g_nvml_api.resetGpuLockedClocks) {
         if (nvml_ensure_ready()) {
             nvmlReturn_t r = g_nvml_api.resetGpuLockedClocks(g_app.nvmlDevice);
-            recovery.restrictionReleased = (r == NVML_SUCCESS);
-            if (recovery.restrictionReleased) g_app.transitionClockCapActive = false;
+            // A driver without this control holds no limit, unless one is on record.
+            recovery.restrictionReleased = r == NVML_SUCCESS ||
+                apply_clock_control_proven_absent(r == NVML_ERROR_NOT_SUPPORTED, g_app.transitionClockCapActive,
+                    g_app.lockMode == LOCK_MODE_HARD || g_app.appliedLockMode == LOCK_MODE_HARD);
+            if (r == NVML_SUCCESS) g_app.transitionClockCapActive = false;
             debug_log("rollback: resetGpuLockedClocks (lockMode=%s) → %s\n",
                 lock_mode_name(g_app.lockMode),
                 r == NVML_SUCCESS ? "ok" : nvml_err_name(r));
-            if (r != NVML_SUCCESS) {
+            if (!recovery.restrictionReleased) {
                 // A failed unlock is not benign: it may mean a restriction is
                 // still in force that nothing in the UI accounts for.
                 debug_log("rollback: the locked-clock release FAILED; a clock"

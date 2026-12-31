@@ -49,7 +49,14 @@ public:
             for (unsigned int nth = 1; nth <= 5; ++nth)
                 if (const int rc = lost_offset_is_noticed(profile, nth)) return rc;
             for (unsigned int nth = 1; nth <= 3; ++nth)
-                if (const int rc = offset_after_failed_reset(profile, nth)) return rc;
+                for (const bool memoryFirst : {false, true})
+                    if (const int rc = offset_after_failed_reset(profile, nth, memoryFirst)) return rc;
+            for (const int mhz : {-22, 45})
+                for (const int excluded : {3, 10, 20})
+                    for (const bool locked : {false, true})
+                        for (const int points : {8, 30})
+                            if (const int rc = selective_offset_is_shown_whole(profile, mhz, excluded, locked, points)) return rc;
+            if (const int rc = fixed_points_are_not_missing(profile)) return rc;
         }
         return 0;
     }
@@ -356,8 +363,59 @@ private:
         return 0;
     }
 
-    // What a failed Reset leaves behind does not add up with the next offset.
-    int offset_after_failed_reset(const SimGpuProfile& profile, unsigned int nth) {
+    // Clients see the offset and the points it leaves out as they were asked for,
+    // whatever own points and a flat tail make the curve look like.
+    int selective_offset_is_shown_whole(const SimGpuProfile& profile, int mhz, int excluded, bool locked, int points) {
+        if (!begin(profile)) return code;
+        if (locked && !profile.supportsClientLockTable) return 0;  // refuses the flat tail under an offset
+        DesiredSettings d = offset(mhz, excluded, DESIRED_SCOPE_LEGACY);
+        for (int ci = 54 - points; ci < 54; ++ci) {
+            d.hasCurvePoint[ci] = true;
+            d.curvePointMHz[ci] = profile.stockBaseKHz[ci] / 1000u + (mhz > 0 ? 75u : 30u);
+        }
+        if (locked) {
+            d = flattened(d);
+            d.lockMHz += 90u;
+        }
+        ServiceResponse r = ops.apply(host, d);
+        if (r.status != SERVICE_STATUS_OK) return fail(11, "a selective offset with own points was refused", r);
+        DesiredSettings power = base;
+        power.applicationScope = DESIRED_SCOPE_UPDATE_INCLUDED;
+        power.hasPowerLimit = true;
+        power.powerLimitPct = 95;
+        for (int look = 0; look < 2; ++look) {
+#ifdef _WIN32
+            const int shownMHz = r.controlState.gpuOffsetMHz, shownExcluded = r.controlState.gpuOffsetExcludeLowCount;
+#else
+            // The Linux control state has the driver's own reading; its clients show these.
+            const int shownMHz = r.snapshot.appliedGpuOffsetMHz, shownExcluded = r.snapshot.appliedGpuOffsetExcludeLowCount;
+#endif
+            if (!r.controlState.valid || shownMHz != mhz || shownExcluded != excluded) {
+                std::fprintf(stderr, "  asked %+d MHz without %d points, shown %+d MHz without %d points (look %d, %d own points, lock %d)\n",
+                             mhz, excluded, shownMHz, shownExcluded, look, points, locked ? 1 : 0);
+                return fail(11, "another offset is shown than the one on the card", r);
+            }
+            r = ops.apply(host, power);
+            if (r.status != SERVICE_STATUS_OK) return fail(11, "a power limit was refused", r);
+        }
+        return 0;
+    }
+
+    // Points nobody can move do not make a GPU-wide offset incomplete.
+    int fixed_points_are_not_missing(const SimGpuProfile& profile) {
+        host.reset_all();
+        host.world.add_gpu(profile, 46, 25);
+        for (int ci = 44; ci < 47; ++ci) host.world.gpus[0].notEditable[ci] = true;
+        if (!ops.start(host)) return code;
+        const ServiceResponse r = ops.apply(host, offset(60, 0, DESIRED_SCOPE_REPLACE_PROFILE));
+        if (r.status != SERVICE_STATUS_OK) return fail(12, "an offset was refused because of points nobody can move", r);
+        if (std::strstr(r.message, "points follow it")) return fail(12, "points nobody can move are reported as missing", r);
+        return 0;
+    }
+
+    // What a failed Reset leaves behind does not add up with the next offset, also not
+    // when settings that say nothing about the curve worked in between.
+    int offset_after_failed_reset(const SimGpuProfile& profile, unsigned int nth, bool memoryFirst) {
         if (!begin(profile)) return code;
         ServiceResponse r = ops.apply(host, flattened(base));
         if (r.status != SERVICE_STATUS_OK) return 0;  // needs a lock control
@@ -365,6 +423,13 @@ private:
         r = ops.reset(host);
         host.world.faultScheduler.clear_rules();
         if (r.status == SERVICE_STATUS_OK) return 0;
+        if (memoryFirst) {
+            DesiredSettings memory = base;
+            memory.applicationScope = DESIRED_SCOPE_REPLACE_PROFILE;
+            memory.hasMemOffset = true;
+            memory.memOffsetMHz = 200;
+            (void)ops.apply(host, memory);
+        }
         r = ops.apply(host, offset(-50, 0, DESIRED_SCOPE_UPDATE_INCLUDED));
         // Linux keeps the lock after a failed Reset, and says so.
         if (r.desired.hasLock && r.desired.lockMode != LOCK_MODE_NONE) return 0;

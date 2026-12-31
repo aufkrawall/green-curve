@@ -71,6 +71,16 @@ static LinuxCurveTargetBuildResult linux_apply_build_curve(
         context->resetVfBaselineBeforeCurve);
 }
 
+static bool linux_curve_targets_conflict(LinuxGpuState* g, const VFCurvePoint* curve, const int* offsetsKHz,
+    const int* targets, const bool* mask, const LinuxCurveTargetBuildResult& build, char* why, size_t whySize) {
+    int minKHz = 0, maxKHz = 0;
+    curve_offset_range_khz(g, &minKHz, &maxKHz);
+    const bool known = g->curveOffsetRangeKnown ||
+        (g->gpuOffsetMinMHz <= g->gpuOffsetMaxMHz && (g->gpuOffsetMinMHz || g->gpuOffsetMaxMHz));
+    return linux_curve_targets_conflict_with_absolute_intent(curve, offsetsKHz, targets, mask, build,
+        minKHz, maxKHz, known, why, whySize);
+}
+
 // Curve targets are built before any phase runs.  When an earlier phase
 // zeroed a non-zero NVML graphics offset or reset the VF baseline, rebuild
 // them from a fresh VF readback (see linux_curve_targets_rebuild_after_scalar()).
@@ -113,6 +123,13 @@ static bool linux_apply_rebuild_curve_targets(LinuxApplyTransactionContext* cont
                ci >= 0 && rebuilt.pointMask[ci] ? 1 : 0,
                ci >= 0 ? planned.pointVoltageUv[ci] : 0u,
                ci >= 0 ? rebuilt.pointVoltageUv[ci] : 0u);
+        return false;
+    }
+    // The check ahead of the first write skips a curve that is about to change.
+    char conflict[256] = {};
+    if (!context->desired->resetOcBeforeApply && linux_curve_targets_conflict(g, g->curve, g->freqOffsets,
+            context->curveTargets, context->curveMask, rebuilt, conflict, sizeof(conflict))) {
+        lb_log("apply: rebuilt curve targets refused: %s\n", conflict);
         return false;
     }
     const DesiredSettings* intended = context->transitionBuild ? context->committedIntent : context->desired;

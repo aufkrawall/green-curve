@@ -170,6 +170,7 @@ static bool service_apply_desired_settings(const DesiredSettings* desired, bool 
     // The owned settings below follow the request itself; only the write differs.
     const DesiredSettings* hardwareRequest = desired;
     DesiredSettings legacyHardware = {};
+    bool curveDoubtSettled = desired->resetOcBeforeApply != 0;
     if ((g_serviceCurveInDoubt || (g_serviceHasActiveDesired && desired->applicationScope == DESIRED_SCOPE_LEGACY)) &&
         !desired->resetOcBeforeApply && desired_updates_curve_or_gpu_offset_state(desired) &&
         nvapi_read_curve() && nvapi_read_offsets()) {
@@ -179,6 +180,7 @@ static bool service_apply_desired_settings(const DesiredSettings* desired, bool 
             g_serviceHasActiveDesired ? &g_serviceActiveDesired : nullptr, *desired, !replaceActiveIntent,
             g_app.curve, g_app.vfFloorBinding.floor, vf_curve_global_gpu_offset_supported(), &legacyHardware,
             g_serviceCurveInDoubt ? g_app.freqOffsets : nullptr);
+        curveDoubtSettled |= service_request_names_every_point(*desired);
         if (released) {
             debug_log("service apply: %d own curve point(s) the request leaves out are released on the GPU\n", released);
             hardwareRequest = &legacyHardware;
@@ -220,9 +222,13 @@ static bool service_apply_desired_settings(const DesiredSettings* desired, bool 
         scopedPlan.releasesCurveCeiling, outgoingOwnedFlatten, outgoingOwnedFlattenCi);
     if (writeAttemptedOut) *writeAttemptedOut = hardwareWriteAttempted;
     if (!ok) g_serviceCurveInDoubt |= hardwareWriteAttempted;
-    else if (desired->resetOcBeforeApply ||
-             desired_application_scope_kind(desired->applicationScope) == DESIRED_SCOPE_REPLACE_PROFILE)
-        g_serviceCurveInDoubt = false;
+    else if (g_serviceCurveInDoubt) {
+        // Only settings that say something about every point end it; memory, power or
+        // the fan leave the curve as unknown as it was.
+        g_serviceCurveInDoubt = !curveDoubtSettled;
+        debug_log("service apply: curve offsets left by a failed Apply are %s\n",
+            curveDoubtSettled ? "accounted for" : "still unknown; this request did not cover the curve");
+    }
     if (outcomeSeverityOut) *outcomeSeverityOut = backendSeverity;
     if (ok) {
         set_last_apply_phase("service apply: capture authoritative state");

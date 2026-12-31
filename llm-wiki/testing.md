@@ -279,6 +279,9 @@ Source anchors: `tests/sim_gpu_profiles.h`, `tests/sim_virtual_world.h`,
   and the functions no simulation runs. A list to read, not a gate.
 - **Fans given back and held:** `tests/linux_fan_handback_scenarios.h` (suite 9, `22500-22519`)
   and `tests/windows_fan_hold_scenarios.h` (suite 17, `22600-22622`).
+- **Offset rises (`tests/sim_offset_rise_scenarios.h`, `22700-22711`):** raised points under a
+  negative offset leave in every way there is, also with an unreadable curve, in a rollback, for
+  a named control and without a clock limit control. VF reads can be failed like writes.
 - **Mutations `M79`-`M121` (`tools/sim_extended_mutations.py`):** one per defect found this way;
   from `M122` on in `tools/sim_safety_mutations.py`. A new Windows id has to be named in a
   shard of `sim-extended.yml`.

@@ -114,12 +114,13 @@ static CurvePlanResult apply_curve_plan_run(const DesiredSettings* desired,
     LockMode lockMode, const VFCurvePoint* curve, const int* offsetsKHz,
     CurvePlanEvidence evidence, ApplyLockPretailProvenance provenance,
     bool unownedAtStock, int excludeLow, const char* phase,
-    const gc_i64* frequencyHz, const gc_i64* offsetsHz) {
+    const gc_i64* frequencyHz, const gc_i64* offsetsHz, int offsetDropMHz = 0) {
     int componentKHz[VF_NUM_POINTS] = {};
     gc_i64 componentHz[VF_NUM_POINTS] = {};
     CurvePlanInput in = apply_curve_plan_input(desired, lockMode, curve,
         offsetsKHz, evidence, provenance, unownedAtStock, excludeLow, componentKHz, componentHz);
     in.frequencyHz = frequencyHz; in.programmedOffsetsHz = offsetsHz;
+    in.unownedMayDropHz = offsetDropMHz > 0 ? offsetDropMHz * 1000000LL : 0;
     CurvePlanResult plan = curve_plan_evaluate(in);
     curve_plan_log(plan, phase, apply_curve_plan_log_line);
     return plan;
@@ -266,7 +267,7 @@ static CurvePlanResult apply_curve_plan_backstop(const DesiredSettings* resolved
     LockMode lockMode, const bool* originalCurvePopulated,
     const int* originalCurveFreqkHz, const int* originalCurveOffsets,
     const unsigned int* originalCurveVoltUv, ApplyLockPretailProvenance provenance,
-    int excludeLow, const gc_i64* originalFrequencyHz, const gc_i64* originalOffsetsHz) {
+    int excludeLow, const gc_i64* originalFrequencyHz, const gc_i64* originalOffsetsHz, int offsetDropMHz) {
     VFCurvePoint curve[VF_NUM_POINTS] = {};
     for (int ci = 0; ci < VF_NUM_POINTS; ci++) {
         if (!originalCurvePopulated[ci]) continue;
@@ -280,7 +281,8 @@ static CurvePlanResult apply_curve_plan_backstop(const DesiredSettings* resolved
                                                  g_app.gpuClockOffsetkHz == 0, originalOffsetsHz);
     return apply_curve_plan_run(resolved, lockMode, curve, originalCurveOffsets,
         evidence, provenance, resolved->resetOcBeforeApply != 0, excludeLow,
-        resolved->resetOcBeforeApply ? "post-reset" : "pre-first-write", originalFrequencyHz, originalOffsetsHz);
+        resolved->resetOcBeforeApply ? "post-reset" : "pre-first-write", originalFrequencyHz, originalOffsetsHz,
+        resolved->resetOcBeforeApply ? 0 : offsetDropMHz);
 }
 
 static void apply_format_curve_target_build_failure(

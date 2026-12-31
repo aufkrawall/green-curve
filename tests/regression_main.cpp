@@ -11192,12 +11192,14 @@ static int run_all_tests_middle([[maybe_unused]] char** argv) {
         if (linux_composed_offset_must_clear_scalar(true, false, 475, false) ||
             linux_composed_offset_must_clear_scalar(true, true, 0, false))
             return 6832;
-        if (!linux_curve_targets_rebuild_after_scalar(true, 475, false, true) ||
-            !linux_curve_targets_rebuild_after_scalar(true, -100, true, false))
+        if (!linux_curve_targets_rebuild_after_scalar(true, 475, false, 0) ||
+            !linux_curve_targets_rebuild_after_scalar(true, -100, true, -100) ||
+            // From no offset to one moves every point just as well.
+            !linux_curve_targets_rebuild_after_scalar(true, 0, false, 60))
             return 6833;
-        if (linux_curve_targets_rebuild_after_scalar(true, 0, true, true) ||
-            linux_curve_targets_rebuild_after_scalar(false, 475, true, true) ||
-            linux_curve_targets_rebuild_after_scalar(true, 475, false, false))
+        if (linux_curve_targets_rebuild_after_scalar(true, 0, true, 60) ||
+            linux_curve_targets_rebuild_after_scalar(false, 475, true, 0) ||
+            linux_curve_targets_rebuild_after_scalar(true, 475, false, 475))
             return 6834;
         // The rebuild may move offsets, never the plan's shape: the result used
         // to be logged and discarded, so a re-read that lost points (or a

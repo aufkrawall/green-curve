@@ -68,9 +68,3 @@ static inline GraphicsOffsetControlPlan graphics_offset_release_plan(gc_u32 surf
         surface == CLOCK_OFFSET_SURFACE_GLOBAL ? DESIRED_GRAPHICS_GLOBAL : DESIRED_GRAPHICS_AUTO;
     return graphics_offset_control_plan(zero, api, device);
 }
-
-// A point the request gives a clock of its own: the curve write that follows an
-// offset change sets it anyway.
-static inline bool nvapi_point_waits_for_curve_write(const DesiredSettings* request, int ci) {
-    return request && request->hasCurvePoint[ci] && !request->curvePointFromGpuOffset[ci] && !request->curvePointCaptured[ci];
-}

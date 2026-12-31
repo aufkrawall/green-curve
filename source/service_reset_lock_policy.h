@@ -31,6 +31,17 @@ static inline bool service_reset_releases_lock_markers(
         recovery.restrictionReleased;
 }
 
+// The markers of a lock that is in force.
+template <class AppState>
+static inline void service_set_lock_markers(AppState* app, int vi, int ci, unsigned int mhz, LockMode mode,
+                                            bool tracksAnchor) {
+    app->lockedVi = app->appliedLockVi = vi;
+    app->lockedCi = app->appliedLockCi = ci;
+    app->lockedFreq = app->appliedLockFreq = mhz;
+    app->lockMode = app->appliedLockMode = mode;
+    app->guiLockTracksAnchor = tracksAnchor;
+}
+
 // Clear every lock marker.  Shared by Reset and by a successful Apply that
 // requested no lock, so the two cannot drift apart field by field.
 template <class AppState>
@@ -59,11 +70,7 @@ static inline bool service_restore_owned_lock_markers(AppState* app, const Desir
     int vi = -1;
     for (int i = 0; i < app->numVisible; ++i)
         if (app->visibleMap[i] == owned.lockCi) vi = i;
-    app->lockedVi = app->appliedLockVi = vi;
-    app->lockedCi = app->appliedLockCi = owned.lockCi;
-    app->lockedFreq = app->appliedLockFreq = owned.lockMHz;
-    app->lockMode = app->appliedLockMode = (LockMode)owned.lockMode;
-    app->guiLockTracksAnchor = owned.lockTracksAnchor;
+    service_set_lock_markers(app, vi, owned.lockCi, owned.lockMHz, (LockMode)owned.lockMode, owned.lockTracksAnchor);
     return true;
 }
 

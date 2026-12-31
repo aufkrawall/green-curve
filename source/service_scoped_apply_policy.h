@@ -406,6 +406,13 @@ static inline bool service_build_scoped_apply_plan(const DesiredSettings* previo
     return true;
 }
 
+// Whether settings for the curve or the offset say what every point carries
+// afterwards, also those they do not list.
+static inline bool service_request_names_every_point(const DesiredSettings& request) {
+    return request.applicationScope == DESIRED_SCOPE_LEGACY || request.hasGpuOffset ||
+        desired_application_scope_kind(request.applicationScope) == DESIRED_SCOPE_REPLACE_PROFILE;
+}
+
 // A request without a scope that names an offset, a lock or points replaces the
 // owned points and lock.  Those it leaves out must also leave the GPU: each gets the
 // offset that covers it from now on, or none.  Returns how many were added.

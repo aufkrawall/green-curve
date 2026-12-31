@@ -224,13 +224,13 @@ static inline bool linux_composed_offset_must_clear_scalar(
 }
 
 // Curve targets are built from the pre-transaction readback.  When the
-// transaction zeroes a non-zero NVML graphics offset before the curve write
-// (reset, or the clear above), rebuild them from a fresh readback, so no
-// typed point or lock anchor depends on whether the driver's VF readback
-// included that offset.
+// transaction changes the NVML graphics offset before the curve write (a reset
+// or the clear above zeroes it, a uniform offset sets it), rebuild them from a
+// fresh readback, so no typed point or lock anchor depends on whether the
+// driver's VF readback included that offset.
 static inline bool linux_curve_targets_rebuild_after_scalar(
-    bool scalarKnown, int scalarMHz, bool resetBaseline, bool clearsScalar) {
-    return scalarKnown && scalarMHz != 0 && (resetBaseline || clearsScalar);
+    bool scalarKnown, int scalarMHz, bool resetBaseline, int scalarAfterMHz) {
+    return scalarKnown && scalarMHz != (resetBaseline ? 0 : scalarAfterMHz);
 }
 
 // The rebuild after the NVML offset is zeroed may change each point's offset
@@ -323,6 +323,52 @@ static inline bool linux_curve_targets_conflict_with_absolute_intent(
             runningMaxKHz = reachKHz;
             runningMaxCi = ci;
         }
+    }
+    return false;
+}
+
+// The same question while an earlier phase still has to move the curve: a changed
+// driver offset (`dropMHz` lower than now) or a baseline that clears offsets.  Only
+// what is certain by then refuses; the rest is judged on the curve that phase
+// leaves (linux_apply_rebuild_curve_targets()).  Certain is the lowest a point can
+// come out at: the reading may or may not contain the driver's offset, and a point
+// that reads like the one below it may only be lifted by it.
+static inline bool linux_curve_targets_conflict_whatever_moves(
+    const VFCurvePoint* curve, const int* currentOffsets, const int* targetOffsets, const bool* mask,
+    const LinuxCurveTargetBuildResult& build, int dropMHz, bool clearsOffsets, char* errOut, size_t errSize) {
+    if (!curve || !currentOffsets || !targetOffsets || !mask) return false;
+    // Clock steps do not change with the offset, so the later check's tolerance holds here.
+    auto targetFreqKHzAt = [&](int idx) -> unsigned int {
+        if (!curve[idx].freq_kHz) return 0u;
+        const long long f = (long long)curve[idx].freq_kHz - currentOffsets[idx] +
+            (mask[idx] ? targetOffsets[idx] : currentOffsets[idx]);
+        return f > 0 ? (unsigned int)(f > (long long)UINT_MAX ? UINT_MAX : f) : 0u;
+    };
+    const long long dropKHz = dropMHz > 0 ? dropMHz * 1000LL : 0;
+    long long lowestKHz = 0;
+    int lowestCi = -1;
+    unsigned int below = 0;
+    for (int ci = 0; ci < VF_NUM_POINTS; ++ci) {
+        if (!curve[ci].freq_kHz) continue;
+        const bool ownReading = curve[ci].freq_kHz > below;
+        below = curve[ci].freq_kHz;
+        if (build.pointMask[ci] && build.pointAbsoluteIntent[ci] && build.pointTargetMHz[ci] > 0) {
+            const long long toleranceKHz =
+                (long long)curve_point_verify_tolerance_mhz_over(targetFreqKHzAt, ci, VF_NUM_POINTS) * 1000LL;
+            if (lowestCi >= 0 && lowestKHz > build.pointTargetMHz[ci] * 1000LL + toleranceKHz) {
+                if (errOut && errSize)
+                    gc_snprintf(errOut, errSize,
+                        "Cannot satisfy point %d target %u MHz: lower point %d would reach %lld MHz. Nothing was changed.",
+                        ci, build.pointTargetMHz[ci], lowestCi, lowestKHz / 1000LL);
+                return true;
+            }
+            continue;
+        }
+        if (!ownReading) continue;
+        const long long offsetKHz = currentOffsets[ci];
+        const long long keptKHz = mask[ci] ? targetOffsets[ci] : clearsOffsets && offsetKHz > 0 ? 0 : offsetKHz;
+        const long long reachKHz = (long long)curve[ci].freq_kHz - offsetKHz + keptKHz - dropKHz;
+        if (reachKHz > lowestKHz) { lowestKHz = reachKHz; lowestCi = ci; }
     }
     return false;
 }

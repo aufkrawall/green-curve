@@ -40,7 +40,7 @@ Safer recovery after a failed Apply, sleep or a crash, and per-GPU saved state o
 
 - **Several windows or users:** a draft follows settings changed elsewhere.
 - **Settings lost in sleep:** what could not be restored is named.
-- **GPU offset result:** the message says when the driver delivered less.
+- **GPU offset:** the message says when the driver delivered less, and selective offsets are shown correctly.
 - **Config file:** the Windows service no longer writes its own records into your `config.ini`.
 
 ### Fixed
@@ -53,7 +53,7 @@ Safer recovery after a failed Apply, sleep or a crash, and per-GPU saved state o
 - **Brief overshoots:** changing settings no longer lifts points above both the old and new curve.
 - **Hard clock lock:** unrelated changes no longer release it (Windows).
 - **Lost driver writes:** curve writes the driver drops are repeated, never reported as success.
-- **Reset:** works on GPUs without a clock limit.
+- **GPUs without a clock limit:** Apply, Reset and undoing a failed Apply work.
 - **GTX 10 memory offset:** a failed lock no longer blocks it until Reset.
 - **Windows multi-GPU:** switching GPUs no longer skips the top of the curve.
 - **Windows display:** the temperature updates with a fixed fan; the fan curve window stays on screen.

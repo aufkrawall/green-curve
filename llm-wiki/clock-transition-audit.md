@@ -1,18 +1,30 @@
 # Clock transition hardening
 
-## Order of offset and point writes (2026-12-31)
+## Order of offset and point writes (2027-01-01)
 
 The driver's own offset control and the offsets in the VF table add up, so the order in
 which they change decides whether a point runs above both settings for a moment.
 
-- **Before a negative offset is taken back, raised points come down.** Windows:
-  `nvapi_lower_raised_points_before_offset_rise()` in the baseline reset, Reset and the
-  recovery to stock; Linux: `linux_reset_lower_raised_points()` and
-  `linux_rollback_lower_vf_first()`. Lowered points stay, they hold the curve down.
-- **A rollback leaves the offset alone when the raised points could not be lowered.** The
-  clocks then stay low and the result is reported as uncertain.
+- **Before an offset rises, raised points come down**, all of them for a reset and those the
+  curve phase writes or clears again for an Apply. Windows: `nvapi_lower_raised_points()`;
+  Linux: `linux_vf_lower_raised_points()`. Lowered points stay, they hold the curve down.
+- **If that fails, or the curve cannot be read, the offset stays.** Baseline, Reset, Apply
+  and rollback all stop there; the clocks stay low and the result is reported as uncertain.
+  An offset control that cannot be read counts as one that would rise.
+- **An offset control the request names** follows the same rule. Settings bound to the curve
+  are reviewed before the first write instead (`scalar_curve_submission_plan()`): a rise over
+  points still to be lowered needs an installed clock limit there, or is refused.
 - **Points are computed after the offset changed**, from a fresh reading, whenever the
   request changes the offset at all (`linux_curve_targets_rebuild_after_scalar()`).
+- **Whether points and a flat tail fit together is not judged with the outgoing offset.**
+  It would refuse what fits without it, or hide what does not. Before the first write only
+  the certain refuses: points the request does not name can at best drop by that offset
+  (`CurvePlanInput::unownedMayDropHz`, `linux_curve_targets_conflict_whatever_moves()`). The
+  Linux Apply checks the rest on the rebuilt targets. A conflict that could have been known
+  must not be found by writing: the rollback leaves settings unconfirmed.
+- **No clock limit control is no reason to fail.** "Not supported" from the driver counts as
+  "nothing to release" and "no protection possible" on every generation, in Apply, Reset and
+  rollback, unless a limit is on record (`apply_clock_control_proven_absent()`).
 - **What a request leaves out takes exactly the new offset, or none**
   (`service_scoped_apply_policy.h`): a point of the previous settings is written as an
   absolute offset, not as a difference to a guess of the old one. A new offset of 0 covers
@@ -21,28 +33,34 @@ which they change decides whether a point runs above both settings for a moment.
 - **After a failed Apply or Reset nobody knows which points carry its offsets.** The next Apply that
   replaces everything clears every offset found (`g_serviceCurveInDoubt`,
   `LinuxGpuState::curveInDoubt`). On Windows a partial one that names a GPU offset does so,
-  too; any other partial one leaves them.
+  too; any other partial one leaves them. The doubt ends only with settings that say
+  something about every point (`service_request_names_every_point()`), not with a profile
+  for memory or the fan. On Linux it is decided anew for each Apply.
 - **How many low points the outgoing offset leaves out is known for our own one**
   (`apply_outgoing_exclude_count()`); points set one by one mislead a guess from the curve.
 - **The same when the offset only changes its place** (driver control to VF table, or
   rewritten there): points the request sets itself do not rise until the curve write sets
-  them (`nvapi_point_waits_for_curve_write()`,
-  `linux_lower_requested_points_before_scalar_release()`).
+  them (`apply_points_set_after_offset()`,
+  `linux_lower_rewritten_points_before_scalar_release()`).
 - **An offset in the VF table also sits on the low points nobody can set one by one.**
   Settings without that offset clear them (`apply_release_own_floor_offsets()`), or the next
   offset adds up with it.
 - **A lock the request ends takes its flat tail along** (`ownTail` in
   `service_release_dropped_points()`), or the card stays capped with no lock shown.
 - **The own selective offset is looked up on the points it alone covers**
-  (`service_own_offset_is_on_curve()`) before the curve is searched for one: a run of
-  raised points looks like another offset.
+  (`service_own_offset_is_on_curve()`) before the curve is searched for one, and before a
+  remembered guess: a run of raised points looks like another offset. Offset and left-out
+  points come from one lookup (`current_applied_gpu_offset_mhz()`).
+- **Points nobody can move are not missing** from a GPU-wide offset
+  (`apply_note_uniform_offset_shortfall()`): not editable, or a placeholder below the
+  operating range.
 - **A point without a clock of its own is judged by its offset**
   (`apply_untargeted_points_hold()`): matching clocks elsewhere never excuse it. The exact
   write repeats one failed driver call before it gives up.
 - **A batch in which nothing moved was dropped, not refused**
   (`vf_zero_readbacks_prove_refusal()`), and is repeated; single failed points once more.
 
-Tests `22120-22140`, `8161-8168`; mutations `M90-M121`. Open: whether real drivers ever drop
+Tests `22120-22143`, `22700-22711`, `8161-8168`; mutations `M90-M121`, `M135-M150`. Open: whether real drivers ever drop
 or half-apply a VF write as modelled is unverified.
 
 ## Headless multi-generation overdrive verification (2026-12-29)

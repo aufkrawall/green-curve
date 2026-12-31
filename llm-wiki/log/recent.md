@@ -5,6 +5,19 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2027-01-01: Offsets that rise, and conflicts seen too late (PR #25 review)
+
+- Every path that raises the driver's offset lowers raised points first and stops when it
+  cannot. A flat tail is judged without the offset the request replaces. Rules and test
+  numbers: `clock-transition-audit.md`, "Order of offset and point writes".
+- **Found by the new scenarios:** a Windows Apply failed on a card whose driver has no clock
+  limit control, and a remembered guess of the selective offset hid the own one.
+- **Rejected:** checking the conflict only on the rebuilt targets. It turned a clean refusal
+  into a failed Apply with unconfirmed settings; the driver-quirk matrix showed it.
+- **Kept:** on Windows an impossible flat tail under an offset that sits in the VF table is
+  found after the reset to stock, because a shaped curve is only an estimate there.
+- Not run on hardware.
+
 ## 2026-12-31: Fans given back, held and reported (PR #25 review)
 
 - A GPU without fan-policy control is returned to Auto after a failed Apply instead of being

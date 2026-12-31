@@ -105,8 +105,12 @@ static CurvePlanResult linux_backend_curve_plan(LinuxGpuState* g,
     int componentKHz[VF_NUM_POINTS]{};
     gc_i64 componentHz[VF_NUM_POINTS]{};
     bool stockMask[VF_NUM_POINTS]{};
-    const CurvePlanInput in = linux_backend_curve_plan_input(g, planned, snapshot,
+    CurvePlanInput in = linux_backend_curve_plan_input(g, planned, snapshot,
         targets, mask, componentKHz, componentHz, stockMask);
+    // The driver's own offset changes before the curve is written.
+    const int offsetNext = desired_gpu_offset_uses_curve(planned) ? 0 : planned->gpuOffsetMHz;
+    if (planned->hasGpuOffset && snapshot && snapshot->gpuOffsetValid && snapshot->gpuOffsetMHz > offsetNext)
+        in.unownedMayDropHz = (snapshot->gpuOffsetMHz - offsetNext) * 1000000LL;
     CurvePlanResult plan = curve_plan_evaluate(in);
     curve_plan_log(plan, "pre-write", linux_curve_plan_log_line);
     return plan;

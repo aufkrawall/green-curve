@@ -79,7 +79,6 @@ static bool service_ownership_marker_note_graphics_surface_before_write(gc_u32 s
         ++durableGraphicsStores; return !durableGraphicsStoreFails;
     });
 }
-static void nvapi_lower_raised_points_before_offset_rise(const DesiredSettings* only = nullptr);
 #define GREEN_CURVE_SERVICE_BINARY
 #include "gpu_backend_graphics_offset.h"
 #undef GREEN_CURVE_SERVICE_BINARY

@@ -17,25 +17,48 @@ struct LinuxResetTransactionContext {
     bool curveTouchedEarly;
 };
 
-// Taking a negative offset back raises every point.  Raised points of the
-// user's own would run above both settings until the curve phase, so they come
-// down first.  Lowered points stay: they are what holds the curve down.
-static void linux_reset_lower_raised_points(LinuxResetTransactionContext* context) {
+// The curve Reset writes is the one that was captured: same card, same points,
+// same editable ones.  Reads it again first.
+static bool linux_reset_curve_is_the_captured_one(LinuxResetTransactionContext* context) {
     LinuxGpuState* g = context->gpu;
-    if (!(context->plannedPhases & LINUX_MUTATION_CURVE) || !context->snapshot->gpuOffsetValid ||
-        context->snapshot->gpuOffsetMHz >= 0 || !linux_rollback_refresh_vf(g)) return;
-    int zeros[VF_NUM_POINTS] = {}, count = 0;
-    bool raised[VF_NUM_POINTS] = {};
-    for (int ci = 0; ci < VF_NUM_POINTS; ++ci) {
-        raised[ci] = g->curve[ci].freq_kHz != 0 && g->freqOffsets[ci] > 0 &&
-            (g->vfMask[ci / 8] & (1u << (ci % 8))) != 0;
-        count += raised[ci] ? 1 : 0;
+    char why[192] = {};
+    if (!g->backend || !g->nvapiQi || !nvapi_read_vf_snapshot(g, why, sizeof(why))) {
+        lb_log("reset curve: live VF snapshot unavailable before curve reset (%s)\n", why);
+        return false;
     }
-    if (!count) return;
-    context->curveTouchedEarly = true;
-    const bool ok = apply_curve_offsets_verified(g, zeros, raised, 25);
-    lb_log("reset: lowered %d raised point(s) before the %d MHz offset is taken back ok=%d\n",
-           count, context->snapshot->gpuOffsetMHz, ok ? 1 : 0);
+    const gc_u64 liveTopology = linux_backend_topology_signature(g);
+    if ((context->expectedTopologySignature != 0 && liveTopology != context->expectedTopologySignature) ||
+        (context->capturedTopologySignature != 0 && liveTopology != context->capturedTopologySignature)) {
+        lb_log("reset curve: VF topology changed before curve write (%llu vs expected=%llu captured=%llu)\n",
+               (unsigned long long)liveTopology,
+               (unsigned long long)context->expectedTopologySignature,
+               (unsigned long long)context->capturedTopologySignature);
+        return false;
+    }
+    if (context->snapshot && context->snapshot->curveValid) {
+        for (int i = 0; i < VF_NUM_POINTS; ++i) {
+            const bool liveMask = g->curve[i].freq_kHz != 0 &&
+                (g->vfMask[i / 8] & (1u << (i % 8))) != 0;
+            if (liveMask != context->snapshot->curveMask[i]) {
+                lb_log("reset curve: VF editable mask changed before curve write at point %d\n", i);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// Reset clears the whole curve anyway; raised points only go first when a negative
+// offset is taken back.  False: the offset must stay.
+static bool linux_reset_lower_raised_points(LinuxResetTransactionContext* context) {
+    if (!(context->plannedPhases & LINUX_MUTATION_CURVE) ||
+        !linux_snapshot_offset_is_negative(*context->snapshot)) return true;
+    if (!linux_reset_curve_is_the_captured_one(context) ||
+        !linux_vf_lower_raised_points(context->gpu, nullptr, "reset", &context->curveTouchedEarly)) {
+        context->refusedBeforeWritePhases |= LINUX_MUTATION_GPU_OFFSET;
+        return false;
+    }
+    return true;
 }
 
 // Memory-only owned Reset must not silently erase an unrelated programmed VF
@@ -162,7 +185,7 @@ static bool linux_reset_transaction_step(void* opaque, unsigned int phase) {
             return ok;
         }
         case LINUX_MUTATION_GPU_OFFSET:
-            linux_reset_lower_raised_points(context);
+            if (!linux_reset_lower_raised_points(context)) return false;
             if (g->graphicsRecovery.covered) return linux_reset_named_graphics(g, false);
             return nvml_set_clock_offset(g, NVML_CLOCK_GRAPHICS, 0);
         case LINUX_MUTATION_MEM_OFFSET:
@@ -193,35 +216,9 @@ static bool linux_reset_transaction_step(void* opaque, unsigned int phase) {
                    defaultmW == expectedDefaultmW;
         }
         case LINUX_MUTATION_CURVE: {
-            char why[192] = {};
-            if (!g->backend || !g->nvapiQi ||
-                !nvapi_read_vf_snapshot(g, why, sizeof(why))) {
-                lb_log("reset curve: live VF snapshot unavailable before curve reset (%s)\n", why);
+            if (!linux_reset_curve_is_the_captured_one(context)) {
                 context->refusedBeforeWritePhases |= LINUX_MUTATION_CURVE;
                 return false;
-            }
-            const gc_u64 liveTopology = linux_backend_topology_signature(g);
-            if ((context->expectedTopologySignature != 0 &&
-                 liveTopology != context->expectedTopologySignature) ||
-                (context->capturedTopologySignature != 0 &&
-                 liveTopology != context->capturedTopologySignature)) {
-                lb_log("reset curve: VF topology changed before curve write (%llu vs expected=%llu captured=%llu)\n",
-                       (unsigned long long)liveTopology,
-                       (unsigned long long)context->expectedTopologySignature,
-                       (unsigned long long)context->capturedTopologySignature);
-                context->refusedBeforeWritePhases |= LINUX_MUTATION_CURVE;
-                return false;
-            }
-            if (context->snapshot && context->snapshot->curveValid) {
-                for (int i = 0; i < VF_NUM_POINTS; ++i) {
-                    const bool liveMask = g->curve[i].freq_kHz != 0 &&
-                        (g->vfMask[i / 8] & (1u << (i % 8))) != 0;
-                    if (liveMask != context->snapshot->curveMask[i]) {
-                        lb_log("reset curve: VF editable mask changed before curve write at point %d\n", i);
-                        context->refusedBeforeWritePhases |= LINUX_MUTATION_CURVE;
-                        return false;
-                    }
-                }
             }
             int targets[VF_NUM_POINTS] = {};
             gc_i64 targetsHz[VF_NUM_POINTS] = {};

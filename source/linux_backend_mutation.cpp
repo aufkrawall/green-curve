@@ -66,6 +66,7 @@ static bool linux_rollback_refresh_vf(LinuxGpuState* g) {
     return g && g->backend && g->nvapiQi && nvapi_read_vf_snapshot(g, why, sizeof(why));
 }
 #include "linux_reset_memory.h"
+#include "linux_vf_lower_first.h"
 #include "linux_backend_rollback.h"
 
 // Whether an owned power request asks for nothing this board could do anyway.
@@ -463,20 +464,6 @@ LinuxMutationResult linux_backend_apply(LinuxGpuState* g, LinuxApplyCeilingTrans
                 return mutation;
             }
         }
-        int rMin = 0, rMax = 0;
-        curve_offset_range_khz(g, &rMin, &rMax);
-        const bool rKnown = g->curveOffsetRangeKnown ||
-            (g->gpuOffsetMinMHz <= g->gpuOffsetMaxMHz && (g->gpuOffsetMinMHz || g->gpuOffsetMaxMHz));
-        char conflictMsg[256] = {};
-        if (curveBuild.pointCount > 0 && !d->resetOcBeforeApply &&
-            linux_curve_targets_conflict_with_absolute_intent(g->curve, g->freqOffsets,
-                context.curveTargets, context.curveMask, curveBuild, rMin, rMax, rKnown,
-                conflictMsg, sizeof(conflictMsg))) {
-            LinuxMutationResult mutation = {};
-            if (result) gc_strlcpy(result, resultSize, conflictMsg);
-            lb_log("apply: refused pre-write target conflict: %s\n", conflictMsg);
-            return mutation;
-        }
     }
     context.composedGpuOffset = curveBuild.composedGpuOffset;
     const bool clearStaleGpuOffset = linux_composed_offset_must_clear_scalar(
@@ -487,12 +474,30 @@ LinuxMutationResult linux_backend_apply(LinuxGpuState* g, LinuxApplyCeilingTrans
     // curve/lock apply over a reset baseline must rebuild from that fresh
     // readback regardless of the scalar's prior value.
     // Any other change of the scalar offset moves every point as well.
-    const bool changesScalar = clearStaleGpuOffset || (d->hasGpuOffset && !curveBuild.composedGpuOffset &&
-        snapshot.gpuOffsetValid && snapshot.gpuOffsetMHz != d->gpuOffsetMHz);
+    const int scalarAfterMHz = clearStaleGpuOffset ? 0
+        : d->hasGpuOffset && !curveBuild.composedGpuOffset ? d->gpuOffsetMHz : snapshot.gpuOffsetMHz;
+    // The live curve answers this in full only when no earlier phase moves it: an
+    // outgoing offset would refuse what fits without it, or hide what does not.
+    const bool scalarMovesUnread = scalarReview.outgoingSurface || desired_named_graphics_surface(*d) ||
+        !snapshot.gpuOffsetValid;
+    const bool curveMovesFirst = vfBaselineReset || scalarMovesUnread || scalarAfterMHz != snapshot.gpuOffsetMHz;
+    char conflictMsg[256] = {};
+    const bool curveConflict = curveBuild.pointCount > 0 && !d->resetOcBeforeApply && (curveMovesFirst
+        ? !scalarMovesUnread && linux_curve_targets_conflict_whatever_moves(g->curve, g->freqOffsets,
+            context.curveTargets, context.curveMask, curveBuild, snapshot.gpuOffsetMHz - scalarAfterMHz,
+            vfBaselineReset, conflictMsg, sizeof(conflictMsg))
+        : linux_curve_targets_conflict(g, g->curve, g->freqOffsets, context.curveTargets, context.curveMask,
+            curveBuild, conflictMsg, sizeof(conflictMsg)));
+    if (curveConflict) {
+        LinuxMutationResult mutation = {};
+        if (result) gc_strlcpy(result, resultSize, conflictMsg);
+        lb_log("apply: refused pre-write target conflict: %s\n", conflictMsg);
+        return mutation;
+    }
     context.rebuildCurveTargets = curveBuild.pointCount > 0 &&
         (d->resetOcBeforeApply || vfBaselineReset || desired_named_graphics_surface(*d) || scalarReview.outgoingSurface ||
          linux_curve_targets_rebuild_after_scalar(snapshot.gpuOffsetValid,
-            snapshot.gpuOffsetMHz, d->resetOcBeforeApply, changesScalar));
+            snapshot.gpuOffsetMHz, d->resetOcBeforeApply, scalarAfterMHz));
     lb_log("apply: gpu offset routing composed=%d nvmlOffset=%d MHz (known=%d)"
            " reset=%d vfBaselineReset=%d clearStale=%d rebuildCurve=%d\n",
            curveBuild.composedGpuOffset ? 1 : 0, snapshot.gpuOffsetMHz,

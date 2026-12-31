@@ -17,7 +17,8 @@ constexpr int VF_NUM_POINTS=128, MAX_GPU_FANS=4;
 using gc_u32=unsigned int;
 enum LockMode:int {LOCK_MODE_NONE=0,LOCK_MODE_FLATTEN=1,LOCK_MODE_HARD=2};
 enum GpuFamily:int {GPU_FAMILY_UNKNOWN=0,GPU_FAMILY_PASCAL=1,GPU_FAMILY_TURING=2};
-enum {NVML_SUCCESS=0,NVML_ERROR_NOT_SUPPORTED=3,
+using nvmlReturn_t=int;
+enum {NVML_SUCCESS=0,NVML_ERROR_NOT_SUPPORTED=3,NVML_ERROR_UNKNOWN=999,
       NVML_CLOCK_GRAPHICS=0,NVML_CLOCK_SM=1,NVML_CLOCK_MEM=2,
       NVML_CLOCK_ID_CURRENT=0,NVML_TEMPERATURE_GPU=0,
       NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW=0,
@@ -175,6 +176,8 @@ static bool linux_backend_confirm_write_identity(LinuxGpuState* g, char*, size_t
 static bool linux_rollback_refresh_vf(LinuxGpuState*) { return true; }
 struct NvmlClockOffsetReadback { bool offsetValid; int offsetMHz; };
 static NvmlClockOffsetReadback nvml_read_clock_offset(LinuxGpuState*, unsigned int) { return {}; }
+struct FixtureExactRead { bool valid; int value; };
+template<class... A> static FixtureExactRead nvml_exact_clock_read(A...) { return {}; }
 #include "linux_backend_rollback.h"
 static bool linux_apply_reset_baseline_vf_curve(LinuxGpuState*) {++curveOffsetWrites;return true;}
 static bool linux_write_named_graphics(LinuxGpuState* g, gc_u32 surface, int value) {
@@ -221,7 +224,7 @@ static bool nvml_set_gpu_locked_clocks(unsigned int lo,unsigned int hi,char*,siz
  int rc=setCap(0,lo,hi);
  if(notSupportedOut)*notSupportedOut=(rc==NVML_ERROR_NOT_SUPPORTED);
  return rc==0;}
-static bool nvml_reset_gpu_locked_clocks(char*,size_t){return resetCap(0)==0;}
+static bool nvml_reset_gpu_locked_clocks(char*,size_t,bool* =nullptr){return resetCap(0)==0;}
 static const char* lock_mode_name(LockMode){return "fixture";}
 static unsigned int displayed_curve_mhz(unsigned int khz){return khz/1000;}
 static unsigned int curve_point_verify_tolerance_mhz(int){return 8;}

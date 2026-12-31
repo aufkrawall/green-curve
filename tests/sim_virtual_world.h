@@ -91,6 +91,8 @@ struct VirtualGpuDevice {
     bool onePointPerBatchWrite = false;
     bool ignoreBatchWrites = false;
     bool ignoreVfMask[VF_NUM_POINTS] = {};
+    // Points the driver lists as not editable; it ignores writes to them.
+    bool notEditable[VF_NUM_POINTS] = {};
     bool tempReadFails = false;
     bool clockOffsetReadFails = false;
     bool clockOffsetWriteFails = false;

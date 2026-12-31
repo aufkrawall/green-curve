@@ -832,9 +832,12 @@ struct SimDaemonHost {
         req.expectedTopologySignature = snap.state.topologySignature;
         ServiceResponse resp{};
         handle_request(ctl, &req, &resp);
+        // Whether the curve is in doubt is decided anew for every Apply.
+        if (ctl.gpu.curveInDoubt) ++staleCurveDoubts;
         sync_worker_after_request();
         return resp;
     }
+    int staleCurveDoubts = 0;
 
     ServiceResponse reset_gpu(const GpuAdapterInfo* target = nullptr) {
         ServiceResponse snap = get_snapshot(target);
