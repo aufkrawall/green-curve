@@ -69,8 +69,10 @@ static void daemon_boot_end_check_at_start(LinuxGpuController& ctl) {
     const LinuxBootEndStartPlan plan = linux_boot_end_start_plan(load, &record,
         ctl.bootEnd.currentBootId, &history);
     ctl.bootEnd.state = plan.adoptedState;
+    ctl.savedIntentFromEarlierBoot = linux_boot_end_saved_settings_from_earlier_boot(
+        &plan, &record, ctl.bootEnd.currentBootId);
     dlog("daemon boot end: verdict=%s recorded=%s/%s current=%s pause=%d arm=%d "
-         "guardUncleanBoot=%d guardBoot=%s activeSettings=%d%s%s\n",
+         "guardUncleanBoot=%d guardBoot=%s activeSettings=%d savedFromEarlierBoot=%d%s%s\n",
          linux_boot_end_verdict_name(plan.verdict),
          load == LINUX_BOOT_END_LOAD_VALID ? linux_boot_end_state_name(record.state)
              : load == LINUX_BOOT_END_LOAD_ABSENT ? "absent" : "unreadable",
@@ -80,6 +82,7 @@ static void daemon_boot_end_check_at_start(LinuxGpuController& ctl) {
          history.guardShowsUncleanBoot ? 1 : 0,
          ctl.bootEndGuardBootId[0] ? ctl.bootEndGuardBootId : "-",
          history.activeSettingsRecorded ? 1 : 0,
+         ctl.savedIntentFromEarlierBoot ? 1 : 0,
          err[0] ? " detail=" : "", err);
     LinuxBootEndRecord armed = {};
     if (linux_boot_end_plan_arm(&ctl.bootEnd, &plan, &armed)) {

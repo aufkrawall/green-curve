@@ -59,8 +59,11 @@ def check_all(ctx, require_text, forbid_text):
 
     # The fan ownership marker is admitted by size and embeds GpuAdapterInfo.
     require_text(_p(ctx, "ownership_handback_policy.h"),
-                 "static_assert(sizeof(LinuxFanOwnershipMarker) == 336,",
-                 "the fan ownership marker layout is frozen like the state records")
+                 "static_assert(sizeof(LinuxFanOwnershipMarkerV2) == 336,",
+                 "the version-2 fan ownership marker layout stays frozen at 336 bytes")
+    require_text(_p(ctx, "ownership_handback_policy.h"),
+                 "static_assert(sizeof(LinuxFanOwnershipMarker) == 340,",
+                 "the live fan ownership marker layout is frozen like the state records")
 
     # The frozen layout and its exact size. 836 is not a measurement, it is the
     # contract with every 0.25.2 file still on disk.
@@ -87,7 +90,7 @@ def check_all(ctx, require_text, forbid_text):
                  "the voltage lock, floorless clock limit (4) and memory evidence (5) require a new capture schema")
     require_text(_p(ctx, "hardware_capture_types.h"), "sizeof(HardwareCaptureObservation) == 4960",
                  "the complete passive control observation pins its wire size")
-    require_text(_p(ctx, "service_protocol.h"), "sizeof(ServiceResponse) == 19760",
+    require_text(_p(ctx, "service_protocol.h"), "sizeof(ServiceResponse) == 20080",
                  "the response layout includes both named clock observations")
     require_text(_p(ctx, "linux_daemon_graphics_recovery_schema.h"),
                  "sizeof(LinuxDaemonStateRecordSchema7) == 4808",

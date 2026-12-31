@@ -12,6 +12,7 @@
 #include "vf_control_write_policy.h"
 #include "linux_backend_curve_correction.h"
 #include "linux_vf_baseline_policy.h"
+#include "nvml_exact_clock_control.h"
 
 struct LinuxApplyTransactionContext {
     LinuxGpuState* gpu;
@@ -47,6 +48,10 @@ struct LinuxApplyTransactionContext {
     LinuxCurveTargetBuildResult plannedBuild;
     ScalarCurveSubmissionReview scalarReview{};
     AuthoringModeledPrecheckContext modeledContext{};
+    bool fanRefusedBeforeWrite{};
+    bool memRefusedBeforeWrite{};
+    bool releaseMemoryVerifyOnly{};
+    gc_u32 releaseMemorySurfaces{};
 };
 
 // The curve targets for this transaction: the replacement-aware build when
@@ -210,6 +215,149 @@ static bool linux_apply_resolve_scope(LinuxGpuState* g, const DesiredSettings* d
     lb_log("apply-scope: scope=%u cleanupPoints=%d retainedLock=%d remapped=%d releasesCurveCeiling=%d domains=0x%X\n",
         (unsigned)d->applicationScope, plan->cleanupPoints, plan->retainedLock ? 1 : 0, plan->remappedPoints,
         plan->releasesCurveCeiling ? 1 : 0, (unsigned)service_desired_mutation_domains(&plan->hardware));
+    return true;
+}
+
+static bool linux_apply_resolve_scoped_memory(LinuxGpuState* g, const DesiredSettings* d,
+    const DesiredSettings* previous, const LinuxHardwareSnapshot* snapshot,
+    ServiceScopedApplyPlan* scopedPlanOut, gc_u32* releaseSurfacesOut, char* why, size_t whySize,
+    bool* verifyOnlyOut = nullptr) {
+    if (releaseSurfacesOut) *releaseSurfacesOut = 0u;
+    if (verifyOnlyOut) *verifyOnlyOut = false;
+    if (!g || !d || !snapshot || !scopedPlanOut) return false;
+    if (!linux_apply_resolve_scope(g, d, previous, scopedPlanOut, why, whySize)) return false;
+    const bool releasingMem = nvml_scoped_apply_releases_memory(d, &scopedPlanOut->hardware, &scopedPlanOut->owned);
+    const bool prevHasMemSurface = previous && previous->hasMemOffset && previous->memOffsetPrecise &&
+        graphics_scalar_recovery_bit(previous->memOffsetSurface) != 0u;
+    gc_u32 releaseSurfaces = 0u;
+    if (releasingMem) {
+        releaseSurfaces = g->memoryControlSurfaces;
+        if (prevHasMemSurface)
+            releaseSurfaces |= graphics_scalar_recovery_bit(previous->memOffsetSurface);
+        if (releaseSurfaces == 0u && scopedPlanOut->hardware.hasMemOffset &&
+            (scopedPlanOut->hardware.memOffsetSurface == CLOCK_OFFSET_SURFACE_UNSPECIFIED ||
+             (previous && previous->hasMemOffset && !prevHasMemSurface)) &&
+            !nvml_resolve_unrecorded_memory_release(g->nvml, g->nvmlDevice, &releaseSurfaces,
+                why, whySize, verifyOnlyOut, &g->observedWritableMemSurfaces))
+            return false;
+    }
+    const gc_u32 activeMem = releaseSurfaces ? releaseSurfaces : g->memoryControlSurfaces;
+    const gc_u32 bindSurface = nvml_resolve_scoped_memory_surface(g->nvml, g->nvmlDevice,
+        scopedPlanOut->hardware.memOffsetSurface, activeMem, snapshot->memOffsetSurface);
+    if (!service_bind_scoped_memory_surface(scopedPlanOut, bindSurface, why, whySize)) return false;
+    if (scopedPlanOut->hardware.memOffsetPrecise && !releasingMem && g->memoryControlSurfaces != 0u &&
+        (g->memoryControlSurfaces & ~graphics_scalar_recovery_bit(scopedPlanOut->hardware.memOffsetSurface)) != 0u) {
+        if (why && whySize) gc_strlcpy(why, whySize,
+            "Release the previous memory control surface before changing it");
+        return false;
+    }
+    if (releasingMem && releaseSurfaces == 0u && scopedPlanOut->hardware.hasMemOffset &&
+        scopedPlanOut->hardware.memOffsetPrecise && scopedPlanOut->hardware.memOffsetSurface != 0u)
+        releaseSurfaces = graphics_scalar_recovery_bit(scopedPlanOut->hardware.memOffsetSurface);
+    if (releaseSurfacesOut) *releaseSurfacesOut = releaseSurfaces;
+    return true;
+}
+
+static inline bool linux_apply_resolve_legacy_memory_release(LinuxGpuState* g,
+    const DesiredSettings* d, const DesiredSettings* previous, const DesiredSettings* committed,
+    gc_u32* releaseSurfacesOut, char* why, size_t whySize, bool* verifyOnlyOut = nullptr) {
+    if (releaseSurfacesOut) *releaseSurfacesOut = 0u;
+    if (verifyOnlyOut) *verifyOnlyOut = false;
+    if (!g || !d || d->applicationScope != DESIRED_SCOPE_LEGACY ||
+        !committed || committed->hasMemOffset || !d->hasMemOffset || d->memOffsetMHz != 0)
+        return true;
+    gc_u32 surfaces = g->memoryControlSurfaces;
+    if (previous && previous->hasMemOffset && previous->memOffsetPrecise)
+        surfaces |= graphics_scalar_recovery_bit(previous->memOffsetSurface);
+    if (surfaces != 0u) {
+        if (releaseSurfacesOut) *releaseSurfacesOut = surfaces;
+        return true;
+    }
+    return nvml_resolve_unrecorded_memory_release(g->nvml, g->nvmlDevice, releaseSurfacesOut,
+        why, whySize, verifyOnlyOut, &g->observedWritableMemSurfaces);
+}
+
+static bool linux_apply_pin_rollback_snapshot(const LinuxGpuState* g, LinuxHardwareSnapshot* snapshot,
+    const LinuxHardwareSnapshot* rollbackSnapshot, const DesiredSettings* d,
+    gc_u32 releaseMemorySurfaces, bool hadCurveBeforeRefresh, char* err, size_t errSize,
+    bool releaseMemoryVerifyOnly = false) {
+    if (d && d->hasFan && rollbackSnapshot) {
+        const FanRequestDisposition fanDisp =
+            linux_fan_request_disposition(d, snapshot->fanCount, g ? &g->capability : nullptr);
+        if (fan_request_needs_fan_surface(fanDisp)) {
+            if (!rollbackSnapshot->fanValid || rollbackSnapshot->fanCount == 0 ||
+                !snapshot->fanValid || snapshot->fanCount != rollbackSnapshot->fanCount) {
+                if (err && errSize) gc_strlcpy(err, errSize,
+                    "Fan rollback snapshot is unavailable or fan count changed before write");
+                return false;
+            }
+        } else if (rollbackSnapshot->fanCountReported && rollbackSnapshot->fanCount > 0 &&
+                   (!snapshot->fanValid || snapshot->fanCount < rollbackSnapshot->fanCount)) {
+            if (err && errSize) gc_strlcpy(err, errSize,
+                "Fan count dropped below the pre-write rollback snapshot; refusing partial fan write");
+            return false;
+        }
+    }
+    const bool plansMemoryWrite = (d && d->hasMemOffset) || releaseMemorySurfaces != 0u;
+    if (!plansMemoryWrite) return true;
+    if (rollbackSnapshot && rollbackSnapshot->verifyOnlyMemoryMask != 0u) {
+        if (!releaseMemoryVerifyOnly ||
+            (snapshot->verifyOnlyMemoryMask & rollbackSnapshot->verifyOnlyMemoryMask) != rollbackSnapshot->verifyOnlyMemoryMask) {
+            if (err && errSize) gc_strlcpy(err, errSize,
+                "Verification-only memory release cannot promote to a hardware write; explicit Reset required");
+            return false;
+        }
+    } else if (releaseMemoryVerifyOnly) {
+        if (rollbackSnapshot &&
+            ((rollbackSnapshot->resetMemory.validMask & snapshot->verifyOnlyMemoryMask) != snapshot->verifyOnlyMemoryMask ||
+             rollbackSnapshot->resetMemory.p0MHz != 0 || rollbackSnapshot->resetMemory.globalMHz != 0)) {
+            if (err && errSize) gc_strlcpy(err, errSize,
+                "Unowned memory offset changed before release; explicit Reset required");
+            return false;
+        }
+    } else if (rollbackSnapshot) {
+        const unsigned int pinnedMask = snapshot->resetMemory.validMask & rollbackSnapshot->resetMemory.validMask;
+        unsigned int requiredMask = 0u;
+        if (releaseMemorySurfaces & GRAPHICS_SCALAR_RECOVERY_P0)
+            requiredMask |= (1u << CLOCK_OFFSET_SURFACE_P0);
+        if (releaseMemorySurfaces & GRAPHICS_SCALAR_RECOVERY_GLOBAL)
+            requiredMask |= (1u << CLOCK_OFFSET_SURFACE_GLOBAL);
+        if (requiredMask == 0u && d && d->memOffsetPrecise) {
+            const gc_u32 surf = d->memOffsetSurface ? d->memOffsetSurface : snapshot->memOffsetSurface;
+            if (surf) requiredMask = (1u << surf);
+        }
+        if (pinnedMask == 0u || (requiredMask != 0u && (pinnedMask & requiredMask) != requiredMask)) {
+            if (err && errSize) gc_strlcpy(err, errSize,
+                "Memory control surface changed outside the pre-write rollback snapshot");
+            return false;
+        }
+        snapshot->resetMemory.validMask = pinnedMask;
+    }
+    if (!d || !d->resetOcBeforeApply) {
+        const bool expectCurve = hadCurveBeforeRefresh || (g && g->vfEverObserved);
+        if (expectCurve && !snapshot->curveValid) {
+            if (err && errSize) gc_strlcpy(err, errSize,
+                "VF curve state became unavailable after snapshot capture; refusing memory write");
+            return false;
+        }
+        if (rollbackSnapshot && !rollbackSnapshot->curveValid && snapshot->curveValid) {
+            if (err && errSize) gc_strlcpy(err, errSize,
+                "VF curve became available after the pre-write rollback snapshot; refusing memory write");
+            return false;
+        }
+        if (rollbackSnapshot && rollbackSnapshot->curveValid && rollbackSnapshot->curveTopologyCaptured &&
+            snapshot->curveValid && snapshot->curveTopologyCaptured) {
+            for (int i = 0; i < VF_NUM_POINTS; ++i) {
+                if (snapshot->curvePopulated[i] != rollbackSnapshot->curvePopulated[i] ||
+                    snapshot->curveMask[i] != rollbackSnapshot->curveMask[i] ||
+                    (snapshot->curvePopulated[i] && snapshot->curveVoltages[i] != rollbackSnapshot->curveVoltages[i])) {
+                    if (err && errSize) gc_strlcpy(err, errSize,
+                        "VF curve topology changed after snapshot capture; refusing memory write");
+                    return false;
+                }
+            }
+        }
+    }
     return true;
 }
 

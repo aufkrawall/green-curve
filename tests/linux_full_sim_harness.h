@@ -613,7 +613,7 @@ struct SimDaemonHost {
         g_driver = LinuxDriverContext{};
         g_daemonAdmissionTable = ServiceIpcAdmissionTable{};
         g_daemonAdmissionTable.reset(world.monotonicMs);
-        *linux_daemon_fan_fault_serial_ptr() = 0;
+        g_daemonFanFaultSerial = 0;
         g_lbDebug = false;
         g_running = 0;
         ctl = LinuxGpuController{};

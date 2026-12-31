@@ -56,9 +56,13 @@ static bool hardware_initialize(char* detail, size_t detailSize) {
     if (g_serviceHasActiveDesired) {
         debug_log("hardware_initialize: preserving existing service active desired state\n");
     } else {
-        g_serviceActiveDesired = {};
-        g_serviceActiveDesiredGpu = {};
-        g_serviceHasActiveDesired = false;
+        EnterCriticalSection(&g_appLock);
+        if (!g_serviceHasActiveDesired) {
+            g_serviceActiveDesired = {};
+            g_serviceActiveDesiredGpu = {};
+            g_serviceHasActiveDesired = false;
+        }
+        LeaveCriticalSection(&g_appLock);
     }
     // Initialization, telemetry and lifecycle readiness probes are strictly
     // read-only.  A stale/non-effective NVML memory-offset register may be

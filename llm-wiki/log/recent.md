@@ -5,6 +5,17 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2026-12-30: Linux fan polls and saved settings after a restart
+
+- One unreadable GPU UUID no longer ends manual fan control: it is a failed poll
+  like lost telemetry, so a driver still waking up recovers, and repeated failures
+  use the ordinary handback and standby stash. A different UUID still stops the
+  fan worker at once with zero writes (`15833`, `16080-16083`).
+- A partial Apply after a reboot under policy `none` no longer takes over the
+  settings an earlier boot saved; a daemon restart within the boot still does
+  (`16084-16087`). See [multi-gpu.md](../multi-gpu.md).
+- Not run on hardware: how NVML answers a UUID query right after a wake.
+
 ## 2026-12-29: Seventh-review fixes: recovery answers, drafts, settings not in force (PR #25)
 
 - **Fan recovery is bound to one failure** on both systems, and a hold ends together
@@ -376,6 +387,121 @@ rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 - Software-simulated verification only; physical GPUs, live SCM/systemd
   transitions, and real standby/driver-upgrade replays remain unverified by
   this suite.
+
+## 2026-12-27: Linux daemon journal kept per GPU
+
+- `daemon_journal_admit()` attributes `active.bin` to a card through the
+  existing restore resolver before every hardware write and refuses writes
+  while another present card's journal is on disk; an explicit Reset releases
+  only a proven-absent card's settled journal (complete discovery, no other
+  card of its model or UUID) as a durable step of its own before this card's
+  Reset, and never unfinished recovery; unattended writes, the fan marker gate
+  and startup handback prove their own card the same way, and the backend
+  fast path and rediscovery keep a UUID learned for the same location through
+  a failed query, so a known mismatch is refused while a UUID-proven move is
+  still followed; an unresolvable release holds every write until its journal
+  is stored again (15921-15929, 15940, 15942-15949, 15955-15964, 15967-15972).
+  With several GPUs a record naming a UUID (journal, write target, fan marker,
+  startup binding) is proven only by reading that UUID in the current NVML
+  session, with every reported card listed and read; a single GPU and a record without a UUID keep the location rule,
+  and while discovery skipped a device only the exact recorded location.
+  See [multi-gpu.md](../multi-gpu.md).
+- A failed write whose rollback succeeds restores the journal's exact bytes
+  instead of removing it; failed rollbacks settle directly as UNCERTAIN with
+  the pinned binding through `settle_failed_operation_record()`.
+  A k-record journal from a multi-GPU daemon is kept, reported as several
+  records and never replaced or removed.
+- An automatic restore's failed-write UNCERTAIN journal names the card the
+  backend resolved; a fan lockout's keeps the binding's role and UUID.
+- Learned UUIDs carry through Apply/Reset journals; a startup refresh may
+  name the card its binding must be (checked, never re-bound).
+- Distinct unique UUIDs prove a present twin is not the journal's card; an
+  automatic write refuses after the loader removed an unreadable journal.
+- Explicit interactive Refresh (`SERVICE_CMD_GET_SNAPSHOT` +
+  `SERVICE_REQUEST_FLAG_INTERACTIVE`) retries incomplete adapter inventory
+  reads under `g_lock` (`linux_backend_refresh_inventory()`), clears stale
+  selected UUIDs on full-rebuild mismatch/ambiguity, and
+  `LINUX_JOURNAL_OWNER_UNPROVEN` refusals name the unreadable adapter's PCI
+  BDF when UUID reading is supported (`15830`, `15832`).
+- Fan worker evaluation (`daemon_fan_worker_evaluate_state()`) and shutdown
+  handback (`daemon_release_fan_to_driver()`) confirm the live NVML handle
+  UUID (`daemon_fan_confirm_live_identity()`) plus fan-marker authority
+  (`daemon_fan_maintenance_authority_ok()`) before any fan write, never
+  weaken established PCI metadata on UUID-proven location adoption, and
+  explicitly account for any lost authority by retaining the marker, latching
+  handback-incomplete lockout, publishing the fan fault, and issuing zero fan
+  writes (`15833`).
+- TUI `reset_gpu()` (`linux_tui_reset_phase_allows_recovery()`) permits a
+  narrowly scoped recovery Reset in `DEGRADED` +
+  `SERVICE_GPU_HEALTH_STATE_UNCERTAIN` once authoritative identity, topology,
+  and controls return, and permits non-uncertain no-VF limited-capability GPUs
+  to send `SERVICE_REQUEST_FLAG_RESET_OWNED_ONLY` without VF topology while
+  keeping unresolved targets and other degraded reasons blocked (`15653`, `15835-15836`).
+- Limited-capability GPUs holding a settled `ACTIVE` journal (including
+  no-VF GPUs, partial Apply after policy-`none` restart, and entirely inert
+  records) enforce `LinuxResetOwnershipPlan` across both full and owned-only
+  Reset (`daemon_reset_ownership_plan()`, `linux_backend_reset()`), verify
+  pre-PREPARED rollback preimages before hardware writes, fail closed on
+  missing rollback preimages, preserve unrelated VF curves across memory-only
+  owned Reset, and keep `retainedTransitionCeilingMHz` across same-GPU
+  rebuilds (`15829`, `15831`, `15834`).
+- Tests `15900-15920` (policy, incl. boot recovery for several journals),
+  `15930-15939`, `15942-15946`, `15948`, `15950-15954`, `15959`, `15974`,
+  `15977-15999`, `15800-15808`, `15817-15820`, `15823-15827`, `15832-15834` (production daemon handler, incl. resume & recovery),
+  `15936`/`15951`/`15973`/`15815-15816`/`15822`/`15838` (fan ownership & lockout binding),
+  `15810-15814`, `15828-15831`, `15837` (backend UUID/inventory, durable fan/memory-surface & VF-safe owned-control Reset), `15835-15836` (TUI recovery Reset), `15639-15640` (refresh binding),
+  state file fixture codes 50-55.
+
+## 2026-12-27: Adapter UUIDs and per-adapter summaries (protocol v42)
+
+- `ServiceSnapshot.adapterSummaries[]` (`service_adapter_summary.h`) carries
+  each adapter's NVML UUID (binary, withheld when two adapters share one), the
+  card holding Green Curve settings, and the runtime summary (phase, health,
+  lockout, uncertainty, fan ownership/fault) of the card the service runs;
+  see [multi-gpu.md](../multi-gpu.md). Snapshot 4936 B, response 20064 B.
+- Linux publishes every adapter's UUID from discovery; Windows builds an
+  identity-bound UUID inventory for every adapter (`nvml_adapter_uuid_policy.h`)
+  via an optional `nvmlDeviceGetUUID` after the PCI match; a pending fan
+  handback is marked on its card.
+- Tests `15700-15729`, `15737-15738` (UUID text including nil-UUID alignment
+  across `service_gpu_uuid_parse()`, `linux_gpu_uuid_valid()`, and persisted
+  v2 fan marker decoding, builder, NVML matcher, every validator rule), `15730-15733` (the production daemon stamp),
+  and `15734-15736` (Windows `nvml_refresh_adapter_uuids()`).
+
+## 2026-12-27: One GPU route for every command (protocol v42)
+
+- `ServiceRequest.targetGpu` now has one meaning on both platforms: the GPU a
+  command is about, absent meaning the served GPU. `service_gpu_route.h` holds
+  the command table (machine / required / optional / policy) read by the
+  shared validator and by both dispatchers; see [multi-gpu.md](../multi-gpu.md).
+- Wire: PING, LOGON_HANDOFF and GET_OPERATION_RESULT refuse a target; the
+  daemon-wide startup policy keeps its v41 target rules.
+- Dispatch: `daemon_route_admits()` (Linux) and `service_route_admits()`
+  (Windows) refuse any routed command naming a GPU other than the served one
+  with STALE_STATE before its handler, except GET_SNAPSHOT's guarded switch
+  and Apply/Reset, whose preconditions already bind the target. A route must
+  resolve to exactly one live adapter (`gpu_adapter_route_index()`). Linux
+  GET_TELEMETRY no longer switches GPUs.
+- Windows re-checks the route for file writes under the runtime lock right
+  before writing, and refuses (clearing capture) any other OK answer
+  published for another GPU after a retarget.
+- Windows restricted shared-slot flow: `SERVICE_CMD_GET_SNAPSHOT` accepts a
+  coherent `SERVICE_REQUEST_FLAG_SHARED_SLOT` selector so a non-admin caller
+  under the shared-only policy can perform an authorized read-only switch to
+  the published slot's GPU (still subject to the active-owner guard) and fetch
+  a fresh READY snapshot before Apply; Apply checks the published GPU binding
+  before `service_explicit_supersede_automatic_work_locked()` so a refused
+  request cannot cancel pending recovery.
+- Tests: `15600-15629`, `15637-15638`, `15641-15646`, `15652`, `15656` (route
+  table, wire rule including shared-slot snapshot selection, resolver, serving
+  decision, published binding, reset owner policy, and published answer),
+  `15647-15651`, `15654-15655`, `15657-15658` (Windows production route gate,
+  file-write recheck, restricted shared-slot client/service flow, and GUI
+  selection sync),
+  `15630-15636`, `15639-15640`, `15653` (production daemon handler: refused
+  routes never reach the handler or the backend; the state read still switches;
+  a boot profile may still bind another card; refresh binding; Linux refuses
+  Windows shared-slot selection flags).
 
 ## 2026-12-26: Correction pass on the audit fixes after an independent review
 

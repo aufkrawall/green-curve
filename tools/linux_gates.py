@@ -601,7 +601,7 @@ def check_startup_policy(ctx, require_text, forbid_text):
     state_cpp = _p(ctx, "linux_daemon_state.cpp")
     policy_h = _p(ctx, "linux_startup_policy.h")
     cli_cpp = _p(ctx, "linux_cli_options.cpp")
-    require_text(protocol_h, "SERVICE_PROTOCOL_VERSION = 42",
+    require_text(protocol_h, "SERVICE_PROTOCOL_VERSION = 43",
                  "the startup-policy, readback-validity, outcome-severity and "
                  "update-state/XBAR fields each moved the protocol version with "
                  "them")
@@ -1282,7 +1282,7 @@ def check_mem_offset_migration(ctx, require_text, forbid_text, require_order):
                  "the widening path is where the halving happens, once")
     require_text(state_h, "LINUX_DAEMON_STARTUP_VERSION = 9",
                  "the startup record generation moved with the layout change")
-    require_text(state_h, "LINUX_DAEMON_RECORD_VERSION = 11",
+    require_text(state_h, "LINUX_DAEMON_RECORD_VERSION = 12",
                  "the committed record generation moved with the layout change")
     require_text(state_h, "LINUX_DAEMON_STARTUP_PRE_DISPLAY_MEM_UNITS_VERSION = 1",
                  "the pre-parity startup generation is still recognized")

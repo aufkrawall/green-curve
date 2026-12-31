@@ -29,7 +29,7 @@
 
 ## Unreleased
 
-Safer recovery after a failed Apply, sleep or an unexpected shutdown, and no more settings that change back behind your back.
+Safer recovery after a failed Apply, sleep or an unexpected shutdown, no settings that change back behind your back, and per-GPU saved state on Linux.
 
 ### Improved
 
@@ -56,6 +56,8 @@ Safer recovery after a failed Apply, sleep or an unexpected shutdown, and no mor
 - **Linux shutdown:** Auto fans are left alone and emergency cooling is retried.
 - **Linux setup:** install and uninstall no longer overlap, and uninstall removes all systemd units.
 - **Linux TUI:** broken input cannot trigger Apply, and a closed terminal exits cleanly.
+- **Multi-GPU requests:** non-switching requests for another GPU are refused; only full state reads switch GPUs.
+- **Linux multi-GPU state:** saved settings stay with their GPU's UUID until that GPU is Reset.
 
 ### Changed
 
@@ -69,6 +71,7 @@ Safer recovery after a failed Apply, sleep or an unexpected shutdown, and no mor
 ### Compatibility notes
 
 - **Linux setup:** needs `flock`.
+- Update the app and its service or daemon together (protocol v43).
 
 ## 0.34.0
 

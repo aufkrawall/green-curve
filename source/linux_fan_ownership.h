@@ -18,8 +18,64 @@
 
 #ifndef GREEN_CURVE_LINUX_FAN_OWNERSHIP_H
 #define GREEN_CURVE_LINUX_FAN_OWNERSHIP_H
+#include "linux_journal_owner_policy.h"
+#include "linux_fan_fault_record.h"
 
 #include "fan_recovery_policy.h"
+static void daemon_fan_ownership_latch_incomplete(LinuxGpuController& ctl, const char* context);
+
+// When a location-only marker exists alongside active in-memory intent for the
+// same target carrying a known UUID, preserve that UUID in resolution so a
+// different physical GPU at the same slot is never accepted.
+static LinuxFanOwnershipMarker daemon_fan_marker_effective(
+    const LinuxGpuController& ctl, const LinuxFanOwnershipMarker& marker) {
+    LinuxFanOwnershipMarker effective = marker;
+    if (!linux_gpu_uuid_valid(&effective.targetUuid) && ctl.hasActiveDesired &&
+        linux_gpu_uuid_valid(&ctl.activeTargetUuid) &&
+        (!effective.targetGpu.valid ||
+         linux_gpu_identity_matches(&effective.targetGpu, &ctl.activeTarget))) {
+        effective.targetUuid = ctl.activeTargetUuid;
+        if (!effective.targetGpu.valid && ctl.activeTarget.valid) {
+            effective.targetGpu = ctl.activeTarget;
+            effective.targetLocationRole = (gc_u32)ctl.activeTargetRole;
+        }
+    }
+    return effective;
+}
+
+// The marker's card proven on this inventory by the same rule as the saved
+// journal (linux_journal_owner): with several GPUs a marker naming a UUID is
+// proven only by a current-session unique read of that UUID (another card's
+// unread UUID does not block the safe handback direction), and while discovery
+// skipped a device or recovery left it stale a model is never followed to a
+// twin. Shared by write checks, startup handback and adapter summary flags.
+static LinuxJournalOwner daemon_fan_marker_resolve(LinuxGpuController& ctl,
+                                                   const LinuxFanOwnershipMarker& marker,
+                                                   int* ownerIndexOut) {
+    if (ownerIndexOut) *ownerIndexOut = -1;
+    linux_controller_expire_session_uuids(ctl);
+    const LinuxFanOwnershipMarker effective = daemon_fan_marker_effective(ctl, marker);
+    const LinuxJournalEvidence evidence = {ctl.gpu.adapters, ctl.gpu.adapterUuids, ctl.gpu.adapterCount,
+        ctl.gpu.adapterReportedCount,
+        ctl.gpu.writeIdentityResolved && ctl.gpu.selectedAdapterIndex < ctl.gpu.adapterCount
+            ? (int)ctl.gpu.selectedAdapterIndex : -1,
+        ctl.gpu.recoveryInventoryStale};
+    return linux_fan_marker_owner_resolve(effective.targetGpu,
+        (GpuLocationRole)effective.targetLocationRole, effective.targetUuid,
+        evidence, ownerIndexOut);
+}
+
+static LinuxJournalOwner daemon_fan_marker_owner(LinuxGpuController& ctl,
+                                                 const LinuxFanOwnershipMarker& marker) {
+    return daemon_fan_marker_resolve(ctl, marker, nullptr);
+}
+
+static int daemon_fan_marker_owner_index(LinuxGpuController& ctl,
+                                         const LinuxFanOwnershipMarker& marker) {
+    int index = -1;
+    const LinuxJournalOwner owner = daemon_fan_marker_resolve(ctl, marker, &index);
+    return owner == LINUX_JOURNAL_OWNER_SERVED || owner == LINUX_JOURNAL_OWNER_OTHER ? index : -1;
+}
 
 // Loaded ownership has the same authority as a new marker. Resolve its full
 // binding so a moved card can be recovered without accepting a replacement.
@@ -28,22 +84,20 @@
 static bool daemon_fan_ownership_allows_selected_write(LinuxGpuController& ctl, char* err, size_t errSize,
                                                        bool explicitReset = false) {
     if (!ctl.fanOwnershipMarkerCommitted) return true;
+    linux_controller_expire_session_uuids(ctl);
     bool matches = false;
     bool recordedAbsent = false;
     int recorded = -1;
     if (ctl.gpu.writeIdentityResolved) {
-        if (!ctl.fanOwnershipRecord.targetGpu.valid) {
-            matches = explicitReset || ctl.gpu.adapterCount == 1;
+        const LinuxFanOwnershipMarker effective = daemon_fan_marker_effective(ctl, ctl.fanOwnershipRecord);
+        if (!effective.targetGpu.valid) {
+            matches = explicitReset ||
+                (ctl.gpu.adapterCount == 1 && ctl.gpu.adapterReportedCount <= 1 &&
+                 !ctl.gpu.recoveryInventoryStale);
         } else {
-            const auto selected = linux_gpu_restore_selection(
-                &ctl.fanOwnershipRecord.targetGpu,
-                (GpuLocationRole)ctl.fanOwnershipRecord.targetLocationRole,
-                ctl.gpu.adapters, ctl.gpu.adapterCount,
-                &ctl.fanOwnershipRecord.targetUuid, ctl.gpu.adapterUuids, nullptr);
-            recorded = selected.index;
-            recordedAbsent = selected.index == -1;
-            matches = selected.writeResolved &&
-                (unsigned int)selected.index == ctl.gpu.selectedAdapterIndex;
+            const LinuxJournalOwner owner = daemon_fan_marker_resolve(ctl, effective, &recorded);
+            matches = owner == LINUX_JOURNAL_OWNER_SERVED;
+            recordedAbsent = owner == LINUX_JOURNAL_OWNER_GONE;
         }
     }
     if (!matches) {
@@ -67,7 +121,9 @@ static bool daemon_fan_ownership_allows_selected_write(LinuxGpuController& ctl, 
 static bool daemon_fan_ownership_shutdown_should_release(LinuxGpuController& ctl) {
     // An inherited handback belongs to startup. A write this process took
     // ownership of still needs release after a failed Apply cleared intent.
-    return ctl.fanOwnershipMarkerCommitted && !ctl.fanOwnershipHandbackPending;
+    // A fan this process holds at its emergency duty is offered back once more.
+    return ctl.fanOwnershipMarkerCommitted &&
+        (!ctl.fanOwnershipHandbackPending || ctl.fanRecoveryHold);
 }
 
 static bool daemon_desired_takes_manual_fan(const DesiredSettings* desired) {
@@ -77,37 +133,139 @@ static bool daemon_desired_takes_manual_fan(const DesiredSettings* desired) {
 // Before a write whose committed intent takes manual fan control.  Fails
 // closed: a manual fan that a crash could strand must be recorded first.
 static bool daemon_fan_ownership_ensure_before_write(LinuxGpuController& ctl,
-    const DesiredSettings* committed, char* err, size_t errSize) {
+    const DesiredSettings* committed, char* err, size_t errSize,
+    const LinuxGpuUuid* pinnedUuid = nullptr, unsigned int snapshotFanCount = 0u) {
     if (err && errSize) err[0] = 0;
     if (!daemon_desired_takes_manual_fan(committed)) return true;
     if (!ctl.gpu.writeIdentityResolved) {
         gc_strlcpy(err, errSize, "fan ownership requires a resolved GPU target");
         return false;
     }
-    if (!daemon_fan_ownership_allows_selected_write(ctl, err, errSize)) return false;
-    if (ctl.fanOwnershipMarkerCommitted && !ctl.fanOwnershipHandbackPending) return true;
-    char bootId[LINUX_FAN_OWNERSHIP_BOOT_ID_MAX] = {};
-    if (!linux_read_boot_id(bootId, sizeof(bootId))) {
+    // A manual fan is taken only under the proof its return will need: with
+    // several GPUs every reported card listed and read now (the marker's proof
+    // at Reset, shutdown and the next start) and this card's UUID unique. One
+    // that could not be maintained or handed back is not taken.
+    linux_controller_expire_session_uuids(ctl);
+    const unsigned int sel = ctl.gpu.selectedAdapterIndex;
+    const LinuxJournalEvidence reads = {ctl.gpu.adapters, ctl.gpu.adapterUuids, ctl.gpu.adapterCount,
+                                        ctl.gpu.adapterReportedCount, (int)sel,
+                                        ctl.gpu.recoveryInventoryStale};
+    bool ownUuid = sel < ctl.gpu.adapterCount && sel < MAX_GPU_ADAPTERS && linux_journal_every_uuid_read(reads) &&
+        linux_gpu_uuid_valid(&ctl.gpu.adapterUuids[sel]);
+    for (unsigned int j = 0; ownUuid && j < ctl.gpu.adapterCount && j < MAX_GPU_ADAPTERS; ++j)  // and not shared
+        ownUuid = j == sel || !linux_gpu_uuid_valid(&ctl.gpu.adapterUuids[j]) ||
+            strcmp(ctl.gpu.adapterUuids[j].text, ctl.gpu.adapterUuids[sel].text) != 0;
+    if ((ctl.gpu.adapterCount > 1 || ctl.gpu.adapterReportedCount > 1) && !ownUuid) {
         gc_strlcpy(err, errSize,
-                   "boot identity unavailable; fan ownership cannot be recorded");
+                   "manual fan control with several GPUs needs every GPU's UUID readable and this one's unique");
         return false;
     }
+    if (!daemon_fan_ownership_allows_selected_write(ctl, err, errSize)) return false;
+    const LinuxGpuUuid* liveUuid = linux_backend_selected_uuid(&ctl.gpu);
+    const LinuxGpuUuid* retained = pinnedUuid ? pinnedUuid
+        : (linux_gpu_uuid_valid(&ctl.gpu.pinnedTransactionUuid)
+            ? &ctl.gpu.pinnedTransactionUuid : nullptr);
+    const LinuxGpuUuid* existingUuid = ctl.fanOwnershipMarkerCommitted &&
+        linux_gpu_uuid_valid(&ctl.fanOwnershipRecord.targetUuid)
+        ? &ctl.fanOwnershipRecord.targetUuid : nullptr;
+    if ((retained && !linux_gpu_uuid_compatible(retained, liveUuid)) ||
+        (existingUuid && !linux_gpu_uuid_compatible(existingUuid, liveUuid)) ||
+        (retained && existingUuid && !linux_gpu_uuid_compatible(retained, existingUuid))) {
+        gc_strlcpy(err, errSize, "fan ownership target UUID contradicts the selected GPU");
+        return false;
+    }
+    const LinuxGpuUuid merged = linux_gpu_uuid_retain(retained, existingUuid);
+    const LinuxGpuUuid markerUuid = linux_gpu_uuid_retain(liveUuid, &merged);
+    const bool upgradeUuid = ctl.fanOwnershipMarkerCommitted && !ctl.fanOwnershipHandbackPending &&
+        !linux_gpu_uuid_valid(&ctl.fanOwnershipRecord.targetUuid) && linux_gpu_uuid_valid(&markerUuid);
+    if (snapshotFanCount > MAX_GPU_FANS) snapshotFanCount = MAX_GPU_FANS;
+    unsigned int liveFans = 0;
+    if (ctl.gpu.nvml.getNumFans) {
+        if (ctl.gpu.nvml.getNumFans(ctl.gpu.nvmlDevice, &liveFans) != NVML_SUCCESS || liveFans == 0) {
+            gc_strlcpy(err, errSize, "fan count unavailable; fan ownership cannot be recorded");
+            return false;
+        }
+        if (liveFans > MAX_GPU_FANS) liveFans = MAX_GPU_FANS;
+        if ((snapshotFanCount > 0 && liveFans != snapshotFanCount) ||
+            ctl.gpu.ownedFanCount > liveFans ||
+            ctl.fanOwnershipRecord.ownedFanCount > liveFans) {
+            gc_strlcpy(err, errSize, "fan count changed from expected fan count; refusing inconsistent manual fan control");
+            return false;
+        }
+    }
+    unsigned int persistedFans = ctl.fanOwnershipRecord.ownedFanCount;
+    if (ctl.gpu.ownedFanCount > persistedFans) persistedFans = ctl.gpu.ownedFanCount;
+    if (snapshotFanCount > persistedFans) persistedFans = snapshotFanCount;
+    if (!ctl.gpu.nvml.getNumFans && ctl.gpu.lastObservedFanCount > persistedFans) persistedFans = ctl.gpu.lastObservedFanCount;
+    if (liveFans > persistedFans) persistedFans = liveFans;
+    const bool upgradeFanCount = ctl.fanOwnershipMarkerCommitted && !ctl.fanOwnershipHandbackPending &&
+        persistedFans > ctl.fanOwnershipRecord.ownedFanCount;
+    if (ctl.fanOwnershipMarkerCommitted && !ctl.fanOwnershipHandbackPending &&
+        !ctl.fanOwnershipMarkerDirty && !upgradeUuid && !upgradeFanCount) {
+        ctl.gpu.fanOwnershipMarkerActive = true;
+        ctl.gpu.persistedOwnedFanCount = ctl.fanOwnershipRecord.ownedFanCount;
+        return true;
+    }
+    char bootId[LINUX_FAN_OWNERSHIP_BOOT_ID_MAX] = {};
+    if (!linux_read_boot_id(bootId, sizeof(bootId))) { gc_strlcpy(err, errSize, "boot identity unavailable; fan ownership cannot be recorded"); return false; }
     LinuxFanOwnershipMarker marker = {};
     linux_fan_ownership_marker_initialize(&marker, bootId, &ctl.gpu.selectedGpu,
-        linux_gpu_location_role_for_selection(&ctl.gpu.selectedGpu, ctl.gpu.adapters,
-                                              ctl.gpu.adapterCount),
-        linux_backend_selected_uuid(&ctl.gpu));
-    if (!linux_fan_ownership_marker_store(GC_DAEMON_FAN_MARKER_FILE, &marker,
-                                          err, errSize)) {
-        dlog("daemon fan ownership: marker could not be committed (%s); "
-             "refusing the write\n", err && err[0] ? err : "unknown error");
+        linux_gpu_selection_location_role(ctl.gpu, &ctl.gpu.selectedGpu), &markerUuid, persistedFans);
+    ++ctl.fanOwnershipStoreSeq;
+    if (!linux_fan_ownership_marker_store(GC_DAEMON_FAN_MARKER_FILE, &marker, err, errSize)) {
+        ctl.fanOwnershipMarkerDirty = true;
+        dlog("daemon fan ownership: marker could not be committed (%s); refusing the write\n", err && err[0] ? err : "unknown error");
         return false;
     }
     ctl.fanOwnershipMarkerCommitted = true;
     ctl.fanOwnershipHandbackPending = false;
+    ctl.fanOwnershipMarkerDirty = false;
     ctl.fanOwnershipRecord = marker;
-    dlog("daemon fan ownership: marker committed before taking manual fan control\n");
+    ctl.gpu.fanOwnershipMarkerActive = true;
+    ctl.gpu.persistedOwnedFanCount = persistedFans;
+    if (persistedFans > ctl.gpu.ownedFanCount) ctl.gpu.ownedFanCount = persistedFans;
+    dlog("daemon fan ownership: marker committed before taking manual fan control (fans=%u)\n",
+         persistedFans);
     return true;
+}
+
+#include "linux_fan_ownership_marker.h"
+
+// Return every fan to the driver, or cool at maximum what it refuses
+// (fan_emergency_handback_policy.h).  Cooling never waits for the marker, but a
+// larger fan count (e.g. 1 -> 2) is recorded durably, so a later undercounted
+// handback cannot retire the marker early.  True only when the driver has every
+// fan this daemon ever drove.
+static bool daemon_fan_ownership_return_or_cool(LinuxGpuController& ctl,
+                                                FanEmergencyHandbackReport* report) {
+    struct ScopedEmergencyHook {
+        LinuxGpuController& ctl;
+        explicit ScopedEmergencyHook(LinuxGpuController& c) : ctl(c) {
+            ctl.gpu.onEmergencyFanCount = &ScopedEmergencyHook::onCount;
+            ctl.gpu.onEmergencyFanCountOpaque = &ctl;
+        }
+        ~ScopedEmergencyHook() {
+            ctl.gpu.onEmergencyFanCount = nullptr;
+            ctl.gpu.onEmergencyFanCountOpaque = nullptr;
+        }
+        static void onCount(unsigned int count, void* opaque) {
+            LinuxGpuController& c = *static_cast<LinuxGpuController*>(opaque);
+            if (!c.fanOwnershipMarkerCommitted || count <= c.fanOwnershipRecord.ownedFanCount) return;
+            LinuxFanOwnershipMarker updated = c.fanOwnershipRecord;
+            updated.ownedFanCount = (gc_u32)(count > MAX_GPU_FANS ? MAX_GPU_FANS : count);
+            char err[192] = {};
+            if (linux_fan_ownership_marker_store(GC_DAEMON_FAN_MARKER_FILE, &updated, err, sizeof(err))) {
+                c.fanOwnershipRecord = updated;
+                c.fanOwnershipMarkerDirty = false;
+                c.gpu.persistedOwnedFanCount = updated.ownedFanCount;
+            } else {
+                c.fanOwnershipMarkerDirty = true;
+                dlog("daemon fan ownership: emergency fan count %u not recorded (%s)\n",
+                     count, err[0] ? err : "unknown error");
+            }
+        }
+    } hook(ctl);
+    return linux_backend_emergency_fan_handback(&ctl.gpu, report);
 }
 
 // The fan is the driver's again (or was never ours): nothing to hand back.
@@ -118,12 +276,20 @@ static void daemon_fan_ownership_retire(LinuxGpuController& ctl, const char* rea
              reason ? reason : "unspecified");
         return;
     }
+    const bool wasCommitted = ctl.fanOwnershipMarkerCommitted;
     bool ok = linux_daemon_state_remove(GC_DAEMON_FAN_MARKER_FILE, err, sizeof(err));
     if (ok) {
         ctl.fanOwnershipMarkerCommitted = false;
         ctl.fanOwnershipHandbackPending = false;
         ctl.fanRecoveryHold = false;
+        ctl.fanOwnershipMarkerDirty = false;
         ctl.fanOwnershipRecord = {};
+        ctl.gpu.fanOwnershipMarkerActive = false;
+        ctl.gpu.ownedFanCount = 0;
+        ctl.gpu.persistedOwnedFanCount = 0;
+    } else {
+        const int postLoad = daemon_fan_ownership_reconcile_io_failure(ctl, 0u, wasCommitted);
+        dlog("daemon fan ownership: marker retirement failed (postLoad=%d)\n", postLoad);
     }
     dlog("daemon fan ownership: marker %s (%s)%s%s\n",
          ok ? "retired" : "could not be retired",
@@ -144,10 +310,20 @@ static void daemon_fan_ownership_release_for_uncertain(LinuxGpuController& ctl, 
     if (!ctl.gpuReady || !daemon_fan_ownership_allows_selected_write(ctl, err, sizeof(err))) {
         dlog("daemon fan ownership: uncertain state (%s) left the owned fan untouched; "
              "gpuReady=%d target not selected\n", why, ctl.gpuReady ? 1 : 0);
+        // The fan may still be under manual duty while the card can no longer
+        // be proven; record pending handback, lockout and fault now instead of
+        // leaving it silent once stateUncertain idles the fan worker.
+        ctl.fanOwnershipHandbackPending = true;
+        daemon_fan_ownership_latch_incomplete(ctl, why);
+        daemon_fan_fault_record(ctl, SERVICE_FAN_FAULT_REPEATED_FAILURES,
+                                SERVICE_FAN_HANDBACK_FAILED, 0, 0, 0,
+                                ctl.gpuReady
+                                    ? "fan control stopped: this GPU's identity can no longer be confirmed"
+                                    : "fan control stopped: GPU backend is unavailable");
         return;
     }
     FanEmergencyHandbackReport report = {};
-    bool autoOk = linux_backend_emergency_fan_handback(&ctl.gpu, &report);
+    const bool autoOk = daemon_fan_ownership_return_or_cool(ctl, &report);
     const bool emergencySafe = !autoOk &&
         report.outcome == FAN_HANDBACK_OUTCOME_EMERGENCY_COOLING;
     dlog("daemon fan ownership: uncertain state (%s) outcome=%s %s\n",
@@ -159,10 +335,12 @@ static void daemon_fan_ownership_release_for_uncertain(LinuxGpuController& ctl, 
         ctl.fanRecoveryHold = false;
     } else {
         ctl.fanRecoveryHold = true;
+        ctl.fanOwnershipHandbackPending = true;
+        daemon_fan_ownership_latch_incomplete(ctl, why);
         char faultDetail[SERVICE_FAN_FAULT_DETAIL_CHARS] = {};
         snprintf(faultDetail, sizeof(faultDetail), "%s; %s",
                  report.summary[0] ? report.summary : "emergency handback incomplete", why);
-        linux_daemon_fan_fault_set(ctl, SERVICE_FAN_FAULT_REPEATED_FAILURES,
+        daemon_fan_fault_record(ctl, SERVICE_FAN_FAULT_REPEATED_FAILURES,
             fan_emergency_handback_to_wire(report.outcome), 0u, 0, 0ull, faultDetail);
     }
 }
@@ -241,6 +419,7 @@ static void daemon_enter_uncertain_after_fan_lockout(LinuxGpuController& ctl, co
         ctl.fanRecoveryHold = false;
     } else {
         ctl.fanRecoveryHold = true;
+        ctl.fanOwnershipHandbackPending = true;
         dlog("daemon fan ownership: marker retained (%s); the driver did not "
              "take the fan back\n", why);
     }
@@ -296,6 +475,10 @@ static void daemon_fan_ownership_handback_at_start(LinuxGpuController& ctl) {
     ctl.fanOwnershipMarkerCommitted = true;
     ctl.fanOwnershipHandbackPending = true;
     ctl.fanOwnershipRecord = marker;
+    ctl.gpu.fanOwnershipMarkerActive = true;
+    ctl.gpu.persistedOwnedFanCount = marker.ownedFanCount;
+    if (marker.ownedFanCount > ctl.gpu.ownedFanCount)
+        ctl.gpu.ownedFanCount = marker.ownedFanCount;
     dlog("daemon fan ownership: loaded outstanding marker retained for target-bound recovery\n");
     if (plan.verdict == OWNERSHIP_HANDBACK_GIVE_UP_PREVIOUS_ATTEMPT_DIED) {
         dlog("daemon fan ownership: every allowed handback attempt died or "
@@ -324,7 +507,9 @@ static void daemon_fan_ownership_run_handback(LinuxGpuController& ctl, LinuxFanO
     if (!marker.targetGpu.valid) {
         // A legacy record carries no target. Multiple live adapters provide
         // no evidence about which fan the previous instance controlled.
-        if (ctl.gpu.adapterCount != 1 || !ctl.gpu.writeIdentityResolved) {
+        // NVML reporting more devices than discovery opened is not one card.
+        if (ctl.gpu.adapterCount != 1 || ctl.gpu.adapterReportedCount > 1 ||
+            !ctl.gpu.writeIdentityResolved) {
             daemon_fan_ownership_latch_incomplete(ctl, "legacy fan ownership target is ambiguous");
             dlog("daemon fan ownership: legacy target unresolved; marker retained, no write\n");
             return;
@@ -340,9 +525,20 @@ static void daemon_fan_ownership_run_handback(LinuxGpuController& ctl, LinuxFanO
              err[0] ? err : "unresolved identity");
         return;
     }
+    // Following the marker's model to a twin while a reported device was not
+    // opened would write the wrong card's fan and retire the right one's claim.
+    if (marker.targetGpu.valid && daemon_fan_marker_owner(ctl, marker) != LINUX_JOURNAL_OWNER_SERVED) {
+        daemon_fan_ownership_latch_incomplete(ctl, "owned fan GPU cannot be proven on the resolved card");
+        dlog("daemon fan ownership: marker owner not proven (adapters=%u reported=%u); marker retained, no write\n",
+             ctl.gpu.adapterCount, ctl.gpu.adapterReportedCount);
+        return;
+    }
     marker.targetGpu = ctl.gpu.selectedGpu;
     marker.targetUuid = linux_gpu_uuid_retain(linux_backend_selected_uuid(&ctl.gpu),
                                              &marker.targetUuid);
+    ctl.gpu.persistedOwnedFanCount = marker.ownedFanCount;
+    if (marker.ownedFanCount > ctl.gpu.ownedFanCount)
+        ctl.gpu.ownedFanCount = marker.ownedFanCount;
     dlog("daemon fan ownership: recorded adapter resolved before handback\n");
     // Counted before writing: a hang is killed by systemd (the start timeout
     // before READY=1, the watchdog after it), and the next start retries at
@@ -351,6 +547,7 @@ static void daemon_fan_ownership_run_handback(LinuxGpuController& ctl, LinuxFanO
     inFlight.handbackAttempts = marker.handbackAttempts + 1u;
     if (!linux_fan_ownership_marker_store(GC_DAEMON_FAN_MARKER_FILE, &inFlight,
                                           err, sizeof(err))) {
+        ctl.fanOwnershipMarkerDirty = true;
         dlog("daemon fan ownership: in-flight record failed (%s); not writing "
              "(an unguarded handback could loop)\n", err[0] ? err : "unknown");
         daemon_fan_ownership_latch_incomplete(ctl,
@@ -358,8 +555,9 @@ static void daemon_fan_ownership_run_handback(LinuxGpuController& ctl, LinuxFanO
         return;
     }
     ctl.fanOwnershipRecord = inFlight;
+    ctl.fanOwnershipMarkerDirty = false;
     FanEmergencyHandbackReport report = {};
-    bool autoOk = linux_backend_emergency_fan_handback(&ctl.gpu, &report);
+    const bool autoOk = daemon_fan_ownership_return_or_cool(ctl, &report);
     dlog("daemon fan ownership: startup handback outcome=%s %s\n",
          fan_emergency_handback_outcome_name(report.outcome),
          report.summary[0] ? report.summary : "none");
@@ -371,16 +569,20 @@ static void daemon_fan_ownership_run_handback(LinuxGpuController& ctl, LinuxFanO
         ctl.fanRecoveryHold = true;
         // Survived but refused: this attempt returned, so it does not count as
         // one that died; the next start may try again.  Tell clients now.
+        // Keep any ownedFanCount the emergency cooling expanded.
         char faultDetail[SERVICE_FAN_FAULT_DETAIL_CHARS] = {};
         snprintf(faultDetail, sizeof(faultDetail), "%s; startup handback",
                  report.summary[0] ? report.summary : "emergency handback incomplete");
-        linux_daemon_fan_fault_set(ctl, SERVICE_FAN_FAULT_REPEATED_FAILURES,
+        daemon_fan_fault_record(ctl, SERVICE_FAN_FAULT_REPEATED_FAILURES,
             fan_emergency_handback_to_wire(report.outcome), 0u, 0, 0ull, faultDetail);
+        inFlight = ctl.fanOwnershipRecord;
         inFlight.handbackAttempts = 0u;
         if (linux_fan_ownership_marker_store(GC_DAEMON_FAN_MARKER_FILE, &inFlight,
                                              err, sizeof(err))) {
             ctl.fanOwnershipRecord = inFlight;
+            ctl.fanOwnershipMarkerDirty = false;
         } else {
+            ctl.fanOwnershipMarkerDirty = true;
             dlog("daemon fan ownership: could not reset handback attempt counter (%s)\n",
                  err[0] ? err : "unknown");
         }

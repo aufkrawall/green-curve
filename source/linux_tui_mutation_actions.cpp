@@ -95,9 +95,9 @@ void apply_to_gpu(TuiState* state) {
                 ? (fanHeld ? "Apply blocked: the fan is held at its emergency speed; edit the fan, select Auto, or Reset"
                            : "Apply blocked: the draft contains no GPU mutation")
                 : "Apply blocked before write: requested domains=0x%02x available=0x%02x missing=0x%02x",
-            requestedDomains,
-            state->service.snapshot.health.availableMutationDomains,
-            missingDomains);
+            (unsigned int)requestedDomains,
+            (unsigned int)state->service.snapshot.health.availableMutationDomains,
+            (unsigned int)missingDomains);
         return;
     }
     char fanError[160] = {};
@@ -152,13 +152,11 @@ void reset_gpu(TuiState* state) {
         return;
     }
     if (!tui_configured_gpu_allows_write(state, "Reset")) return;
-    // Reset is the way out of an uncertain state, so that state cannot block it.
-    const bool uncertainOnly = state->service.state.gpuPhase == SERVICE_GPU_PHASE_DEGRADED &&
-        state->service.snapshot.health.reason == SERVICE_GPU_HEALTH_STATE_UNCERTAIN;
-    if (state->service.state.gpuPhase != SERVICE_GPU_PHASE_READY && !uncertainOnly) {
+    if (!linux_tui_reset_phase_allows_recovery(&state->service, &state->targetGpu)) {
         snprintf(state->status, sizeof(state->status),
-                 "Reset blocked: GPU is not in READY state (phase=%u)",
-                 (unsigned int)state->service.state.gpuPhase);
+                 "Reset blocked: GPU is not ready for Reset (phase=%s, reason=%s)",
+                 linux_tui_gpu_phase_name(state->service.state.gpuPhase),
+                 service_gpu_health_reason_name(state->service.snapshot.health.reason));
         return;
     }
     const ServiceSnapshot& snapshot = state->service.snapshot;
@@ -167,12 +165,10 @@ void reset_gpu(TuiState* state) {
         snapshot.health.capabilityMemoryTopology);
     const bool fanKnownAbsent = snapshot.fanCount == 0 &&
         gpu_capability_get(&capability, SERVICE_MUTATION_DOMAIN_FAN) == GPU_DOMAIN_CAP_ABSENT;
-    if (!linux_reset_preflight_domains_supported(
-            state->service.snapshot.health.availableMutationDomains,
-            snapshot.powerLimitDefaultmW, fanKnownAbsent)) {
+    if (!linux_tui_reset_domains_allow_attempt(&state->service, fanKnownAbsent)) {
         snprintf(state->status, sizeof(state->status),
                  "Reset blocked: core mutation domains unavailable (available=0x%02x required=0x%02x)",
-                 state->service.snapshot.health.availableMutationDomains,
+                 (unsigned int)state->service.snapshot.health.availableMutationDomains,
                  linux_reset_required_mutation_domains(fanKnownAbsent));
         return;
     }

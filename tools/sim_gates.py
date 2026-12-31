@@ -134,8 +134,8 @@ def check_all(ctx, require_text, forbid_text):
         require_text(os.path.join(ctx.SOURCE_DIR, win_src), "nvml_emergency_fan_handback(",
                      f"{win_src} uses non-transactional nvml_emergency_fan_handback()")
     for lnx_src in ("linux_fan_ownership.h", "linux_fan_runtime.h", "linux_daemon_serve.h"):
-        require_text(os.path.join(ctx.SOURCE_DIR, lnx_src), "linux_backend_emergency_fan_handback(",
-                     f"{lnx_src} uses shared linux_backend_emergency_fan_handback()")
+        require_text(os.path.join(ctx.SOURCE_DIR, lnx_src), "daemon_fan_ownership_return_or_cool(ctl, &report)",
+                     f"{lnx_src} hands the fan back through daemon_fan_ownership_return_or_cool()")
     require_text(security_gates_py, '"integrated_sim_fuzz"',
                  "integrated production-path fuzz replay stays wired in LINUX_FIXTURES")
     require_text(security_gates_py, '"linux_tui_session_sim_fixture"',

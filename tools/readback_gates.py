@@ -295,7 +295,7 @@ def check_all(ctx, require_text, forbid_text):
     require_text(linux_mutation_cpp,
                  "return power_limit_surface_available(currentRead && defaultRead,",
                  "Linux uses the shared complete-pair power surface predicate")
-    require_text(linux_mutation_cpp,
+    require_text(_p(ctx, "linux_backend_snapshot_capture.h"),
                  "snapshot->powerValid = linux_read_power_limit_pair(",
                  "Linux snapshot power validity requires the complete pair")
     forbid_text(linux_mutation_cpp, "snapshot->powerValid = true;",

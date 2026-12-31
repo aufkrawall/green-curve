@@ -27,7 +27,9 @@ bool linux_backend_emergency_fan_handback(LinuxGpuState* g,
     }
     NvmlApi* a = &g->nvml;
     unsigned int numFans = 0;
-    bool countFromCache = false;
+    // Every fan this process or the durable marker drove must be accounted for.
+    const unsigned int ownedFloor = g->ownedFanCount > g->persistedOwnedFanCount
+        ? g->ownedFanCount : g->persistedOwnedFanCount;
     if (!a->getNumFans) {
         empty.outcome = FAN_HANDBACK_OUTCOME_FAILED;
         snprintf(empty.summary, sizeof(empty.summary), "fan count API missing for emergency handback");
@@ -43,7 +45,6 @@ bool linux_backend_emergency_fan_handback(LinuxGpuState* g,
                g->selectedGpu.valid && g->lastKnownFanCountGpu.valid &&
                linux_gpu_identity_matches(&g->lastKnownFanCountGpu, &g->selectedGpu)) {
         numFans = g->lastKnownFanCount;
-        countFromCache = true;
         lb_log("fan emergency handback: getNumFans failed (%d); using last-known count=%u for verified GPU\n",
                (int)countRc, numFans);
     } else {
@@ -54,6 +55,12 @@ bool linux_backend_emergency_fan_handback(LinuxGpuState* g,
         if (reportOut) *reportOut = empty;
         return false;
     }
+    if (numFans == 0 && ownedFloor > 0) {
+        empty.outcome = FAN_HANDBACK_OUTCOME_FAILED;
+        snprintf(empty.summary, sizeof(empty.summary), "driver reports no fans but %u are owned", ownedFloor);
+        if (reportOut) *reportOut = empty;
+        return false;
+    }
     if (numFans == 0) {
         empty.outcome = FAN_HANDBACK_OUTCOME_ABSENT;
         snprintf(empty.summary, sizeof(empty.summary), "no controllable fans");
@@ -61,10 +68,16 @@ bool linux_backend_emergency_fan_handback(LinuxGpuState* g,
         g->fanWriteLogged = false;
         return true;
     }
-    (void)countFromCache;
     if (numFans > MAX_GPU_FANS) numFans = MAX_GPU_FANS;
+    // A fan the driver no longer lists cannot be returned; the visible ones
+    // then cool for it instead of going to Auto.
+    const bool undercounted = numFans < ownedFloor;
+    if (undercounted)
+        lb_log("fan emergency handback: driver lists %u fan(s) but %u are owned; cooling the visible ones\n",
+               numFans, ownedFloor);
     auto tryAutoEx = [&](unsigned int fan) -> FanHandbackAutoResult {
         FanHandbackAutoResult res = {};
+        if (undercounted) return res;
         nvmlReturn_t defRc = NVML_ERROR_NOT_SUPPORTED;
         nvmlReturn_t polRc = NVML_ERROR_NOT_SUPPORTED;
         if (a->setDefaultFanSpeed) {
@@ -91,6 +104,8 @@ bool linux_backend_emergency_fan_handback(LinuxGpuState* g,
     auto tryEmergency = [&](unsigned int fan, int pct) -> FanHandbackEmergencyResult {
         FanHandbackEmergencyResult res = {};
         if (!a->setFanSpeed) return res;
+        if (g->onEmergencyFanCount) g->onEmergencyFanCount(numFans, g->onEmergencyFanCountOpaque);
+        if (numFans > g->ownedFanCount) g->ownedFanCount = numFans;
         if (a->setFanControlPolicy) {
             res.policyWriteAttempted = true;
             nvmlReturn_t pr = a->setFanControlPolicy(g->nvmlDevice, fan, NVML_FAN_POLICY_MANUAL);
@@ -144,11 +159,23 @@ bool linux_backend_emergency_fan_handback(LinuxGpuState* g,
         }
         return rd;
     };
-    const FanEmergencyHandbackReport report = fan_emergency_handback_execute_ex2(
+    FanEmergencyHandbackReport report = fan_emergency_handback_execute_ex2(
         numFans, g->fanMinPct, g->fanMaxPct, g->fanRangeKnown,
         tryAutoEx, tryEmergency, readFan);
+    unsigned int countAfter = numFans;
+    if (countRc == NVML_SUCCESS && fan_emergency_handback_is_fully_auto(report.outcome) &&
+        (a->getNumFans(g->nvmlDevice, &countAfter) != NVML_SUCCESS || countAfter != numFans ||
+         undercounted)) {
+        report.outcome = FAN_HANDBACK_OUTCOME_PARTIAL;
+        snprintf(report.summary, sizeof(report.summary),
+                 "driver took %u of %u fan(s) back (listed now: %u)", numFans,
+                 ownedFloor > numFans ? ownedFloor : numFans, countAfter);
+    }
     const bool autoVerified = fan_emergency_handback_is_fully_auto(report.outcome);
-    if (autoVerified) g->fanWriteLogged = false;
+    if (autoVerified) {
+        g->fanWriteLogged = false;
+        g->ownedFanCount = 0;
+    }
     if (reportOut) *reportOut = report;
     lb_log("fan emergency handback: outcome=%s %s\n",
            fan_emergency_handback_outcome_name(report.outcome), report.summary);
@@ -170,6 +197,14 @@ FanFixedMaintenanceDecision linux_backend_fixed_fan_check(LinuxGpuState* g,
         return result;
     }
     if (fanCount > MAX_GPU_FANS) fanCount = MAX_GPU_FANS;
+    const unsigned int ownedFloor =
+        g->ownedFanCount > g->persistedOwnedFanCount
+            ? g->ownedFanCount : g->persistedOwnedFanCount;
+    if (ownedFloor > 0 && fanCount < ownedFloor) {
+        result.failure = true;
+        result.reason = "fan count below owned fan count";
+        return result;
+    }
     // Compare against the duty the write actually sets, after the driver-range
     // clamp, so a fan whose floor is above the request does not look drifted.
     int effective = fan_manual_effective_percent(requestedPercent, g->fanMinPct,
@@ -233,6 +268,10 @@ bool linux_backend_fans_are_auto(LinuxGpuState* g) {
     if (g->nvml.getNumFans(g->nvmlDevice, &fanCount) != NVML_SUCCESS ||
         fanCount == 0) return false;
     if (fanCount > MAX_GPU_FANS) fanCount = MAX_GPU_FANS;
+    const unsigned int ownedFloor =
+        g->ownedFanCount > g->persistedOwnedFanCount
+            ? g->ownedFanCount : g->persistedOwnedFanCount;
+    if (ownedFloor > 0 && fanCount < ownedFloor) return false;
     for (unsigned int fan = 0; fan < fanCount; ++fan) {
         unsigned int policy = 0;
         if (g->nvml.getFanControlPolicy(g->nvmlDevice, fan, &policy) !=

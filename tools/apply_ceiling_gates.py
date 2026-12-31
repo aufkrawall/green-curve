@@ -1132,7 +1132,7 @@ def check_all(ctx, require_text, forbid_text, require_order_in_operation):
         _p(ctx, "linux_graphics_offset_control.h"), "static inline bool linux_write_named_graphics(",
         "!(state.prepared & bit)", "nvml_exact_clock_write(",
         "Linux named graphics writes require durable preparation before a setter")
-    require_text(_p(ctx, "linux_daemon.cpp"), "graphics_scalar_operation_prepare(ctl.gpu.graphicsRecovery, record.graphicsControlSurfaces,",
+    require_text(_p(ctx, "linux_daemon_record_store.h"), "graphics_scalar_operation_prepare(ctl.gpu.graphicsRecovery, record.graphicsControlSurfaces,",
                  "the Linux journal publishes named write permission only after a durable store")
     require_order_in_operation(
         _p(ctx, "linux_auto_restore_runtime.h"), "static LinuxAutoRestoreOutcome daemon_automatic_restore_write(",
@@ -1247,7 +1247,7 @@ def check_all(ctx, require_text, forbid_text, require_order_in_operation):
         _p(ctx, "linux_fan_ownership.h"),
         "// Return an inherited manual fan on its recorded adapter.",
         "inFlight.handbackAttempts = marker.handbackAttempts + 1u;",
-        "bool autoOk = linux_backend_emergency_fan_handback(&ctl.gpu, &report);",
+        "bool autoOk = daemon_fan_ownership_return_or_cool(ctl, &report);",
         "the Linux handback records itself in flight before writing (loop guard)")
     require_order_in_operation(
         _p(ctx, "linux_fan_ownership.h"),

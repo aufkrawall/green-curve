@@ -53,6 +53,7 @@ struct Api {
  int (*setFanControlPolicy)(int,unsigned int,unsigned int){};
  int (*setFanSpeed)(int,unsigned int,unsigned int){};
  int (*getFanControlPolicy)(int,unsigned int,unsigned int*){};
+ int (*getNumFans)(int,unsigned int*){};
 };
 struct LinuxGpuState {
  GraphicsScalarRecoveryState graphicsRecovery{};
@@ -62,7 +63,13 @@ struct LinuxGpuState {
  unsigned char vfMask[32]{0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,
                           0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
  int freqOffsets[VF_NUM_POINTS]{};
+ gc_i64 freqOffsetsHz[VF_NUM_POINTS]{};
+ bool vfOffsetsHzValid{};
  int powerLimitCurrentmW{},powerLimitDefaultmW{};
+ unsigned int ownedFanCount{};
+ gc_u32 memoryControlSurfaces{};
+ gc_u32 memoryAttemptedSurfaces{};
+ bool writeIdentityResolved = true;
 };
 static unsigned int cap=0, resets=0, armCalls=0;
 static bool refuseReset=false;
@@ -106,6 +113,7 @@ struct LinuxHardwareSnapshot {
     unsigned int memOffsetSurface;
     int memOffsetEffectiveMHz;
     struct { unsigned int validMask; } resetMemory;
+    gc_u32 memoryControlSurfaces;
     unsigned int powerLimitmW;
     int xbarOffsetKhz;
     int xbarMsvddOffsetUv;
@@ -115,6 +123,9 @@ struct LinuxHardwareSnapshot {
     long long curveOffsetsHz[VF_NUM_POINTS];
     bool curveOffsetsExact;
     bool curveMask[VF_NUM_POINTS];
+    bool curvePopulated[VF_NUM_POINTS];
+    unsigned int curveVoltages[VF_NUM_POINTS];
+    bool curveTopologyCaptured;
     unsigned int fanCount;
     unsigned int fanPolicy[MAX_GPU_FANS];
     // The *intended* duty per fan, not the measured one.  Rollback has to
@@ -159,6 +170,8 @@ static bool apply_curve_offsets_verified(LinuxGpuState*,const int*,const bool*,i
 }
 template<class T> static bool linux_write_reset_memory(LinuxGpuState*, T) { return false; }
 template<class T> static bool linux_reset_memory_matches(LinuxGpuState*, T) { return false; }
+static bool linux_backend_confirm_write_identity(LinuxGpuState* g, char*, size_t) { return g && g->writeIdentityResolved; }
+static bool linux_rollback_refresh_vf(LinuxGpuState*) { return true; }
 #include "linux_backend_rollback.h"
 static bool linux_apply_reset_baseline_vf_curve(LinuxGpuState*) {++curveOffsetWrites;return true;}
 static bool linux_write_named_graphics(LinuxGpuState* g, gc_u32 surface, int value) {
@@ -554,6 +567,13 @@ static int run(){
    pascalSnapshot.curveValid=true;
    int oldOffsetWrites=clockOffsetWrites,oldCurveWrites=curveOffsetWrites;
    char pascalErr[128]{};
+   // A binding whose write identity was revoked (it may address another card)
+   // gets no rollback write at all; the caller keeps recovery state.
+   g.writeIdentityResolved=false;
+   CHECK(!linux_backend_restore_snapshot(&g,tx,&pascalSnapshot,
+     LINUX_MUTATION_RESET_BASELINE|LINUX_MUTATION_CURVE,pascalErr,sizeof(pascalErr)));
+   CHECK(clockOffsetWrites==oldOffsetWrites&&curveOffsetWrites==oldCurveWrites);
+   g.writeIdentityResolved=true;
    CHECK(linux_backend_restore_snapshot(&g,tx,&pascalSnapshot,
      LINUX_MUTATION_RESET_BASELINE|LINUX_MUTATION_CURVE,pascalErr,sizeof(pascalErr)));
    CHECK(clockOffsetWrites==oldOffsetWrites+1&&curveOffsetWrites==oldCurveWrites+1);

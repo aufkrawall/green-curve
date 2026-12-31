@@ -20,16 +20,24 @@
 #include "fan_recovery_policy.h"
 #include "intent_readback_status.h"
 
-// The previous intent an Apply builds on.  After a failure the old manual fan
-// is dormant, so nothing may inherit it.
-static DesiredSettings linux_daemon_apply_basis(const LinuxGpuController& ctl, bool fanHold) {
-    DesiredSettings basis = ctl.activeDesired;
+// The previous intent an Apply builds on: the one in memory, else what the saved
+// journal contributes (daemon_effective_apply_previous).  After a failure the
+// old manual fan is dormant, so nothing may inherit it from either.
+static const DesiredSettings* linux_daemon_apply_basis(const LinuxGpuController& ctl, bool fanHold,
+    bool hadPrevious, const DesiredSettings* previousDesired, const LinuxJournalPin& journal,
+    DesiredSettings* basisOut) {
+    DesiredSettings disk = {};
+    const DesiredSettings* previous = daemon_effective_apply_previous(
+        ctl, hadPrevious, previousDesired, journal, &disk);
+    if (!previous) return nullptr;
+    DesiredSettings& basis = *basisOut;
+    basis = *previous;
     if ((fanHold || ctl.stateUncertain) && daemon_desired_takes_manual_fan(&basis)) {
         dlog("daemon apply: dormant fan intent left out (hold=%d uncertain=%d mode=%d)\n",
              fanHold ? 1 : 0, ctl.stateUncertain ? 1 : 0, (int)basis.fanMode);
         fan_intent_strip(&basis);
     }
-    return basis;
+    return &basis;
 }
 
 // Checked before any write.

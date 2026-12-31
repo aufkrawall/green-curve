@@ -297,6 +297,36 @@ static void show_shared_profiles_menu(HWND hwnd, POINT screenPt) {
     if (cmd < SHARED_PROFILE_MENU_BASE + 1 || cmd > SHARED_PROFILE_MENU_BASE + CONFIG_NUM_SLOTS) return;
 
     int slot = cmd - SHARED_PROFILE_MENU_BASE;
+    if (g_app.usingBackgroundService && !app_is_service_process()) {
+        char gpuSection[32] = {};
+        StringCchPrintfA(gpuSection, ARRAY_COUNT(gpuSection), "profile%d_gpu", slot);
+        if (config_section_has_keys(machinePath, gpuSection)) {
+            ConfiguredGpuSelection publishedBinding = {};
+            char bindErr[256] = {};
+            if (!load_machine_profile_gpu_selection(slot, &publishedBinding,
+                    bindErr, sizeof(bindErr))) {
+                gc_message_box(g_app.hMainWnd,
+                    bindErr[0] ? bindErr : "That shared profile has an invalid GPU binding.",
+                    "Green Curve", MB_OK | MB_ICONERROR);
+                return;
+            }
+            unsigned int resolved = publishedBinding.legacyIndex;
+            const ConfiguredGpuResolveResult res = resolve_configured_gpu_selection(
+                &publishedBinding, g_app.adapters, g_app.adapterCount, &resolved);
+            const bool resolvedLive = (res == CONFIGURED_GPU_RESOLVE_STABLE ||
+                (res == CONFIGURED_GPU_RESOLVE_LEGACY_ORDINAL && g_app.adapterCount == 1)) &&
+                resolved < g_app.adapterCount && resolved < MAX_GPU_ADAPTERS &&
+                g_app.adapters[resolved].valid;
+            if (!gui_service_model_ready(&g_app.guiServiceModel) ||
+                !resolvedLive || resolved != g_app.selectedGpuIndex) {
+                gui_gpu_selection_request_shared_slot(slot,
+                    resolvedLive ? &g_app.adapters[resolved] : nullptr);
+                debug_log("shared profiles: requesting authorized GPU selection for shared slot %d (resolvedLive=%d resolved=%u shown=%u)\n",
+                    slot, resolvedLive ? 1 : 0, resolved, g_app.selectedGpuIndex);
+                return;
+            }
+        }
+    }
     DesiredSettings desired = {};
     char err[256] = {};
     if (!load_profile_from_config(machinePath, slot, &desired, err, sizeof(err))) {
@@ -305,21 +335,6 @@ static void show_shared_profiles_menu(HWND hwnd, POINT screenPt) {
             "Green Curve", MB_OK | MB_ICONERROR);
         return;
     }
-    // Load into the editor and mark dirty so Apply is enabled.  We intentionally
-    // do NOT touch the user's selected_slot or per-user config — this is the
-    // admin's read-only profile loaded on demand.
-    populate_desired_into_gui(&desired);
-    // Mark the editor as holding this admin shared slot (cleared by populate_*
-    // above, set here AFTER). A clean Apply sends it as an authoritative
-    // "apply shared slot N" so it works under the shared-only policy.
-    g_app.loadedSharedSlot = slot;
-    set_gui_state_dirty(true);
-    if (desired.hasFan) gui_fan_choice_made("shared profile");
-    gui_draft_capture_desired(&desired);
-    gui_editor_base_attach(&desired, 0, "shared load");
-    populate_global_controls();
-    set_profile_status_text(
-        "Loaded shared profile %d into the editor. Click Apply to apply it; use Save to copy it into one of your own slots.", slot);
-    invalidate_main_window();
+    gui_apply_loaded_shared_slot_to_editor(slot, &desired);
     debug_log("shared profiles: loaded shared slot %d from %s into editor\n", slot, machinePath);
 }

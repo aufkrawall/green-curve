@@ -57,229 +57,14 @@ static bool linux_read_power_limit_pair(LinuxGpuState* g,
                                          (int)def, (int)current);
 }
 
-bool linux_backend_capture_snapshot(LinuxGpuState* g, LinuxHardwareSnapshot* snapshot,
-                                    char* err, size_t errSize) {
-    if (err && errSize) err[0] = 0;
-    if (!g || !snapshot || !g->nvmlReady) {
-        gc_strlcpy(err, errSize, "GPU backend is not ready for snapshot");
-        return false;
-    }
-    memset(snapshot, 0, sizeof(*snapshot));
-    linux_capture_graphics_recovery_snapshot(g, snapshot);
-    NvmlClockOffsetReadback gpuOffset =
-        nvml_read_clock_offset(g, NVML_CLOCK_GRAPHICS);
-    if (gpuOffset.offsetValid) {
-        snapshot->gpuOffsetMHz = gpuOffset.offsetMHz;
-        snapshot->gpuOffsetValid = true;
-    }
-    if (!snapshot->gpuOffsetValid && snapshot->graphicsPreimage.validMask) {
-        const bool p0 = (snapshot->graphicsPreimage.validMask & GRAPHICS_SCALAR_RECOVERY_P0) != 0;
-        snapshot->gpuOffsetValid = snapshot->gpuOffsetExact = true;
-        snapshot->gpuOffsetSurface = p0 ? CLOCK_OFFSET_SURFACE_P0 : CLOCK_OFFSET_SURFACE_GLOBAL;
-        snapshot->gpuOffsetMHz = p0 ? snapshot->graphicsPreimage.p0MHz : snapshot->graphicsPreimage.globalMHz;
-    }
-    NvmlClockOffsetReadback memOffset =
-        nvml_read_clock_offset(g, NVML_CLOCK_MEM);
-    if (memOffset.offsetValid) {
-        // Keep the exact programmable effective-MHz value for rollback; the
-        // integer display-MHz field is a legacy projection. Snapshot polling
-        // stays quiet.
-        snapshot->memOffsetMHz =
-            nvml_mem_display_mhz_from_effective_mhz(memOffset.offsetMHz);
-        snapshot->memOffsetEffectiveMHz = memOffset.offsetMHz;
-        snapshot->memOffsetExact = true;
-        snapshot->memOffsetSurface = memOffset.modernApi ? CLOCK_OFFSET_SURFACE_P0 : CLOCK_OFFSET_SURFACE_GLOBAL;
-        snapshot->memOffsetValid = true;
-    }
-    // An unknown response schema cannot become safe without a rebind/driver
-    // transition.  Avoid repeating the same large diagnostic on every 1 Hz
-    // telemetry snapshot; linux_backend_bind_nvapi() clears this latch.
-    if (g->xbarSchemaStatus != XBAR_SCHEMA_STATUS_UNKNOWN_VERSION)
-        linux_xbar_refresh(g);
-    if (g->xbarProbeValid && g->xbarFreqReadbackValid &&
-        g->xbarMsvddReadbackValid) {
-        snapshot->xbarValid = true;
-        snapshot->xbarOffsetKhz = g->xbarFreqOffsetKhz;
-        snapshot->xbarMsvddOffsetUv = g->xbarMsvddOffsetUv;
-    }
-    if (g->sysClkProbeValid && g->sysClkFreqReadbackValid) {
-        snapshot->sysClkValid = true;
-        snapshot->sysClkOffsetKhz = g->sysClkFreqOffsetKhz;
-    }
-    if (g->videoClkProbeValid && g->videoClkFreqReadbackValid) {
-        snapshot->videoClkValid = true;
-        snapshot->videoClkOffsetKhz = g->videoClkFreqOffsetKhz;
-    }
-    unsigned int powerDefaultmW = 0;
-    snapshot->powerValid = linux_read_power_limit_pair(
-        g, &snapshot->powerLimitmW, &powerDefaultmW);
-    snapshot->powerDefaultmW = powerDefaultmW;
-    g->powerLimitCurrentmW = snapshot->powerLimitmW > 0
-        ? (int)snapshot->powerLimitmW : 0;
-    g->powerLimitDefaultmW = powerDefaultmW > 0 ? (int)powerDefaultmW : 0;
-    if (g->gpuHandle && g->backend && g->backend->writeSupported &&
-        linux_vf_snapshot_authoritative(
-            g->vfInfoFresh, g->vfStatusFresh, g->vfControlFresh,
-            g->vfStructureValid, g->vfSnapshotFresh) &&
-        g->numPopulated > 0) {
-        snapshot->curveValid = true;
-        snapshot->curveOffsetsExact = g->vfOffsetsHzValid;
-        for (int i = 0; i < VF_NUM_POINTS; ++i) {
-            snapshot->curveOffsets[i] = g->freqOffsets[i];
-            snapshot->curveOffsetsHz[i] = g->freqOffsetsHz[i];
-            snapshot->curveMask[i] = g->curve[i].freq_kHz != 0 &&
-                (g->vfMask[i / 8] & (1u << (i % 8))) != 0;
-        }
-    }
-    unsigned int fans = 0;
-    if (g->nvml.getNumFans && g->nvml.getNumFans(g->nvmlDevice, &fans) == NVML_SUCCESS) {
-        if (fans > MAX_GPU_FANS) fans = MAX_GPU_FANS;
-        snapshot->fanCountReported = true;
-        snapshot->fanCount = fans;
-        snapshot->fanValid = fans > 0;
-        for (unsigned int i = 0; i < fans; ++i) {
-            int intended = 0;
-            if (nvml_read_fan_intent(g, i, &intended)) {
-                snapshot->fanTargetPercent[i] = (unsigned int)(intended < 0 ? 0 : intended);
-                snapshot->fanTargetKnown[i] = true;
-            } else {
-                // No intent getter: fall back to the measured duty so rollback
-                // still has something to aim at, but remember it is a guess so
-                // verification does not demand an exact match against telemetry.
-                int measured = nvml_read_fan_measured(g, i);
-                if (measured < 0) snapshot->fanValid = false;
-                else snapshot->fanTargetPercent[i] = (unsigned int)measured;
-                snapshot->fanTargetKnown[i] = false;
-            }
-            if (!g->nvml.getFanControlPolicy ||
-                g->nvml.getFanControlPolicy(g->nvmlDevice, i, &snapshot->fanPolicy[i]) != NVML_SUCCESS)
-                snapshot->fanValid = false;
-        }
-    }
-    snapshot->valid = snapshot->gpuOffsetValid || snapshot->memOffsetValid ||
-                       snapshot->powerValid || snapshot->curveValid ||
-                       snapshot->fanValid || snapshot->xbarValid ||
-                       snapshot->sysClkValid || snapshot->videoClkValid;
-    bool gpuOffsetWritable = g->nvml.setGpcClkVfOffset ||
-        g->nvml.setClockOffsets;
-    bool memOffsetWritable = g->nvml.setMemClkVfOffset ||
-        g->nvml.setClockOffsets;
-    bool fanAutoWritable = g->nvml.setDefaultFanSpeed ||
-        g->nvml.setFanControlPolicy;
-    LinuxXbarApi xbarApi = linux_xbar_api(g);
-    bool xbarWritable = xbarApi.getControl && xbarApi.setControl;
-    if (g->writeIdentityResolved) {
-        if (snapshot->gpuOffsetValid && gpuOffsetWritable)
-            snapshot->availableMutationDomains |=
-                SERVICE_MUTATION_DOMAIN_GPU_OFFSET;
-        if (snapshot->memOffsetValid && memOffsetWritable)
-            snapshot->availableMutationDomains |=
-                SERVICE_MUTATION_DOMAIN_MEM_OFFSET;
-        if (snapshot->powerValid && g->nvml.setPowerLimit)
-            snapshot->availableMutationDomains |=
-                SERVICE_MUTATION_DOMAIN_POWER;
-        if (snapshot->curveValid)
-            snapshot->availableMutationDomains |=
-                SERVICE_MUTATION_DOMAIN_VF_CURVE;
-        if (g->nvml.setGpuLockedClocks && g->nvml.resetGpuLockedClocks)
-            snapshot->availableMutationDomains |=
-                SERVICE_MUTATION_DOMAIN_LOCK;
-        if (snapshot->fanValid && g->nvml.setFanSpeed && fanAutoWritable)
-            snapshot->availableMutationDomains |=
-                SERVICE_MUTATION_DOMAIN_FAN;
-        if (snapshot->xbarValid && xbarWritable)
-            snapshot->availableMutationDomains |=
-                SERVICE_MUTATION_DOMAIN_XBAR;
-        if (snapshot->sysClkValid && xbarWritable)
-            snapshot->availableMutationDomains |=
-                SERVICE_MUTATION_DOMAIN_SYS_CLK;
-        if (snapshot->videoClkValid && xbarWritable)
-            snapshot->availableMutationDomains |=
-                SERVICE_MUTATION_DOMAIN_VIDEO_CLK;
-        if (snapshot->gpuOffsetValid && gpuOffsetWritable &&
-            g->nvml.resetGpuLockedClocks)
-            snapshot->availableMutationDomains |=
-                SERVICE_MUTATION_DOMAIN_RESET_BASELINE;
-    }
-    g->health.availableMutationDomains = snapshot->availableMutationDomains;
-
-    // Mirror the same facts into the per-domain capability probe the Windows
-    // side reports, deriving rather than re-probing so the two cannot diverge.
-    //
-    // The UNPROBED-vs-REFUSED split follows the same conservatism as
-    // gpu_capability_classify(): a domain we could READ but cannot WRITE only
-    // because the driver lacks the setter is an older driver, not absent
-    // hardware, so it stays UNPROBED and raises no warning.  A domain whose
-    // read itself failed is positive evidence and becomes REFUSED.
-    {
-        struct {
-            gc_u32 mask;
-            bool readValid;
-            bool writable;
-        } domains[] = {
-            { SERVICE_MUTATION_DOMAIN_GPU_OFFSET, snapshot->gpuOffsetValid, gpuOffsetWritable },
-            { SERVICE_MUTATION_DOMAIN_MEM_OFFSET, snapshot->memOffsetValid, memOffsetWritable },
-            { SERVICE_MUTATION_DOMAIN_POWER, snapshot->powerValid, g->nvml.setPowerLimit != nullptr },
-            { SERVICE_MUTATION_DOMAIN_VF_CURVE, snapshot->curveValid, true },
-            { SERVICE_MUTATION_DOMAIN_LOCK, true,
-              g->nvml.setGpuLockedClocks != nullptr && g->nvml.resetGpuLockedClocks != nullptr },
-            { SERVICE_MUTATION_DOMAIN_FAN, snapshot->fanValid,
-              g->nvml.setFanSpeed != nullptr && fanAutoWritable },
-            { SERVICE_MUTATION_DOMAIN_XBAR, snapshot->xbarValid,
-              xbarWritable },
-            { SERVICE_MUTATION_DOMAIN_SYS_CLK, snapshot->sysClkValid,
-              xbarWritable },
-            { SERVICE_MUTATION_DOMAIN_VIDEO_CLK, snapshot->videoClkValid,
-              xbarWritable },
-        };
-        for (size_t i = 0; i < sizeof(domains) / sizeof(domains[0]); ++i) {
-            gc_u32 cap;
-            if (snapshot->availableMutationDomains & domains[i].mask) {
-                cap = GPU_DOMAIN_CAP_AVAILABLE;
-            } else if (domains[i].mask == SERVICE_MUTATION_DOMAIN_FAN &&
-                       snapshot->fanCountReported && snapshot->fanCount == 0) {
-                // The driver answered and reported no fan: the platform owns
-                // cooling.  Same positive evidence the Windows probe classifies
-                // ABSENT (gpu_capability_probe.cpp), independent of setters.
-                cap = GPU_DOMAIN_CAP_ABSENT;
-            } else if (!g->writeIdentityResolved || !domains[i].writable ||
-                       (((domains[i].mask &
-                          (SERVICE_MUTATION_DOMAIN_XBAR |
-                           SERVICE_MUTATION_DOMAIN_SYS_CLK |
-                           SERVICE_MUTATION_DOMAIN_VIDEO_CLK)) != 0) &&
-                        g->xbarSchemaStatus ==
-                            XBAR_SCHEMA_STATUS_UNKNOWN_VERSION)) {
-                cap = GPU_DOMAIN_CAP_UNPROBED;
-            } else {
-                cap = domains[i].readValid ? GPU_DOMAIN_CAP_UNPROBED
-                                           : GPU_DOMAIN_CAP_REFUSED;
-            }
-            gpu_capability_set(&g->capability, domains[i].mask, cap);
-        }
-        g->capability.memoryTopology = linux_platform_is_integrated_soc()
-            ? GPU_MEMORY_TOPOLOGY_UNIFIED
-            : GPU_MEMORY_TOPOLOGY_UNKNOWN;
-    }
-    g->health.capabilityMemoryTopology =
-        (gc_u8)g->capability.memoryTopology;
-    g->health.capabilityDomainsPacked =
-        gpu_capability_pack_domains(&g->capability);
-    linux_backend_publish_health(g, g->health.reason,
-        g->health.driverStatus, g->health.detail);
-    if (!snapshot->valid) gc_strlcpy(err, errSize, "no rollback-capable GPU state could be captured");
-    return snapshot->valid;
-}
-
-bool linux_backend_capture_apply_snapshot(LinuxGpuState* g, const DesiredSettings* d,
-    LinuxHardwareSnapshot* snapshot, char* err, size_t errSize,
-    const DesiredSettings* previous, const DesiredSettings* committed) {
-    return linux_backend_capture_snapshot(g, snapshot, err, errSize) &&
-        linux_bind_previous_graphics_snapshot(g, d, previous, committed, snapshot, err, errSize) &&
-        linux_bind_graphics_snapshot(g, d, snapshot, err, errSize);
-}
+#include "linux_backend_snapshot_capture.h"
 
 // Rollback: putting the captured hardware snapshot back, and deciding whether
 // the clock restriction protecting it may be lifted.
+static bool linux_rollback_refresh_vf(LinuxGpuState* g) {
+    char why[192] = {};
+    return g && g->backend && g->nvapiQi && nvapi_read_vf_snapshot(g, why, sizeof(why));
+}
 #include "linux_reset_memory.h"
 #include "linux_backend_rollback.h"
 
@@ -337,8 +122,36 @@ static bool linux_apply_transaction_step(void* opaque, unsigned int phase) {
             if (!linux_apply_prepare_scoped_vf_before_scalar(context)) return false;
             return linux_apply_graphics_submission(context);
         case LINUX_MUTATION_MEM_OFFSET: {
+            if (context->releaseMemorySurfaces != 0u) {
+                const unsigned int targetMask = linux_reset_memory_valid_mask_for_surfaces(context->releaseMemorySurfaces);
+                if (context->releaseMemoryVerifyOnly) {
+                    const bool ok = context->snapshot && targetMask &&
+                        (context->snapshot->verifyOnlyMemoryMask & targetMask) == targetMask &&
+                        linux_reset_memory_matches(g, {targetMask, 0, 0});
+                    if (!ok) context->memRefusedBeforeWrite = true;
+                    return ok;
+                }
+                return linux_memory_release_preserving_curve(g, d, context->snapshot,
+                    pl_monotonic_ms() + GC_DAEMON_HARDWARE_WRITE_BUDGET_MS, [&]() {
+                        if (!context->snapshot || !targetMask ||
+                            (context->snapshot->resetMemory.validMask & targetMask) != targetMask) {
+                            context->memRefusedBeforeWrite = true;
+                            return false;
+                        }
+                        g->memoryAttemptedSurfaces |= context->releaseMemorySurfaces;
+                        g->memoryControlSurfaces |= context->releaseMemorySurfaces;
+                        return linux_write_reset_memory(g, {targetMask, 0, 0});
+                    }, [&]() {
+                        return linux_reset_memory_matches(g, {targetMask, 0, 0});
+                    }, &context->memRefusedBeforeWrite);
+            }
+            struct ScopedPermittedApplyMemMask {
+                LinuxGpuState* gpu;
+                ~ScopedPermittedApplyMemMask() { gpu->permittedApplyMemMask = 0u; }
+            } memGuard{g};
+            g->permittedApplyMemMask = context->snapshot->resetMemory.validMask;
             return linux_apply_memory_preserving_curve(g, d, context->snapshot,
-                pl_monotonic_ms() + GC_DAEMON_HARDWARE_WRITE_BUDGET_MS);
+                pl_monotonic_ms() + GC_DAEMON_HARDWARE_WRITE_BUDGET_MS, &context->memRefusedBeforeWrite);
         }
         case LINUX_MUTATION_POWER: {
             if (d->powerLimitRatio ? !nvml_set_power_limit_ratio(g, desired_power_ratio(*d), context->snapshot->powerDefaultmW)
@@ -392,17 +205,25 @@ static bool linux_apply_transaction_step(void* opaque, unsigned int phase) {
             // has not run: this is the instant that was uncapped before
             // F-APPLY-CEILING.
             linux_apply_log_clock_witness(g, *context->ceiling, d, "post-curve (pre-lock)");
+            if (curveOk && context->releaseMemorySurfaces != 0u &&
+                !linux_reset_memory_matches(g, {linux_reset_memory_valid_mask_for_surfaces(context->releaseMemorySurfaces), 0, 0})) {
+                lb_log("curve: released memory surface drifted after VF write\n");
+                return false;
+            }
             return curveOk;
         }
         case LINUX_MUTATION_LOCK:
+            if (context->releaseMemorySurfaces != 0u)
+                return linux_apply_graphics_finish(context) &&
+                    linux_reset_memory_matches(g, {linux_reset_memory_valid_mask_for_surfaces(context->releaseMemorySurfaces), 0, 0});
             return linux_apply_graphics_finish(context);
-        case LINUX_MUTATION_FAN:
-            if (d->fanMode == FAN_MODE_CURVE &&
-                context->fanUseDriverAuto) {
-                return nvml_set_fan(g, FAN_MODE_AUTO, true, 0);
-            }
-            return nvml_set_fan(g, d->fanMode, d->fanAuto,
-                context->fanTargetPercent);
+        case LINUX_MUTATION_FAN: {
+            const unsigned int expectedFans = context->snapshot && context->snapshot->fanValid
+                ? context->snapshot->fanCount : 0u;
+            if (d->fanMode == FAN_MODE_CURVE && context->fanUseDriverAuto)
+                return nvml_set_fan(g, FAN_MODE_AUTO, true, 0, expectedFans, &context->fanRefusedBeforeWrite);
+            return nvml_set_fan(g, d->fanMode, d->fanAuto, context->fanTargetPercent, expectedFans, &context->fanRefusedBeforeWrite);
+        }
         case LINUX_MUTATION_XBAR:
             return linux_xbar_write_owned(g, d->xbarOffsetKhz,
                 d->xbarMsvddOffsetUv, d->hasXbarOffsetKhz,
@@ -423,6 +244,9 @@ static bool linux_apply_transaction_rollback(void* opaque, unsigned int phases) 
     if (!context || !context->gpu || !context->ceiling) return false;
     char rollback[256] = {};
     phases = scalar_curve_rollback_phases(context->scalarReview, phases, LINUX_MUTATION_GPU_OFFSET);
+    if (context->fanRefusedBeforeWrite) phases &= ~(unsigned int)LINUX_MUTATION_FAN;
+    if (context->memRefusedBeforeWrite || context->releaseMemoryVerifyOnly)
+        phases &= ~(unsigned int)LINUX_MUTATION_MEM_OFFSET;
     if (context->vfBaselineResetAttempted) phases |= LINUX_MUTATION_CURVE;
     if (!phases) return true;
     return linux_backend_restore_snapshot(context->gpu, *context->ceiling, context->snapshot,
@@ -435,11 +259,44 @@ static int phase_count(unsigned int phases) {
     return count;
 }
 
+bool linux_backend_capture_apply_snapshot(LinuxGpuState* g, const DesiredSettings* d,
+    LinuxHardwareSnapshot* snapshot, char* err, size_t errSize,
+    const DesiredSettings* previous, const DesiredSettings* committed) {
+    DesiredSettings upgraded{};
+    if (d) { upgraded = *d; service_upgrade_legacy_scalar_scope(previous, &upgraded); d = &upgraded; }
+    if (!linux_backend_capture_snapshot(g, snapshot, err, errSize)) return false;
+    const DesiredSettings* plannedHw = d;
+    gc_u32 releaseSurfaces = 0u;
+    bool releaseVerifyOnly = false;
+    ServiceScopedApplyPlan scopedPlan{};
+    if (d && d->applicationScope != DESIRED_SCOPE_LEGACY) {
+        if (!linux_apply_resolve_scoped_memory(g, d, previous, snapshot, &scopedPlan,
+                &releaseSurfaces, err, errSize, &releaseVerifyOnly))
+            return false;
+        plannedHw = &scopedPlan.hardware;
+        committed = &scopedPlan.owned;
+    } else if (!linux_apply_resolve_legacy_memory_release(g, d, previous, committed,
+            &releaseSurfaces, err, errSize, &releaseVerifyOnly)) {
+        return false;
+    }
+    if (!linux_apply_prepare_memory_snapshot(g, plannedHw, snapshot, releaseSurfaces, releaseVerifyOnly, err, errSize))
+        return false;
+    const bool plansMem = (plannedHw && plannedHw->hasMemOffset) || releaseSurfaces != 0u;
+    if (g->vfEverObserved && !snapshot->curveValid && plansMem && (!plannedHw || !plannedHw->resetOcBeforeApply)) {
+        if (err && errSize) gc_strlcpy(err, errSize,
+            "VF curve state became unavailable after snapshot capture; refusing memory write");
+        return false;
+    }
+    return linux_bind_previous_graphics_snapshot(g, plannedHw, previous, committed, snapshot, err, errSize) &&
+        linux_bind_graphics_snapshot(g, plannedHw, snapshot, err, errSize);
+}
+
 LinuxMutationResult linux_backend_apply(LinuxGpuState* g, LinuxApplyCeilingTransaction& ceiling,
                                         const DesiredSettings* d,
                                         const DesiredSettings* previousIntent,
                                         const DesiredSettings* committedIntent,
-                                        char* result, size_t resultSize) {
+                                        char* result, size_t resultSize,
+                                        const LinuxHardwareSnapshot* rollbackSnapshot) {
     DesiredSettings upgraded{};
     if (d) {
         upgraded = *d;
@@ -457,27 +314,34 @@ LinuxMutationResult linux_backend_apply(LinuxGpuState* g, LinuxApplyCeilingTrans
     // rollback can tell "restoring an ordinary overclock" from "restoring a
     // curve whose safety came entirely from a pin" (CT-07).
     linux_apply_ceiling_begin(ceiling, previousIntent);
+    g->memoryAttemptedSurfaces = 0u;
+    g->permittedApplyMemMask = 0u;
+    const bool hadCurveBeforeRefresh = g->vfSnapshotFresh || (rollbackSnapshot && rollbackSnapshot->curveValid);
     linux_backend_refresh(g);
     if (!linux_backend_capture_snapshot(g, &snapshot, preflight, sizeof(preflight))) {
         LinuxMutationResult mutation = {};
         if (result) gc_strlcpy(result, resultSize, preflight);
         return mutation;
     }
+    gc_u32 releaseMemorySurfaces = 0u;
+    bool releaseMemoryVerifyOnly = false;
     ServiceScopedApplyPlan scopedPlan{};
     if (d && d->applicationScope != DESIRED_SCOPE_LEGACY) {
-        if (!linux_apply_resolve_scope(g, d, previousIntent, &scopedPlan, preflight, sizeof(preflight))) {
-            LinuxMutationResult mutation{};
-            if (result) gc_strlcpy(result, resultSize, preflight);
-            return mutation;
+        if (!linux_apply_resolve_scoped_memory(g, d, previousIntent, &snapshot, &scopedPlan,
+                &releaseMemorySurfaces, preflight, sizeof(preflight), &releaseMemoryVerifyOnly)) {
+            LinuxMutationResult mutation{}; if (result) gc_strlcpy(result, resultSize, preflight); return mutation;
         }
-        if (!service_bind_scoped_memory_surface(&scopedPlan, snapshot.memOffsetSurface, preflight, sizeof(preflight))) {
-            LinuxMutationResult mutation{};
-            if (result) gc_strlcpy(result, resultSize, preflight);
-            return mutation;
-        }
-        d = &scopedPlan.hardware;
-        committedIntent = &scopedPlan.owned;
+        d = &scopedPlan.hardware; committedIntent = &scopedPlan.owned;
         ceiling.scopedCurveTransition = scopedPlan.releasesCurveCeiling;
+    } else if (!linux_apply_resolve_legacy_memory_release(g, d, previousIntent, committedIntent,
+            &releaseMemorySurfaces, preflight, sizeof(preflight), &releaseMemoryVerifyOnly)) {
+        LinuxMutationResult mutation{}; if (result) gc_strlcpy(result, resultSize, preflight); return mutation;
+    }
+    if (!linux_apply_prepare_memory_snapshot(g, d, &snapshot, releaseMemorySurfaces,
+            releaseMemoryVerifyOnly, preflight, sizeof(preflight)) ||
+        !linux_apply_pin_rollback_snapshot(g, &snapshot, rollbackSnapshot, d,
+            releaseMemorySurfaces, hadCurveBeforeRefresh, preflight, sizeof(preflight), releaseMemoryVerifyOnly)) {
+        LinuxMutationResult mutation{}; if (result) gc_strlcpy(result, resultSize, preflight); return mutation;
     }
     const int graphicsRouteOverride = d && d->applicationScope != DESIRED_SCOPE_LEGACY
         ? (scopedPlan.graphicsOffsetViaVf ? 2 : 1) : 0;
@@ -547,6 +411,8 @@ LinuxMutationResult linux_backend_apply(LinuxGpuState* g, LinuxApplyCeilingTrans
         previousIntent, {}, {}, d->fanPercent, false, false, false, vfBaselineReset, false, false, false, graphicsRouteOverride, {}, {}, {}};
     context.scalarReview = scalarReview;
     context.modeledContext = modeledCtx;
+    context.releaseMemoryVerifyOnly = releaseMemoryVerifyOnly;
+    context.releaseMemorySurfaces = releaseMemorySurfaces;
     gc_u32 requestedDomains = service_desired_mutation_domains(d);
     int cleanupPointCount = 0;
     context.transitionBuild =
@@ -739,7 +605,7 @@ LinuxMutationResult linux_backend_apply(LinuxGpuState* g, LinuxApplyCeilingTrans
     if (d->resetOcBeforeApply) requested |= LINUX_MUTATION_RESET_BASELINE;
     if ((d->hasGpuOffset && !curveBuild.composedGpuOffset) || clearStaleGpuOffset || scalarReview.outgoingSurface)
         requested |= LINUX_MUTATION_GPU_OFFSET;
-    if (d->hasMemOffset) requested |= LINUX_MUTATION_MEM_OFFSET;
+    if (d->hasMemOffset || releaseMemorySurfaces != 0u) requested |= LINUX_MUTATION_MEM_OFFSET;
     // An inert power request owns the domain but writes nothing; see
     // linux_power_request_is_inert().
     if (d->hasPowerLimit && !linux_power_request_is_inert(d, &snapshot, g))
@@ -753,6 +619,17 @@ LinuxMutationResult linux_backend_apply(LinuxGpuState* g, LinuxApplyCeilingTrans
     // refused every other request shape on such a GPU.
     const FanRequestDisposition fanDisposition =
         linux_fan_request_disposition(d, snapshot.fanCount, &g->capability);
+    const bool hadManualFan = g->ownedFanCount > 0 || g->persistedOwnedFanCount > 0 ||
+        g->fanOwnershipMarkerActive ||
+        (previousIntent && previousIntent->hasFan && previousIntent->fanMode != FAN_MODE_AUTO);
+    if (fanDisposition == FAN_REQUEST_INERT_NO_FAN && hadManualFan) {
+        LinuxMutationResult mutation = {};
+        if (result) gc_strlcpy(result, resultSize,
+            "Apply refused: cannot release manual fan ownership while no fans are reported");
+        lb_log("apply: refused inert fan Auto release while manual fan ownership is active "
+               "(owned=%u persisted=%u)\n", g->ownedFanCount, g->persistedOwnedFanCount);
+        return mutation;
+    }
     if (fan_request_needs_fan_surface(fanDisposition)) requested |= LINUX_MUTATION_FAN;
     else if (fanDisposition == FAN_REQUEST_INERT_NO_FAN)
         lb_log("apply: fan Auto on a GPU without a controllable fan is inert; no fan phase\n");
@@ -765,6 +642,19 @@ LinuxMutationResult linux_backend_apply(LinuxGpuState* g, LinuxApplyCeilingTrans
     scalar_curve_finalize_write_evidence(context.scalarReview, LINUX_MUTATION_GPU_OFFSET, mutation);
     if (context.scalarReview.refusedWithoutWrite)
         mutation.attemptedPhases &= ~LINUX_MUTATION_GPU_OFFSET;
+    if (context.fanRefusedBeforeWrite)
+        mutation.attemptedPhases &= ~LINUX_MUTATION_FAN;
+    if (context.memRefusedBeforeWrite || context.releaseMemoryVerifyOnly)
+        mutation.attemptedPhases &= ~LINUX_MUTATION_MEM_OFFSET;
+    mutation.memoryReleased = mutation.success && context.releaseMemorySurfaces != 0u &&
+        (mutation.completedPhases & LINUX_MUTATION_MEM_OFFSET) != 0;
+    if (mutation.attemptedPhases == 0) {
+        mutation.anyWrite = false;
+        if (!mutation.success) {
+            mutation.rollbackAttempted = false;
+            mutation.rollbackSucceeded = false;
+        }
+    }
     if (mutation.success && committedIntent && (requested & (LINUX_MUTATION_GPU_OFFSET | LINUX_MUTATION_RESET_BASELINE))) {
         const gc_u32 surface = desired_named_graphics_surface(*committedIntent);
         g->graphicsRecovery.ownedSurface = surface;

@@ -31,6 +31,19 @@ static bool capture_uncertain_record(LinuxGpuController& ctl, bool uncertain, Li
     return true;
 }
 
+// A store that failed after its rename can have left ACTIVE behind. Without an
+// UNCERTAIN record in its place, no record is the only state the next start
+// does not replay.
+static bool withdraw_leftover_active_record() {
+    LinuxDaemonStateRecord left = {};
+    char loadErr[256] = {};
+    bool migrated = false;
+    return linux_daemon_state_load(GC_DAEMON_STATE_FILE, &left, loadErr, sizeof(loadErr),
+                                   &migrated) == LINUX_DAEMON_STATE_LOADED &&
+           left.state == LINUX_DAEMON_RECORD_ACTIVE &&
+           linux_daemon_state_remove(GC_DAEMON_STATE_FILE, loadErr, sizeof(loadErr));
+}
+
 // Settles the durable record of an explicit Apply/Reset that did not commit.
 // The rollback result picks the record before anything is written: after a
 // failed rollback the PREPARED journal is replaced by UNCERTAIN directly, so a
@@ -40,25 +53,17 @@ static bool capture_uncertain_record(LinuxGpuController& ctl, bool uncertain, Li
 static bool settle_failed_operation_record(LinuxGpuController& ctl, const char* operation,
     bool rollbackOk, bool wasUncertain, bool hadPrevious,
     const GpuAdapterInfo* previousTarget, const DesiredSettings* previousDesired,
-    const LinuxDaemonStateRecord* uncertainRecord, const DesiredSettings* attempted) {
+    const LinuxDaemonStateRecord* uncertainRecord, const DesiredSettings* attempted,
+    const LinuxDaemonStateRecord* diskPreimage,
+    GpuLocationRole role, const LinuxGpuUuid* uuid) {
     if (restore_committed_record(ctl, rollbackOk, wasUncertain, hadPrevious,
-                                 previousTarget, previousDesired, uncertainRecord)) return true;
+                                 previousTarget, previousDesired, uncertainRecord,
+                                 diskPreimage, role, uuid)) return true;
     char err[256] = {};
     const bool marked = store_daemon_record(ctl, LINUX_DAEMON_RECORD_UNCERTAIN,
-        &ctl.gpu.selectedGpu, attempted, err, sizeof(err));
-    bool withdrawn = false;
-    if (!marked) {
-        // A store that failed after its rename can have left ACTIVE behind.
-        // Without an UNCERTAIN record in its place, no record is the only
-        // state the next start does not replay.
-        LinuxDaemonStateRecord left = {};
-        char loadErr[256] = {};
-        bool migrated = false;
-        if (linux_daemon_state_load(GC_DAEMON_STATE_FILE, &left, loadErr, sizeof(loadErr),
-                                    &migrated) == LINUX_DAEMON_STATE_LOADED &&
-            left.state == LINUX_DAEMON_RECORD_ACTIVE)
-            withdrawn = linux_daemon_state_remove(GC_DAEMON_STATE_FILE, loadErr, sizeof(loadErr));
-    }
+        &ctl.gpu.selectedGpu, attempted, err, sizeof(err),
+        0, SERVICE_OPERATION_NONE, role, uuid);
+    const bool withdrawn = !marked && withdraw_leftover_active_record();
     dlog("daemon state: failed %s settled as uncertain rollback=%d marked=%d withdrawn=%d%s%s\n",
          operation, rollbackOk ? 1 : 0, marked ? 1 : 0, withdrawn ? 1 : 0,
          err[0] ? ": " : "", err);

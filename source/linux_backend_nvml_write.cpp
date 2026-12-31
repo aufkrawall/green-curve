@@ -58,16 +58,33 @@ static int nvml_read_fan_measured(LinuxGpuState* g, unsigned int fan) {
     return (int)measured;
 }
 
-static bool nvml_set_fan(LinuxGpuState* g, int fanMode, bool fanAuto, int fanPercent) {
+static bool nvml_set_fan(LinuxGpuState* g, int fanMode, bool fanAuto, int fanPercent,
+                         unsigned int expectedFanCount = 0,
+                         bool* refusedBeforeWriteOut = nullptr) {
+    if (refusedBeforeWriteOut) *refusedBeforeWriteOut = false;
     NvmlApi* a = &g->nvml;
     unsigned int numFans = 0;
     if (!a->getNumFans || a->getNumFans(g->nvmlDevice, &numFans) != NVML_SUCCESS ||
-        numFans == 0)
+        numFans == 0) {
+        if (refusedBeforeWriteOut) *refusedBeforeWriteOut = true;
         return false;
+    }
     g->lastKnownFanCount = numFans;
     g->lastKnownFanCountValid = true;
     g->lastKnownFanCountGpu = g->selectedGpu;
     if (numFans > MAX_GPU_FANS) numFans = MAX_GPU_FANS;
+    const unsigned int ownedFloor =
+        g->ownedFanCount > g->persistedOwnedFanCount
+            ? g->ownedFanCount : g->persistedOwnedFanCount;
+    const unsigned int minRequiredFans =
+        ownedFloor > expectedFanCount ? ownedFloor : expectedFanCount;
+    if ((expectedFanCount > 0 && numFans != expectedFanCount) ||
+        (minRequiredFans > 0 && numFans < minRequiredFans)) {
+        lb_log("fan: fan count mismatch (reported=%u expected=%u owned=%u persisted=%u); refusing incomplete fan write\n",
+               numFans, expectedFanCount, g->ownedFanCount, g->persistedOwnedFanCount);
+        if (refusedBeforeWriteOut) *refusedBeforeWriteOut = true;
+        return false;
+    }
     bool ok = true;
     if (fanAuto || fanMode == FAN_MODE_AUTO) {
         for (unsigned int f = 0; f < numFans; f++) {
@@ -84,13 +101,35 @@ static bool nvml_set_fan(LinuxGpuState* g, int fanMode, bool fanAuto, int fanPer
             if (!fanOk) lb_log("fan: auto restore failed for fan %u\n", f);
             ok &= fanOk;
         }
+        unsigned int verifyFans = 0;
+        if (ok && (a->getNumFans(g->nvmlDevice, &verifyFans) != NVML_SUCCESS ||
+                   verifyFans == 0 || verifyFans > MAX_GPU_FANS ||
+                   verifyFans != numFans ||
+                   verifyFans < minRequiredFans ||
+                   (expectedFanCount > 0 && verifyFans != expectedFanCount))) {
+            lb_log("fan: post-auto fan count mismatch (before=%u after=%u expected=%u owned=%u)\n",
+                   numFans, verifyFans, expectedFanCount, g->ownedFanCount);
+            ok = false;
+        }
+        if (ok) g->ownedFanCount = 0;
         // Handing the fan back ends the manual episode: the next manual duty is
         // a transition again and must be logged.
         g->fanWriteLogged = false;
         return ok;
     }
     // Fixed (and the initial set for curve mode; the daemon reasserts curve).
-    if (!a->setFanSpeed) return false;
+    if (!a->setFanSpeed) {
+        if (refusedBeforeWriteOut) *refusedBeforeWriteOut = true;
+        return false;
+    }
+    if (g->persistedOwnedFanCount > 0 &&
+        numFans > g->persistedOwnedFanCount) {
+        lb_log("fan: live fan count %u exceeds durable fan ownership count %u; "
+               "refusing manual fan write\n", numFans, g->persistedOwnedFanCount);
+        if (refusedBeforeWriteOut) *refusedBeforeWriteOut = true;
+        return false;
+    }
+    if (numFans > g->ownedFanCount) g->ownedFanCount = numFans;
     int requestedPercent = fanPercent;
     int effectivePercent = fan_manual_effective_percent(
         requestedPercent, g->fanMinPct, g->fanMaxPct, g->fanRangeKnown);

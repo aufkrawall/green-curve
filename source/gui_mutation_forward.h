@@ -29,10 +29,18 @@ static gc_u64 gui_service_io_connection_epoch();
 static bool gui_service_io_queue_full_sync(const char* reason);
 // GPU selection agreement with the service (gui_gpu_selection_sync.cpp).
 struct GuiServiceIoCompletion;
-static void gui_service_io_set_full_sync_target(const GpuAdapterInfo* target);
+static void gui_service_io_set_full_sync_target(const GpuAdapterInfo* target,
+    int sharedSlot = 0);
 static void gui_gpu_selection_after_read(
     const GuiServiceIoCompletion* completion, bool accepted);
 static void gui_gpu_selection_choose(unsigned int index);
+static void gui_apply_loaded_shared_slot_to_editor(int slot,
+    const DesiredSettings* desired);
+static void gui_gpu_selection_request_shared_slot(int slot,
+    const GpuAdapterInfo* expectedTarget);
+static bool validate_published_shared_slot_gpu_for_client(int slot,
+    char* err, size_t errSize);
+static bool validate_reset_gpu_selection_for_client(char* err, size_t errSize);
 static bool gui_gpu_selection_switch_expected();
 static bool gui_service_io_queue_telemetry(bool redrawControls);
 static bool gui_service_io_queue_admin_toggle(bool enable, bool repair,

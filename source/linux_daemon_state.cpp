@@ -164,15 +164,18 @@ LinuxDaemonStateLoadResult linux_daemon_state_load(const char* path,
         return LINUX_DAEMON_STATE_IO_ERROR;
     }
     struct stat st = {};
-    bool protectedRegular = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
-                   st.st_uid == 0 && st.st_nlink == 1 &&
-                   (st.st_mode & 0077) == 0;
-    // SIZE selects the LAYOUT (see desired_settings_schema.h).  Each known
-    // byte count belongs to exactly one frozen record layout; the version
-    // field inside it then selects the value migrations, and is never asked to
-    // imply a layout -- which is what the old "st_size must equal the CURRENT
-    // struct" gate silently depended on, and what deleted every 0.25.2 record
-    // the moment DesiredSettings grew.
+    if (fstat(fd, &st) != 0) {
+        gc_snprintf(err, errSize, "cannot stat daemon state: %s", strerror(errno));
+        close(fd); close(dirfd); return LINUX_DAEMON_STATE_IO_ERROR;
+    }
+    bool protectedRegular = S_ISREG(st.st_mode) && st.st_uid == 0 && st.st_nlink == 1 && (st.st_mode & 0077) == 0;
+    // SIZE selects the LAYOUT (see desired_settings_schema.h): each byte count
+    // is one frozen layout; version selects value migrations. Several GPUs'
+    // records (linux_daemon_state_set.h) are kept intact.
+    if (protectedRegular && linux_daemon_state_set_entry_count(st.st_size) > 1) {
+        gc_snprintf(err, errSize, "daemon state holds %u GPU records", linux_daemon_state_set_entry_count(st.st_size));
+        close(fd); close(dirfd); return LINUX_DAEMON_STATE_MULTIPLE;
+    }
     LinuxDaemonStateRecord record = {};
     ssize_t count = -1;
     gc_u32 generation = LINUX_DAEMON_RECORD_GENERATION_CURRENT;
@@ -181,13 +184,13 @@ LinuxDaemonStateLoadResult linux_daemon_state_load(const char* path,
     bool migratedMemConverted = false;
     bool migratedFromLegacy = false;
     gc_u32 storedRole = 0;
-    if (protectedRegular &&
-        st.st_size == (off_t)sizeof(LinuxDaemonStateRecord)) {
+    if (protectedRegular && st.st_size == (off_t)sizeof(LinuxDaemonStateRecord)) {
         count = gc_read_record(::read, fd, &record, sizeof(record));
-        storedVersion = record.version;
-        storedRole = record.targetLocationRole;
-    } else if (protectedRegular &&
-               st.st_size == (off_t)sizeof(LinuxDaemonStateRecordSchema7)) {
+        storedVersion = record.version; storedRole = record.targetLocationRole;
+        if (count == (ssize_t)sizeof(record) && linux_daemon_record_upgrade_v11(&record)) {
+            generation = LINUX_DAEMON_RECORD_GENERATION_PRE_MEMORY_SURFACE; migratedFromLegacy = true;
+        }
+    } else if (protectedRegular && st.st_size == (off_t)sizeof(LinuxDaemonStateRecordSchema7)) {
         LinuxDaemonStateRecordSchema7 legacy{};
         count = gc_read_record(::read, fd, &legacy, sizeof(legacy));
         if (count == (ssize_t)sizeof(legacy) && linux_daemon_state_record_widen_schema7(&record, &legacy)) {
@@ -363,19 +366,15 @@ LinuxDaemonStateLoadResult linux_daemon_state_load(const char* path,
             gc_snprintf(err, errSize,
                 "loaded %lld-byte %s daemon state v%u -> v%u; location role=%s; %s",
                 (long long)st.st_size,
-                generation == LINUX_DAEMON_RECORD_GENERATION_SCHEMA7 ? "pre-graphics-recovery"
+                generation == LINUX_DAEMON_RECORD_GENERATION_PRE_MEMORY_SURFACE ? "pre-memory-surface"
+                    : generation == LINUX_DAEMON_RECORD_GENERATION_SCHEMA7 ? "pre-graphics-recovery"
                     : generation == LINUX_DAEMON_RECORD_GENERATION_SCHEMA6 ? "pre-authoring"
                     : generation == LINUX_DAEMON_RECORD_GENERATION_SCHEMA5 ? "pre-precise-scalar"
-                    : generation == LINUX_DAEMON_RECORD_GENERATION_SCHEMA4
-                    ? "pre-captured-offset"
-                    : generation == LINUX_DAEMON_RECORD_GENERATION_SCHEMA1_V1
-                    ? "pre-operation-id schema-1"
-                    : generation == LINUX_DAEMON_RECORD_GENERATION_SCHEMA2
-                        ? "schema-2"
-                        : generation == LINUX_DAEMON_RECORD_GENERATION_PRE_TRUSTED_ROLE
-                            ? "first location-role"
-                            : generation == LINUX_DAEMON_RECORD_GENERATION_SCHEMA3
-                                ? "pre-UUID" : "schema-1",
+                    : generation == LINUX_DAEMON_RECORD_GENERATION_SCHEMA4 ? "pre-captured-offset"
+                    : generation == LINUX_DAEMON_RECORD_GENERATION_SCHEMA1_V1 ? "pre-operation-id schema-1"
+                    : generation == LINUX_DAEMON_RECORD_GENERATION_SCHEMA2 ? "schema-2"
+                    : generation == LINUX_DAEMON_RECORD_GENERATION_PRE_TRUSTED_ROLE ? "first location-role"
+                    : generation == LINUX_DAEMON_RECORD_GENERATION_SCHEMA3 ? "pre-UUID" : "schema-1",
                 (unsigned int)storedVersion,
                 (unsigned int)LINUX_DAEMON_RECORD_VERSION, roleDetail,
                 memDetail[0] ? memDetail : "no stored memory offset to convert");
@@ -385,6 +384,8 @@ LinuxDaemonStateLoadResult linux_daemon_state_load(const char* path,
     close(dirfd);
     return result;
 }
+
+#include "linux_daemon_state_set_io.h"
 
 bool linux_daemon_state_store(const char* path, const LinuxDaemonStateRecord* record,
                               char* err, size_t errSize) {
@@ -396,6 +397,7 @@ bool linux_daemon_state_store(const char* path, const LinuxDaemonStateRecord* re
     char name[256] = {};
     int dirfd = open_state_directory(path, name, sizeof(name), err, errSize);
     if (dirfd < 0) return false;
+    if (keeps_multi_gpu_journal(dirfd, name, err, errSize)) return false;
     char temp[320] = {};
     bool stored = false;
     for (unsigned int attempt = 0; attempt < 32 && !stored; ++attempt) {
@@ -426,6 +428,7 @@ bool linux_daemon_state_remove(const char* path, char* err, size_t errSize) {
     char name[256] = {};
     int dirfd = open_state_directory(path, name, sizeof(name), err, errSize);
     if (dirfd < 0) return false;
+    if (keeps_multi_gpu_journal(dirfd, name, err, errSize)) return false;
     bool ok = unlinkat(dirfd, name, 0) == 0 || errno == ENOENT;
     if (ok) ok = fsync(dirfd) == 0;
     if (!ok) gc_snprintf(err, errSize, "cannot remove daemon state: %s", strerror(errno));
@@ -770,8 +773,7 @@ int linux_fan_ownership_marker_load(const char* path,
     bool ok = fstat(fd, &status) == 0 && S_ISREG(status.st_mode) &&
         status.st_uid == 0 && status.st_nlink == 1 &&
         (status.st_mode & 0077) == 0 &&
-        (status.st_size == (off_t)sizeof(loaded) ||
-         status.st_size == (off_t)sizeof(LinuxFanOwnershipMarkerV1));
+        linux_fan_ownership_marker_size_known((size_t)status.st_size);
     unsigned char bytes[sizeof(loaded)] = {};
     if (ok) {
         size_t length = (size_t)status.st_size;

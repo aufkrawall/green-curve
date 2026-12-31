@@ -2124,8 +2124,8 @@ def run_source_regression_checks():
 
     require_text(shared_h, "APP_DEBUG_DEFAULT_ENABLED 1", "debug logging remains default-on")
     require_text(shared_h, "APP_TITLE           APP_NAME \" v\" APP_VERSION", "plain title macro exists")
-    require_text(shared_h, "SERVICE_PROTOCOL_VERSION = 42",
-                 "service protocol publishes outcome severity, update state, XBAR, the handback lockout and the auto-apply failure")
+    require_text(shared_h, "SERVICE_PROTOCOL_VERSION = 43",
+                 "service protocol publishes outcome severity, update state, XBAR, the handback lockout, the auto-apply failure one GPU route and the fan recovery mark")
     require_text(shared_h, "typedef gc_u8 gc_bool8", "IPC bool fields use a fixed-width one-byte type")
     require_text(shared_h, "canonicalize_gc_bool8", "IPC bool fields are canonicalized at trust boundaries")
     require_text(shared_h, "validate_service_response_for_ipc", "service responses are canonicalized before GUI use")
@@ -4153,7 +4153,7 @@ def run_source_regression_checks():
     # arm64 needs native nvapia64.dll, not x64 emulation (verified on driver 616.00).
     require_text(os.path.join(SOURCE_DIR, "nvapi_module_policy.h"), "nvapia64.dll",
                  "arm64 prefers the native NVAPI image")
-    require_text(os.path.join(SOURCE_DIR, "linux_backend_mutation.cpp"),
+    require_text(os.path.join(SOURCE_DIR, "linux_backend_snapshot_capture.h"),
                  "gpu_capability_set(&g->capability",
                  "the Linux daemon mirrors its domain mask into the capability probe")
     require_text(os.path.join(SOURCE_DIR, "linux_gpu.cpp"),
@@ -4184,7 +4184,7 @@ def run_source_regression_checks():
     require_text(linux_backend_cpp,
                  "info.pstate = nvml_configured_clock_offset_pstate()",
                  "Linux modern NVML offsets always target configured P0")
-    require_text(linux_backend_cpp, "NvmlClockOffsetReadback gpuOffset =",
+    require_text(os.path.join(SOURCE_DIR, "linux_backend_snapshot_capture.h"), "NvmlClockOffsetReadback gpuOffset =",
                  "Linux rollback capture uses modern clock-offset readback")
     require_text(linux_backend_cpp, "graphicsDomainBoundaryLogged",
                  "Linux VF domain-boundary logging is transition-deduplicated")

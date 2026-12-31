@@ -389,6 +389,9 @@ static bool service_select_restart_reapply_gpu(const GpuAdapterInfo* target, cha
             haveStrongIdentity ? "pci" : "single-adapter-ordinal",
             live.name[0] ? live.name : "<unnamed>");
         reset_gpu_runtime_selection();
+    }
+    EnterCriticalSection(&g_appLock);
+    if (change) {
         g_app.selectedGpuIndex = live.nvapiIndex;
         g_app.selectedNvmlIndex = live.nvmlIndex;
         g_app.selectedGpuExplicit = true;
@@ -397,6 +400,7 @@ static bool service_select_restart_reapply_gpu(const GpuAdapterInfo* target, cha
         g_app.selectedGpuOrdinalFallback = !haveStrongIdentity;
     }
     g_serviceActiveDesiredGpu = live;
+    LeaveCriticalSection(&g_appLock);
     return true;
 }
 

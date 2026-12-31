@@ -60,9 +60,10 @@ def check_manual_write_verification(ctx, require_text, forbid_text, backend_surf
 
     # Rollback restores what the driver was told to hold.  Restoring a measured
     # 0% from a stopped fan would pin the GPU at a duty nobody asked for.
-    require_text(linux_backend_mutation_cpp, "nvml_read_fan_intent",
+    snapshot_capture_h = _p(ctx, "linux_backend_snapshot_capture.h")
+    require_text(snapshot_capture_h, "nvml_read_fan_intent",
                  "the fan rollback snapshot captures driver intent")
-    require_text(linux_backend_mutation_cpp, "snapshot->fanTargetKnown",
+    require_text(snapshot_capture_h, "snapshot->fanTargetKnown",
                  "the fan rollback snapshot records whether intent was readable")
 
     # The driver silently clamps a duty into nvmlDeviceGetMinMaxFanSpeed's
@@ -111,6 +112,14 @@ def check_runtime_failsafe(ctx, require_text, forbid_text, require_order):
                  "Linux fan runtime escalates temperature-read failures")
     require_text(linux_fan_runtime_h, "fan_runtime_escalation_after_auto_restore",
                  "Linux fan runtime forces maximum cooling when auto restore fails")
+    # The fan worker runs only for an intent proven on the served card (the
+    # journal's ownership rule), never one matched by PCI location alone: a
+    # revoked binding, or another card at the old location, gets no write.
+    forbid_text(linux_fan_runtime_h, "&ctl.gpu.selectedGpu),\n",
+                "the Linux fan worker never matches its intent by PCI location alone")
+    require_text(linux_fan_runtime_h,
+                 "linux_gpu_identity_matches(&ctl.activeTarget, &ctl.gpu.selectedGpu) && daemon_active_intent_on_served(ctl),",
+                 "the Linux fan worker requires the intent proven on the served card")
     require_text(linux_fan_runtime_h, "runtimeGeneration != observedGeneration",
                  "a newly applied curve cannot inherit the previous curve's hysteresis state")
     require_text(fan_runtime_policy_h, "FAN_RUNTIME_ESCALATION_EMERGENCY_MAX",
@@ -155,7 +164,7 @@ def check_runtime_failsafe(ctx, require_text, forbid_text, require_order):
         "entering uncertainty returns an owned manual fan")
     ctx.require_text_in_operation(
         ownership_h, "static void daemon_fan_ownership_release_for_uncertain(",
-        "linux_backend_emergency_fan_handback(",
+        "daemon_fan_ownership_return_or_cool(",
         "a refused uncertainty handback uses the non-transactional emergency cooling policy")
     for command in ("APPLY", "RESET"):
         ctx.forbid_text_in_operation(
@@ -212,7 +221,7 @@ def check_runtime_failsafe(ctx, require_text, forbid_text, require_order):
     # A failed operation that started uncertain stays uncertain, in memory and
     # in the record it restores.
     ctx.require_text_in_operation(
-        linux_daemon_cpp, "static bool restore_committed_record(",
+        _p(ctx, "linux_daemon_record_store.h"), "static bool restore_committed_record(",
         "linux_failed_operation_record(wasUncertain, hadPrevious, rollbackOk)",
         "a failed operation keeps an uncertain record instead of rewriting ACTIVE intent")
     for command in ("APPLY", "RESET"):
@@ -460,7 +469,7 @@ def check_fanless_request_rule(ctx, require_text, forbid_text, require_order):
                  "profile load never puts an unchangeable non-Auto fan mode into the editor")
     # Linux: capability parity, preflight, transaction phase, daemon gate.
     mutation_cpp = _p(ctx, "linux_backend_mutation.cpp")
-    require_text(mutation_cpp, "snapshot->fanCountReported && snapshot->fanCount == 0",
+    require_text(_p(ctx, "linux_backend_snapshot_capture.h"), "snapshot->fanCountReported && snapshot->fanCount == 0",
                  "Linux classifies a reported zero-fan board ABSENT like the Windows probe")
     require_text(mutation_cpp, "if (fan_request_needs_fan_surface(fanDisposition)) requested |= LINUX_MUTATION_FAN;",
                  "an inert fan request schedules no Linux fan phase")

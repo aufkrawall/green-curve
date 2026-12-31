@@ -363,9 +363,22 @@ int main() {
     const auto uncertain = linux_daemon_record_as_uncertain(&loaded);
     if (uncertain.graphicsControlSurfaces != GRAPHICS_SCALAR_RECOVERY_ALL ||
         !linux_daemon_state_store(scratch.path, &uncertain, why, sizeof(why))) return 7;
-    prepared.recoveryReserved = 1; prepared.checksum = linux_daemon_record_checksum(&prepared);
+    prepared.memoryControlSurfaces = 4; prepared.checksum = linux_daemon_record_checksum(&prepared);
     if (linux_daemon_state_store(scratch.path, &prepared, why, sizeof(why)) ||
         !read_fixture(scratch.path, loaded) || memcmp(&loaded, &uncertain, sizeof(loaded))) return 8;
+    // Valid v11 record (same 4816 B layout, memoryControlSurfaces == 0) upgrades to v12 on load;
+    // corrupted v11 with nonzero reserved slot is rejected.
+    LinuxDaemonStateRecord v11 = uncertain;
+    v11.version = LINUX_DAEMON_RECORD_PRE_MEMORY_SURFACE_VERSION;
+    v11.memoryControlSurfaces = 0; v11.checksum = linux_daemon_record_checksum(&v11);
+    if (!write_fixture(scratch.path, v11) ||
+        linux_daemon_state_load(scratch.path, &loaded, why, sizeof(why), &migrated) != LINUX_DAEMON_STATE_LOADED ||
+        !migrated || loaded.version != LINUX_DAEMON_RECORD_VERSION || loaded.memoryControlSurfaces != 0) return 8;
+    v11.memoryControlSurfaces = 1; v11.checksum = linux_daemon_record_checksum(&v11);
+    if (!write_fixture(scratch.path, v11) ||
+        linux_daemon_state_load(scratch.path, &loaded, why, sizeof(why), &migrated) != LINUX_DAEMON_STATE_INVALID_REMOVED)
+        return 8;
+    if (!linux_daemon_state_store(scratch.path, &uncertain, why, sizeof(why))) return 8;
     loaded.checksum ^= 1;
     if (!write_fixture(scratch.path, loaded) ||
         linux_daemon_state_load(scratch.path, &loaded, why, sizeof(why), &migrated) != LINUX_DAEMON_STATE_INVALID_REMOVED ||
@@ -402,7 +415,41 @@ int main() {
         if (!rejectedTrailing) return 39;
     }
 
+    // 50-54: a journal written by a daemon that runs several GPUs (k records
+    // back to back) is kept: reported as several records, never deleted as an
+    // unknown layout, and neither replaced nor removed by this daemon.
+    struct TwoRecords { LinuxDaemonStateRecord first, second; } pair{};
+    pair.first = uncertain;
+    GpuAdapterInfo second = gpu; second.pciBus = 4;
+    linux_daemon_record_initialize(&pair.second, LINUX_DAEMON_RECORD_ACTIVE, &second, &desired,
+        0, SERVICE_OPERATION_NONE, GPU_LOCATION_ROLE_REQUIRED, nullptr, 0);
+    if (!write_fixture(scratch.path, pair)) return 50;
+    if (linux_daemon_state_load(scratch.path, &loaded, why, sizeof(why), &migrated) != LINUX_DAEMON_STATE_MULTIPLE ||
+        !strstr(why, "2 GPU records")) return 51;
+    if (linux_daemon_state_store(scratch.path, &prepared, why, sizeof(why)) ||
+        linux_daemon_state_store(scratch.path, &uncertain, why, sizeof(why)) ||
+        linux_daemon_state_remove(scratch.path, why, sizeof(why))) return 52;
+    TwoRecords kept{};
+    if (!read_fixture(scratch.path, kept) || memcmp(&kept, &pair, sizeof(pair))) return 53;
+    if (unlink(scratch.path) != 0) return 54;
+    // 55: a multi-GPU journal with > MAX_GPU_ADAPTERS (9) records is still
+    // recognized and preserved rather than classified invalid and deleted.
+    LinuxDaemonStateRecord nine[9]{};
+    for (unsigned int i = 0; i < 9; ++i) {
+        GpuAdapterInfo g = gpu;
+        g.pciBus = 1 + i;
+        linux_daemon_record_initialize(&nine[i], LINUX_DAEMON_RECORD_ACTIVE, &g, &desired,
+            0, SERVICE_OPERATION_NONE, GPU_LOCATION_ROLE_REQUIRED, nullptr, 0);
+    }
+    if (linux_daemon_state_set_entry_count((long long)sizeof(nine)) != 9 ||
+        !write_fixture(scratch.path, nine)) return 55;
+    if (linux_daemon_state_load(scratch.path, &loaded, why, sizeof(why), &migrated) != LINUX_DAEMON_STATE_MULTIPLE ||
+        !strstr(why, "9 GPU records") ||
+        linux_daemon_state_store(scratch.path, &prepared, why, sizeof(why)) ||
+        linux_daemon_state_remove(scratch.path, why, sizeof(why)) ||
+        access(scratch.path, F_OK) != 0) return 55;
+    if (unlink(scratch.path) != 0) return 55;
     puts("Linux daemon state files: instance lock, frozen migration, durable coverage, "
-         "boot-end record, shutdown verb and invalid-record rejection passed");
+         "boot-end record, shutdown verb, invalid-record rejection and multi-GPU journal preservation passed");
     return run_install_files_fixture(scratch.path);
 }

@@ -244,15 +244,21 @@ static void clear_auto_restore_attempts_on_clean_stop(LinuxGpuController& ctl) {
 // whatever was on the hardware before the write, not to defaults.
 static void auto_restore_note_automatic_failure(LinuxGpuController& ctl, LinuxAutoRestoreTrigger trigger,
                                                 const char* detail,
-                                                bool rollbackOk) {
+                                                bool rollbackOk,
+                                                bool hardwareWritten = true) {
     if (ctl.autoRestoreGuard.lockedOut) return;
     ServiceAutoApplyFailure record = {};
     record.trigger = linux_auto_restore_trigger_is_start(trigger)
         ? SERVICE_LIFECYCLE_TRIGGER_DAEMON_START
         : SERVICE_LIFECYCLE_TRIGGER_STANDBY_RESUME;
-    gc_snprintf(record.detail, sizeof(record.detail), "%s; rollback to the "
-                "previous state %s", detail && detail[0] ? detail : "write failed",
-                rollbackOk ? "verified" : "is uncertain");
+    if (hardwareWritten) {
+        gc_snprintf(record.detail, sizeof(record.detail), "%s; rollback to the "
+                    "previous state %s", detail && detail[0] ? detail : "write failed",
+                    rollbackOk ? "verified" : "is uncertain");
+    } else {
+        gc_snprintf(record.detail, sizeof(record.detail), "%s",
+                    detail && detail[0] ? detail : "persistence failed with no hardware write");
+    }
     // Before the lockout, so no snapshot shows the lockout without its cause.
     ctl.autoApplyFailure = record;
     dlog("daemon auto-restore: failure recorded for clients trigger=%u "
@@ -301,9 +307,9 @@ static bool auto_restore_prepare_backend(LinuxGpuController& ctl, const GpuAdapt
              service_gpu_health_reason_name(ctl.gpu.health.reason));
     }
     if (!linux_backend_select_target(&ctl.gpu, target, err, errSize, role, uuid, uuidVerdict)) return false;
-    // Same-PCI rebind plus a fresh VF snapshot; linux_backend_refresh() already
-    // performs exactly one read-only re-enumeration when a refresh fails.
-    linux_backend_refresh(&ctl.gpu);
+    // Same-PCI rebind plus a fresh VF snapshot; daemon_refresh_gpu() advances
+    // gpuGeneration if recovery loses or changes the selected card's identity.
+    daemon_refresh_gpu(ctl);
     return true;
 }
 
@@ -329,6 +335,7 @@ static LinuxAutoRestoreOutcome daemon_automatic_restore_write(LinuxGpuController
     const LinuxDaemonStateRecord* previousRecord = nullptr,
     bool standbyFanStashReplay = false) {
     LinuxAutoRestoreOutcome outcome = {};
+    const GpuLocationRole storedRole = role;  // the binding as saved, before selection refines it
     if (!target || !intent) {
         gc_strlcpy(outcome.message, sizeof(outcome.message),
                    "no intent to restore");
@@ -382,10 +389,14 @@ static LinuxAutoRestoreOutcome daemon_automatic_restore_write(LinuxGpuController
     }
 
     if (role != GPU_LOCATION_ROLE_REQUIRED)
-        role = linux_gpu_location_role_for_selection(&ctl.gpu.selectedGpu,
-            ctl.gpu.adapters, ctl.gpu.adapterCount);
+        role = linux_gpu_selection_location_role(ctl.gpu, &ctl.gpu.selectedGpu);
     const bool bootProfile = trigger == LINUX_AUTO_RESTORE_TRIGGER_BOOT_PROFILE;
     if (bootProfile && previousRecord) {
+        if (!linux_gpu_uuid_compatible(&previousRecord->targetUuid, uuid)) {
+            gc_strlcpy(outcome.message, sizeof(outcome.message),
+                "automatic restore refused: the saved journal and startup profile name different physical GPUs");
+            return outcome;
+        }
         const auto previousSelection = linux_gpu_restore_selection(&previousRecord->targetGpu,
             (GpuLocationRole)previousRecord->targetLocationRole, ctl.gpu.adapters, ctl.gpu.adapterCount,
             &previousRecord->targetUuid, ctl.gpu.adapterUuids, nullptr);
@@ -400,16 +411,6 @@ static LinuxAutoRestoreOutcome daemon_automatic_restore_write(LinuxGpuController
         : bootProfile ? nullptr : intent;
     GraphicsScalarOperation graphicsOperation(ctl.gpu.graphicsRecovery);
     const gc_u32 graphicsCoverage = previousRecord ? previousRecord->graphicsControlSurfaces : 0;
-    if (graphicsCoverage) {
-        const gc_u32 ownedSurface = desired_named_graphics_surface(*previous);
-        if (graphicsCoverage & ~graphics_scalar_recovery_bit(ownedSurface)) {
-            daemon_enter_uncertain_state(ctl, "automatic restore has unresolved named graphics controls");
-            gc_strlcpy(outcome.message, sizeof(outcome.message), "Named graphics recovery requires explicit Reset");
-            return outcome;
-        }
-        ctl.gpu.graphicsRecovery.covered |= graphicsCoverage;
-        ctl.gpu.graphicsRecovery.ownedSurface = ownedSurface;
-    }
     char postPrepareOwnershipErr[192] = {};
     const bool selectedFanTargetOwned =
         daemon_fan_ownership_allows_selected_write(ctl,
@@ -440,7 +441,65 @@ static LinuxAutoRestoreOutcome daemon_automatic_restore_write(LinuxGpuController
              postPrepareOwnershipErr);
         return outcome;
     }
-    const LinuxGpuUuid binding = linux_gpu_uuid_retain(linux_backend_selected_uuid(&ctl.gpu), uuid);
+    // The journal on disk must be this card's (or absent): an automatic write
+    // never takes over another card's state (linux_daemon_journal.h).
+    LinuxJournalPin journal = {};
+    if (!daemon_journal_admit(ctl, LINUX_JOURNAL_WRITE_AUTOMATIC, &journal, err, sizeof(err))) {
+        gc_snprintf(outcome.message, sizeof(outcome.message), "automatic restore refused: %s", err);
+        // The unreadable journal is gone from disk now; hold the refusal until
+        // an explicit Apply/Reset, or the next resume would find nothing left
+        // to refuse on.
+        if (journal.lost) daemon_enter_uncertain_state(ctl, "automatic restore found an unreadable journal");
+        return outcome;
+    }
+    // The saved journal and restore target must agree on physical UUID even
+    // when the live UUID query is temporarily unavailable on a single GPU.
+    if (journal.present && !linux_gpu_uuid_compatible(&journal.record.targetUuid, uuid)) {
+        gc_strlcpy(outcome.message, sizeof(outcome.message),
+            "automatic restore refused: the saved journal names a different physical GPU than the restore target");
+        dlog("daemon auto-restore: %s refused; saved journal UUID contradicts restore target\n",
+             linux_auto_restore_trigger_name(trigger));
+        return outcome;
+    }
+    // The card this unattended write binds must be proven, not only the
+    // journal: a boot profile can exist without one. While discovery skipped
+    // a device, following the target's model could land on its twin.
+    const LinuxJournalOwner targetProof = linux_journal_owner(*target, storedRole, uuid ? *uuid : LinuxGpuUuid{},
+        daemon_journal_evidence(ctl), nullptr);
+    if (targetProof != LINUX_JOURNAL_OWNER_SERVED) {
+        gc_snprintf(outcome.message, sizeof(outcome.message),
+            "automatic restore refused: its GPU cannot be proven on the bound card (%s)",
+            linux_journal_owner_name(targetProof));
+        dlog("daemon auto-restore: %s refused; target proof=%s adapters=%u reported=%u\n",
+             linux_auto_restore_trigger_name(trigger), linux_journal_owner_name(targetProof),
+             ctl.gpu.adapterCount, ctl.gpu.adapterReportedCount);
+        return outcome;
+    }
+    // The journal's named graphics coverage joins this card's recovery only
+    // once the journal and the target are proven to be this card's.
+    if (graphicsCoverage) {
+        const gc_u32 ownedSurface = desired_named_graphics_surface(*previous);
+        if (graphicsCoverage & ~graphics_scalar_recovery_bit(ownedSurface)) {
+            daemon_enter_uncertain_state(ctl, "automatic restore has unresolved named graphics controls");
+            gc_strlcpy(outcome.message, sizeof(outcome.message), "Named graphics recovery requires explicit Reset");
+            return outcome;
+        }
+        ctl.gpu.graphicsRecovery.covered |= graphicsCoverage;
+        ctl.gpu.graphicsRecovery.ownedSurface = ownedSurface;
+    }
+    const LinuxGpuUuid fromTarget = linux_gpu_uuid_retain(linux_backend_selected_uuid(&ctl.gpu), uuid);
+    const LinuxGpuUuid* journalUuid = journal.present && journal.owner == LINUX_JOURNAL_OWNER_SERVED &&
+        linux_gpu_uuid_valid(&journal.record.targetUuid) ? &journal.record.targetUuid
+        : (previousRecord && linux_gpu_uuid_valid(&previousRecord->targetUuid) ? &previousRecord->targetUuid : nullptr);
+    const LinuxGpuUuid* markerUuid = daemon_served_fan_marker_uuid(ctl);
+    if (markerUuid && (!linux_gpu_uuid_compatible(markerUuid, &fromTarget) ||
+                       !linux_gpu_uuid_compatible(markerUuid, journalUuid))) {
+        gc_strlcpy(outcome.message, sizeof(outcome.message),
+                   "fan ownership target UUID contradicts the selected GPU");
+        return outcome;
+    }
+    const LinuxGpuUuid binding = linux_gpu_uuid_retain(&fromTarget, journalUuid ? journalUuid : markerUuid);
+    ScopedLinuxTransactionUuid transactionUuid(&ctl.gpu, &binding);
     dlog("daemon auto-restore: UUID binding readable=%d retained=%d\n",
         linux_gpu_uuid_valid(linux_backend_selected_uuid(&ctl.gpu)) ? 1 : 0,
         linux_gpu_uuid_valid(&binding) ? 1 : 0);
@@ -469,11 +528,16 @@ static LinuxAutoRestoreOutcome daemon_automatic_restore_write(LinuxGpuController
         return outcome;
     }
     DesiredSettings hardware = request;
+    const LinuxDaemonStateRecord* priorRecord = previousRecord ? previousRecord
+        : (journal.present ? &journal.record : nullptr);
+    if (priorRecord) ctl.gpu.memoryControlSurfaces |= priorRecord->memoryControlSurfaces;
     if (request.applicationScope != DESIRED_SCOPE_LEGACY &&
         !daemon_resolve_scoped_ownership(ctl, previous, &request, &committed, err, sizeof(err), &hardware)) {
         gc_strlcpy(outcome.message, sizeof(outcome.message), err);
         return outcome;
     }
+    daemon_fan_ownership_restore_count(ctl);
+    const LinuxFanMarkerSnapshot prevFanMarker = daemon_fan_ownership_snapshot_marker(ctl);
     LinuxHardwareSnapshot before = {};
     char captureErr[256] = {};
     if (!linux_backend_capture_apply_snapshot(&ctl.gpu, &request, &before, captureErr,
@@ -489,15 +553,20 @@ static LinuxAutoRestoreOutcome daemon_automatic_restore_write(LinuxGpuController
         return outcome;
     }
     char ownershipErr[256] = {};
-    if (!daemon_fan_ownership_ensure_before_write(ctl, &committed, ownershipErr, sizeof(ownershipErr)) ||
+    if (!daemon_fan_ownership_can_release_on_apply(ctl, &request, &committed, &before, ownershipErr, sizeof(ownershipErr)) ||
+        !daemon_fan_ownership_ensure_before_write(ctl, &committed, ownershipErr, sizeof(ownershipErr), &binding, before.fanCountReported ? before.fanCount : 0u) ||
         !daemon_boot_end_note_write(ctl, linux_auto_restore_trigger_name(trigger),
                                     ownershipErr, sizeof(ownershipErr)) ||
         !store_daemon_record(ctl, LINUX_DAEMON_RECORD_PREPARED, &ctl.gpu.selectedGpu, &committed,
-            ownershipErr, sizeof(ownershipErr), 0, SERVICE_OPERATION_NONE, role, &binding)) {
+            ownershipErr, sizeof(ownershipErr), 0, SERVICE_OPERATION_NONE, role, &binding,
+            nvml_reset_memory_surfaces_mask(before.resetMemory.validMask))) {
+        char revErr[128] = {};
+        const bool revOk = daemon_fan_ownership_revert_unwritten(ctl, prevFanMarker, revErr, sizeof(revErr));
         gc_snprintf(outcome.message, sizeof(outcome.message),
                     "recovery ownership could not be recorded before automatic "
-                    "restore: %s",
-                    ownershipErr[0] ? ownershipErr : "unknown error");
+                    "restore: %s%s%s",
+                    ownershipErr[0] ? ownershipErr : "unknown error",
+                    revOk ? "" : "; fan marker cleanup failed: ", revOk ? "" : revErr);
         dlog("daemon auto-restore: %s aborted before any write: %s\n",
              linux_auto_restore_trigger_name(trigger), outcome.message);
         return outcome;
@@ -517,16 +586,43 @@ static LinuxAutoRestoreOutcome daemon_automatic_restore_write(LinuxGpuController
     outcome.attempted = true;
     LinuxApplyCeilingTransaction ceiling = {};
     LinuxMutationResult mutation = linux_backend_apply(&ctl.gpu, ceiling, &request,
-        previous, &committed, outcome.message, sizeof(outcome.message));
+        previous, &committed, outcome.message, sizeof(outcome.message), &before);
+    outcome.attempted = mutation.anyWrite;
     if (!mutation.success) {
         outcome.success = false;
+        char revErr[128] = {};
+        bool fanReverted = true;
+        if (!(mutation.attemptedPhases & LINUX_MUTATION_FAN))
+            fanReverted = daemon_fan_ownership_revert_unwritten(ctl, prevFanMarker, revErr, sizeof(revErr));
+        if (!fanReverted) {
+            const size_t n = strlen(outcome.message);
+            gc_snprintf(outcome.message + n, sizeof(outcome.message) - n,
+                "; fan marker cleanup failed: %s", revErr);
+        }
         char stateErr[256] = {};
-        store_daemon_record(ctl, LINUX_DAEMON_RECORD_UNCERTAIN, target, &committed,
+        if (!mutation.anyWrite) {
+            const bool restored = priorRecord
+                ? linux_daemon_state_store(GC_DAEMON_STATE_FILE, priorRecord, stateErr, sizeof(stateErr))
+                : linux_daemon_state_remove(GC_DAEMON_STATE_FILE, stateErr, sizeof(stateErr));
+            if (restored && fanReverted) {
+                dlog("daemon auto-restore: %s aborted before any write -> %s\n",
+                     linux_auto_restore_trigger_name(trigger), outcome.message);
+                return outcome;
+            }
+            if (!restored) {
+                const size_t n = strlen(outcome.message);
+                gc_snprintf(outcome.message + n, sizeof(outcome.message) - n,
+                    "; journal restore: %s", stateErr[0] ? stateErr : "failed");
+            }
+        }
+        // The card the backend resolved and wrote, not the stored target,
+        // which may name the card's location before a PCI renumbering.
+        store_daemon_record(ctl, LINUX_DAEMON_RECORD_UNCERTAIN, &ctl.gpu.selectedGpu, &committed,
                             stateErr, sizeof(stateErr), 0, SERVICE_OPERATION_NONE, role, &binding);
         daemon_enter_uncertain_state(ctl, "automatic restore write failed",
             linux_daemon_request_domains(hardware) | linux_daemon_request_domains(committed));
         auto_restore_note_automatic_failure(ctl, trigger, outcome.message,
-                                            mutation.rollbackSucceeded);
+                                            mutation.rollbackSucceeded, mutation.anyWrite);
         dlog("daemon auto-restore: %s failed -> %s (rollback=%d anyWrite=%d)\n",
              linux_auto_restore_trigger_name(trigger), outcome.message,
              mutation.rollbackSucceeded ? 1 : 0, mutation.anyWrite ? 1 : 0);
@@ -538,37 +634,81 @@ static LinuxAutoRestoreOutcome daemon_automatic_restore_write(LinuxGpuController
     // the file disagreeing with what is now on the hardware.
     char stateErr[256] = {};
     GpuAdapterInfo committedTarget = ctl.gpu.selectedGpu;
-    if (!store_daemon_record(ctl, LINUX_DAEMON_RECORD_ACTIVE, &committedTarget,
-                             &committed, stateErr, sizeof(stateErr), 0, SERVICE_OPERATION_NONE, role, &binding)) {
+    const bool hasOwned = service_scoped_has_owned_intent(committed);
+    const bool keepRecovery = (!mutation.memoryReleased && ctl.gpu.memoryControlSurfaces != 0u) ||
+        ctl.gpu.graphicsRecovery.covered != 0u;
+    // A binding that lost its write identity during the write is never
+    // committed: it takes the failure path below (rollback refused, UNCERTAIN).
+    const bool identityOk = linux_backend_confirm_write_identity(&ctl.gpu, stateErr, sizeof(stateErr));
+    if (!identityOk && !stateErr[0])
+        gc_strlcpy(stateErr, sizeof(stateErr), "the GPU's identity could no longer be confirmed after the write");
+    bool persisted = false;
+    if (identityOk) {
+        if (hasOwned) {
+            if (!store_daemon_record(ctl, LINUX_DAEMON_RECORD_ACTIVE, &committedTarget,
+                                     &committed, stateErr, sizeof(stateErr), 0, SERVICE_OPERATION_NONE,
+                                     role, &binding, 0u, mutation.memoryReleased))
+                persisted = false;
+            else
+                persisted = true;
+        } else if (keepRecovery) {
+            persisted = store_daemon_record(ctl, LINUX_DAEMON_RECORD_UNCERTAIN, &committedTarget,
+                                            &committed, stateErr, sizeof(stateErr), 0, SERVICE_OPERATION_NONE,
+                                            role, &binding, 0u, mutation.memoryReleased);
+        } else {
+            persisted = linux_daemon_state_remove(GC_DAEMON_STATE_FILE, stateErr, sizeof(stateErr));
+        }
+    }
+    if (!persisted) {
         char commitErr[256] = {};
-        gc_strlcpy(commitErr, sizeof(commitErr),
-                   stateErr[0] ? stateErr : "unknown error");
+        gc_strlcpy(commitErr, sizeof(commitErr), stateErr[0] ? stateErr : "unknown error");
+        bool noWriteRestoreFailed = false;
+        char noWriteRestoreErr[256] = {};
+        if (!mutation.anyWrite) {
+            char revErr[128] = {};
+            const bool fanReverted = daemon_fan_ownership_revert_unwritten(ctl, prevFanMarker, revErr, sizeof(revErr));
+            char restoreErr[256] = {};
+            const bool restored = priorRecord
+                ? linux_daemon_state_store(GC_DAEMON_STATE_FILE, priorRecord, restoreErr, sizeof(restoreErr))
+                : linux_daemon_state_remove(GC_DAEMON_STATE_FILE, restoreErr, sizeof(restoreErr));
+            if (restored && fanReverted) {
+                gc_snprintf(outcome.message, sizeof(outcome.message),
+                            "automatic restore persistence failed with no hardware write: %s", commitErr);
+                dlog("daemon auto-restore: %s commit failed with no hardware write; prior journal restored: %s\n",
+                     linux_auto_restore_trigger_name(trigger), commitErr);
+                return outcome;
+            }
+            noWriteRestoreFailed = true;
+            gc_snprintf(noWriteRestoreErr, sizeof(noWriteRestoreErr), "%s%s%s",
+                        !restored ? (restoreErr[0] ? restoreErr : "journal restore failed") : "",
+                        (!restored && !fanReverted) ? "; " : "",
+                        !fanReverted ? (revErr[0] ? revErr : "fan marker cleanup failed") : "");
+        }
         char rollbackErr[256] = {};
-        bool rollbackOk = linux_backend_restore_snapshot(
+        bool rollbackOk = !mutation.anyWrite ? false : linux_backend_restore_snapshot(
             &ctl.gpu, ceiling, &before, mutation.attemptedPhases,
             rollbackErr, sizeof(rollbackErr));
         char uncertainErr[256] = {};
-        bool uncertaintyRecorded = store_daemon_record(ctl,
-            LINUX_DAEMON_RECORD_UNCERTAIN, &committedTarget, &committed,
-            uncertainErr, sizeof(uncertainErr), 0, SERVICE_OPERATION_NONE, role, &binding);
+        bool uncertaintyRecorded = store_daemon_record(ctl, LINUX_DAEMON_RECORD_UNCERTAIN, &committedTarget,
+            &committed, uncertainErr, sizeof(uncertainErr), 0, SERVICE_OPERATION_NONE, role, &binding);
+        const bool withdrawn = !uncertaintyRecorded && withdraw_leftover_active_record();
         daemon_enter_uncertain_state(ctl, "automatic restore persistence failed",
             linux_daemon_request_domains(hardware) | linux_daemon_request_domains(committed));
-        gc_snprintf(outcome.message, sizeof(outcome.message),
-                    "automatic restore persistence failed after hardware "
-                    "write; hardware rollback %s: %s",
-                    rollbackOk ? "succeeded" : "is uncertain", commitErr);
-        auto_restore_note_automatic_failure(ctl, trigger, outcome.message, rollbackOk);
-        dlog("daemon auto-restore: %s applied but ACTIVE commit failed: %s; "
-             "hardware rollback=%d%s%s; uncertain record persisted=%d%s%s\n",
-             linux_auto_restore_trigger_name(trigger),
-             commitErr, rollbackOk ? 1 : 0,
-             rollbackOk ? "" : ": ",
-             rollbackOk ? "" :
-                 (rollbackErr[0] ? rollbackErr : "unknown error"),
-             uncertaintyRecorded ? 1 : 0,
-             uncertaintyRecorded ? "" : ": ",
-             uncertaintyRecorded ? "" :
-                 (uncertainErr[0] ? uncertainErr : "unknown error"));
+        if (noWriteRestoreFailed) {
+            gc_snprintf(outcome.message, sizeof(outcome.message),
+                        "no hardware write; commit: %s; restore: %s",
+                        commitErr, noWriteRestoreErr);
+        } else {
+            gc_snprintf(outcome.message, sizeof(outcome.message),
+                        "automatic restore persistence failed after hardware write; hardware rollback %s: %s",
+                        rollbackOk ? "succeeded" : "is uncertain", commitErr);
+        }
+        auto_restore_note_automatic_failure(ctl, trigger, outcome.message, rollbackOk, mutation.anyWrite);
+        dlog("daemon auto-restore: %s commit failed (anyWrite=%d): %s; rollback=%d%s%s; uncertain record persisted=%d withdrawn=%d%s%s\n",
+             linux_auto_restore_trigger_name(trigger), mutation.anyWrite ? 1 : 0, commitErr, rollbackOk ? 1 : 0,
+             rollbackOk ? "" : ": ", rollbackOk ? "" : (noWriteRestoreFailed ? noWriteRestoreErr : (rollbackErr[0] ? rollbackErr : "unknown error")),
+             uncertaintyRecorded ? 1 : 0, withdrawn ? 1 : 0,
+             uncertaintyRecorded ? "" : ": ", uncertaintyRecorded ? "" : (uncertainErr[0] ? uncertainErr : "unknown error"));
         wake_fan_runtime(ctl);
         return outcome;
     }
@@ -577,12 +717,16 @@ static LinuxAutoRestoreOutcome daemon_automatic_restore_write(LinuxGpuController
     ctl.activeTarget = committedTarget;
     ctl.activeTargetRole = role;
     ctl.activeTargetUuid = binding;
-    ctl.hasActiveDesired = true;
+    ctl.hasActiveDesired = hasOwned;
+    if (mutation.memoryReleased) ctl.gpu.memoryControlSurfaces = 0;
+    if (!hasOwned) { ctl.activeTarget = {}; ctl.activeTargetUuid = {}; ctl.activeTargetRole = GPU_LOCATION_ROLE_REQUIRED; }
     ctl.stateUncertain = false;
     ctl.uncertainDomains = 0;
     ctl.lifecycleLostDomains = 0;
     ctl.fanFailureCount = 0;
     daemon_settle_committed_fan(ctl, hardware, committed, "automatic restore");
+    if (!hasOwned && keepRecovery)
+        daemon_enter_uncertain_state(ctl, "unreleased recovery coverage remains");
     wake_fan_runtime(ctl);
     dlog("daemon auto-restore: %s committed -> %s\n",
          linux_auto_restore_trigger_name(trigger), outcome.message);

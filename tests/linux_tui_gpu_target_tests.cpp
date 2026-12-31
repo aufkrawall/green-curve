@@ -13,6 +13,8 @@
 // another GPU (linux_gpu_switch_preserves_active_intent).
 
 #include "linux_tui_internal.h"
+#include "fan_curve.h"
+#include "linux_vf_baseline_policy.h"
 #include "profile_capture_proposal_fixture.h"
 
 #include "linux_debug_log.h"
@@ -35,6 +37,9 @@ struct ScriptedDaemon {
     int targetedReads;
     int switchRequests;   // targeted reads naming a GPU it does not show
     int explicitRefreshes;
+    int resetCalls;
+    bool resetOk;
+    ServiceResponse resetReply;
 };
 
 ScriptedDaemon g_daemon;
@@ -182,6 +187,48 @@ bool linux_daemon_get_state_ex(const GpuAdapterInfo* target,
 }
 
 #include "linux_tui_refresh.cpp"
+
+// Collaborators of linux_tui_mutation_actions.cpp so 15835-15836 execute the
+// production reset_gpu() directly without colliding with linux_daemon.cpp's
+// client verbs in the unified regression harness.
+static void tui_target_fixture_render(const TuiState*) {}
+static bool tui_target_fixture_apply_checked(const GpuAdapterInfo*, const DesiredSettings*,
+                                             bool, const ServiceStateEnvelope*,
+                                             ServiceResponse*, char*, size_t,
+                                             gc_u64 = 0, bool = false, gc_u32 = 0,
+                                             gc_u64 = 0) { return false; }
+static bool tui_target_fixture_reset_checked(const GpuAdapterInfo*,
+                                             const ServiceStateEnvelope*,
+                                             ServiceResponse* response,
+                                             char* result, size_t resultSize) {
+    ++g_daemon.resetCalls;
+    if (response) *response = g_daemon.resetReply;
+    if (result && resultSize) snprintf(result, resultSize, "%s",
+        g_daemon.resetOk ? "Reset to defaults" : "Reset failed");
+    return g_daemon.resetOk;
+}
+static LinuxStartupSyncResult tui_target_fixture_sync_after_profile(
+    const char*, int, bool, bool, unsigned int, unsigned int) {
+    return LinuxStartupSyncResult{};
+}
+static void tui_target_fixture_print_json(FILE*, const ServiceResponse*) {}
+static void tui_target_fixture_print_text(FILE*, const ServiceResponse*) {}
+
+#define tui_render tui_target_fixture_render
+#define linux_daemon_apply_checked tui_target_fixture_apply_checked
+#define linux_daemon_reset_checked tui_target_fixture_reset_checked
+#define linux_startup_sync_after_profile_write tui_target_fixture_sync_after_profile
+#define print_linux_live_state_json tui_target_fixture_print_json
+#define print_linux_live_state_text tui_target_fixture_print_text
+namespace {
+#include "linux_tui_mutation_actions.cpp"
+}  // namespace
+#undef print_linux_live_state_text
+#undef print_linux_live_state_json
+#undef linux_startup_sync_after_profile_write
+#undef linux_daemon_reset_checked
+#undef linux_daemon_apply_checked
+#undef tui_render
 
 namespace {
 
@@ -690,6 +737,8 @@ int recovery_tests() {
     return 0;
 }
 
+#include "linux_tui_reset_recovery_cases.h"
+
 }  // namespace
 
 int run_linux_tui_gpu_target_tests() {
@@ -697,5 +746,6 @@ int run_linux_tui_gpu_target_tests() {
     if (int r = policy_tests()) return r;
     if (int r = refresh_tests()) return r;
     if (int r = recovery_tests()) return r;
+    if (int r = tui_reset_recovery_cases()) return r;
     return 0;
 }

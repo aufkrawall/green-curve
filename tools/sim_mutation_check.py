@@ -226,7 +226,7 @@ MUTATIONS = (
         "id": "M16_lnx_shutdown_all_fan_emergency",
         "file": "source/linux_daemon_serve.h",
         "old": "    FanEmergencyHandbackReport report = {};\n"
-               "    const bool autoOk = linux_backend_emergency_fan_handback(&ctl.gpu, &report);",
+               "    const bool autoOk = daemon_fan_ownership_return_or_cool(ctl, &report);",
         "new": "    FanEmergencyHandbackReport report = {};\n"
                "    const bool autoOk = linux_backend_set_fan_auto(&ctl.gpu);\n"
                "    if (!autoOk) (void)linux_backend_set_curve_fan_percent(&ctl.gpu, 100u);\n"
@@ -241,7 +241,7 @@ MUTATIONS = (
         "old": "        char faultDetail[SERVICE_FAN_FAULT_DETAIL_CHARS] = {};\n"
                "        snprintf(faultDetail, sizeof(faultDetail), \"%s; %s\",\n"
                "                 report.summary[0] ? report.summary : \"emergency handback incomplete\", why);\n"
-               "        linux_daemon_fan_fault_set(ctl, SERVICE_FAN_FAULT_REPEATED_FAILURES,\n"
+               "        daemon_fan_fault_record(ctl, SERVICE_FAN_FAULT_REPEATED_FAILURES,\n"
                "            fan_emergency_handback_to_wire(report.outcome), 0u, 0, 0ull, faultDetail);",
         "new": "        char faultDetail[SERVICE_FAN_FAULT_DETAIL_CHARS] = {};\n"
                "        snprintf(faultDetail, sizeof(faultDetail), \"%s; %s\",\n"

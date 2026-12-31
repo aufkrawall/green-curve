@@ -30,6 +30,11 @@ FIXTURE = "windows_gui_session_sim_fixture"
 CLIENT = "windows_gui_client_process"
 # GUI windows share one window manager, so more at once only slows them down.
 PARALLEL_PARTS = 2
+# Every part runs on a small screen, where the window has to be scrolled.  The
+# parts that use the whole editor also run on one that shows all of it.
+SMALL_SCREEN = "1024x728"
+LARGE_SCREEN = "2560x1400"
+LARGE_SCREEN_PARTS = (0, 1, 2, 3, 5)
 PART_TIMEOUT_SECONDS = 900
 
 
@@ -83,17 +88,26 @@ def build(clang, source_dir, tests_dir, out_dir, version="0", build_number=1,
     return os.path.join(out_dir, FIXTURE + ".exe")
 
 
+def part_runs(count):
+    """What --test runs: [(part, screen)]."""
+    return [(part, SMALL_SCREEN) for part in range(count)] + [
+        (part, LARGE_SCREEN) for part in LARGE_SCREEN_PARTS]
+
+
 def run_parts(fixture, env, parts, cwd=None, timeout=PART_TIMEOUT_SECONDS):
-    """Run the selected parts; return [(part, returncode, output)] in order."""
-    def one(part):
+    """Run parts, given as numbers or (number, screen); return
+    [(part, returncode, output)] in order."""
+    def one(entry):
+        part, screen = entry if isinstance(entry, tuple) else (entry, SMALL_SCREEN)
+        env_part = dict(os.environ if env is None else env, GC_GUI_SCREEN=screen)
         try:
-            done = subprocess.run([fixture, str(part)], cwd=cwd, env=env, timeout=timeout,
+            done = subprocess.run([fixture, str(part)], cwd=cwd, env=env_part, timeout=timeout,
                                   capture_output=True, text=True, errors="replace")
-            return part, done.returncode, done.stdout + done.stderr
+            return entry, done.returncode, done.stdout + done.stderr
         except subprocess.TimeoutExpired as exc:
             out = exc.stdout or b""
             text = out.decode("utf-8", "replace") if isinstance(out, bytes) else out
-            return part, -1, text + f"\npart {part}: no result after {timeout} s"
+            return entry, -1, text + f"\npart {part}: no result after {timeout} s"
     with ThreadPoolExecutor(max_workers=PARALLEL_PARTS) as pool:
         return list(pool.map(one, parts))
 
@@ -111,12 +125,13 @@ def run_fixture(ctx, tmp_dir, env, extra_flags):
         print(f"GUI session simulation compilation FAILED\n{exc}")
         return 1
     count = part_count(tests_dir)
-    print(f"Running the GUI session simulation ({count} parts)")
+    runs = part_runs(count)
+    print(f"Running the GUI session simulation ({count} parts, {len(runs)} runs)")
     failed = 0
-    for part, code, output in run_parts(fixture, env, range(count), cwd=ctx.SCRIPT_DIR):
+    for (part, screen), code, output in run_parts(fixture, env, runs, cwd=ctx.SCRIPT_DIR):
         if code != 0:
             failed += 1
-            print(f"GUI session simulation part {part} FAILED ({code})\n{output[-4000:]}")
+            print(f"GUI session simulation part {part} on {screen} FAILED ({code})\n{output[-4000:]}")
     if not failed:
         print(f"GUI session simulation: all {count} parts passed (production window, queue, pipe"
               " and service; simulated GPU)")

@@ -98,16 +98,24 @@ def check_source_gates(ctx, require_text, forbid_text, forbid_text_in_operation)
     # guard and the shared-only policy; a selector choice is saved only after
     # the service shows it; config-driven actions refuse an unshown saved GPU.
     snapshot_cpp = os.path.join(src, "main_service_snapshot_request.cpp")
+    shared_select_h = os.path.join(src, "main_service_shared_slot_select.h")
+    require_text(snapshot_cpp, '#include "main_service_shared_slot_select.h"',
+                 "the snapshot handler includes the shared-slot selection helper")
     ctx.require_order_in_operation(
         snapshot_cpp, "static void service_handle_snapshot_request(",
         "service_snapshot_select_requested_gpu(",
         "bool initialized = hardware_initialize(",
         "a targeted snapshot selects its GPU before the refresh it reports")
     ctx.require_order_in_operation(
-        snapshot_cpp, "static bool service_snapshot_select_requested_gpu(",
+        shared_select_h, "static bool service_snapshot_select_requested_gpu(",
         "get_machine_restrict_policy(&restrictShared)",
-        "service_prepare_requested_gpu(request, false, err, errSize)",
-        "a restricted caller cannot choose the GPU; others go through the owner guard")
+        "service_prepare_requested_gpu(&effectiveRequest, false, err, errSize)",
+        "a restricted caller cannot choose the GPU arbitrarily; switches go through the owner guard")
+    ctx.require_order_in_operation(
+        pipe_switch, "case SERVICE_CMD_APPLY:",
+        "service_check_published_gpu_binding_before_apply_locked(",
+        "service_explicit_supersede_automatic_work_locked(",
+        "published shared-slot GPU binding is checked before superseding automatic work")
     require_text(pipe_switch,
                  "service_handle_snapshot_request(request, caller->isAdmin, response);",
                  "the snapshot handler sees the request target and caller tier")

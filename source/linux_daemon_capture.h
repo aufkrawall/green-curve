@@ -8,16 +8,18 @@ static bool daemon_collect_capture(LinuxGpuController& ctl, const GpuAdapterInfo
         gc_strlcpy(why, size, "capture: bound GPU session is unavailable or needs recovery; Refresh explicitly first");
         return false;
     }
+    const DesiredSettings* owned = daemon_active_intent_on_served(ctl) ? &ctl.activeDesired : nullptr;
     if (!linux_backend_capture_current(&ctl.gpu, ctl.gpuGeneration, domains,
-        ctl.hasActiveDesired ? &ctl.activeDesired : nullptr, &out, why, size)) return false;
-    service_control_review_stamp(out, ctl.hasActiveDesired ? &ctl.activeDesired : nullptr);
+        owned, &out, why, size)) return false;
+    service_control_review_stamp(out, owned);
     return true;
 }
 static bool daemon_control_preconditions_match(LinuxGpuController& ctl, const ServiceRequest* req, ServiceResponse* resp) {
     const auto read = [&](HardwareCaptureObservation& out, char* why, size_t size) {
         return daemon_collect_capture(ctl, req->targetGpu, req->expectedControlDomains, out, why, size);
     };
-    if (service_control_review_matches(*req, ctl.hasActiveDesired ? &ctl.activeDesired : nullptr,
+    const DesiredSettings* owned = daemon_active_intent_on_served(ctl) ? &ctl.activeDesired : nullptr;
+    if (service_control_review_matches(*req, owned,
             read, resp->message, sizeof(resp->message))) return true;
     resp->status = SERVICE_STATUS_STALE_STATE;
     dlog("daemon APPLY control review refused: %s\n", resp->message);

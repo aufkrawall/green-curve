@@ -91,20 +91,13 @@ enum {
     // v39 appends ServiceFanFault (a fan the runtime handed back) to ServiceSnapshot.
     // v40 appends ServiceLiveSensors (clocks, power draw, utilization) to it.
     // v41 appends ServiceVfTailFloor (the measured flatten-tail depth).
-    // v42: fan recovery mark (fan_recovery_policy.h), control revision.
-    SERVICE_PROTOCOL_VERSION = 42,
+    // v42 gives targetGpu one routing meaning for every command (service_gpu_route.h)
+    // and appends each adapter's UUID and summary to ServiceSnapshot.
+    // v43: fan recovery mark (fan_recovery_policy.h), control revision.
+    SERVICE_PROTOCOL_VERSION = 43,
 };
 
-// ServiceRequest.flags bits. Bit 0 = interactive apply; on a state read it
-// permits one explicit retry of an unavailable GPU backend. Bit 30 marks an
-// "apply shared slot N" request (N in bits 8..15): under the shared-only policy
-// the service ignores the client-supplied settings and applies its OWN copy of
-// shared bank slot N, so a restricted user cannot smuggle custom OC.
-#define SERVICE_REQUEST_FLAG_INTERACTIVE   0x00000001u
-#define SERVICE_REQUEST_FLAG_FAN_RECOVERY  0x00000002u  // Apply only: a deliberately chosen fan setting
-#define SERVICE_REQUEST_FLAG_SHARED_SLOT   0x40000000u
-#define SERVICE_REQUEST_SHARED_SLOT_SHIFT  8
-#define SERVICE_REQUEST_SHARED_SLOT_MASK   0xFFu
+#include "service_request_flags.h"
 
 enum ServiceCommand {
     SERVICE_CMD_NONE = 0,
@@ -546,6 +539,7 @@ static_assert(offsetof(ServiceGpuHealth, capabilityDomainsPacked) == 20,
 #include "service_fan_fault.h"           // v39 snapshot record
 #include "service_live_sensors.h"        // v40 snapshot record
 #include "service_vf_tail_floor.h"       // v41 snapshot record
+#include "service_adapter_summary.h"     // v42 per-adapter UUID and summary
 
 struct ServiceSnapshot {
     gc_bool8 initialized;
@@ -645,6 +639,7 @@ struct ServiceSnapshot {
     ServiceFanFault fanFault;                  // v39
     ServiceLiveSensors liveSensors;            // v40
     ServiceVfTailFloor vfTailFloor;            // v41
+    ServiceAdapterSummary adapterSummaries[MAX_GPU_ADAPTERS];  // v42, parallel to adapters[]
 };
 
 struct ServiceRequest {
@@ -706,7 +701,7 @@ static_assert(sizeof(DesiredSettings) == 4488,
               "DesiredSettingsSchema<N> with a widening migration, then bump "
               "LINUX_DAEMON_RECORD_VERSION, LINUX_DAEMON_STARTUP_VERSION and "
               "SERVICE_ACTIVE_DESIRED_VERSION (see desired_settings_schema.h)");
-static_assert(sizeof(ServiceSnapshot) == 4616,
+static_assert(sizeof(ServiceSnapshot) == 4936,
               "ServiceSnapshot changed without an IPC protocol-version bump");
 static_assert(sizeof(ServiceRequest) == 5104,
               "ServiceRequest changed without an IPC protocol-version bump");
@@ -782,7 +777,7 @@ struct ServiceResponse {
     char message[512];
     HardwareCaptureObservation capture;
 };
-static_assert(sizeof(ServiceResponse) == 19760,
+static_assert(sizeof(ServiceResponse) == 20080,
               "ServiceResponse changed without an IPC protocol-version bump");
 
 static_assert(offsetof(ServiceResponse, magic) == 0, "ServiceResponse.magic must be at offset 0");

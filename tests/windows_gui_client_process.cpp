@@ -84,7 +84,42 @@ static bool main_window(HWND hwnd) {
     ::GetClassNameA(hwnd, name, sizeof(name));
     return !std::strcmp(name, APP_CLASS_NAME);
 }
-static BOOL WINAPI sim_ShowWindow(HWND hwnd, int how) { return main_window(hwnd) ? TRUE : ::ShowWindow(hwnd, how); }
+
+// The screen the window believes in, from GC_GUI_SCREEN ("1024x728").  Layout,
+// scrolling and dialog placement must not depend on the machine running this.
+static SIZE g_screen = {1920, 1040};
+static RECT screen_area() { RECT r = {0, 0, g_screen.cx, g_screen.cy}; return r; }
+static BOOL WINAPI sim_GetMonitorInfoA(HMONITOR, LPMONITORINFO info) {
+    info->rcMonitor = info->rcWork = screen_area();
+    info->dwFlags = MONITORINFOF_PRIMARY;
+    return TRUE;
+}
+static BOOL WINAPI sim_SystemParametersInfoA(UINT action, UINT param, PVOID data, UINT flags) {
+    if (action != SPI_GETWORKAREA) return ::SystemParametersInfoA(action, param, data, flags);
+    *static_cast<RECT*>(data) = screen_area();
+    return TRUE;
+}
+static BOOL WINAPI sim_GetCursorPos(POINT* at) { at->x = g_screen.cx / 2; at->y = g_screen.cy / 2; return TRUE; }
+
+// Windows limits a window to the real screen, which may be the smaller one.
+static LRESULT CALLBACK unlimited_size(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR) {
+    const LRESULT result = ::DefSubclassProc(hwnd, msg, w, l);
+    if (msg == WM_GETMINMAXINFO) {
+        MINMAXINFO* limits = reinterpret_cast<MINMAXINFO*>(l);
+        limits->ptMaxTrackSize.x = limits->ptMaxTrackSize.y = 8192;
+    }
+    return result;
+}
+static void size_main_window(HWND hwnd);
+static BOOL WINAPI sim_ShowWindow(HWND hwnd, int how) {
+    if (!main_window(hwnd)) return ::ShowWindow(hwnd, how);
+    if (!::GetPropA(hwnd, "gc-sim-sized")) {
+        ::SetPropA(hwnd, "gc-sim-sized", hwnd);
+        ::SetWindowSubclass(hwnd, unlimited_size, 0x51C3, 0);
+        size_main_window(hwnd);
+    }
+    return TRUE;
+}
 static BOOL WINAPI sim_RedrawWindow(HWND, const RECT*, HRGN, UINT) { return TRUE; }
 static BOOL WINAPI sim_UpdateWindow(HWND) { return TRUE; }
 static BOOL WINAPI sim_IsWindowVisible(HWND hwnd) { return main_window(hwnd) ? TRUE : ::IsWindowVisible(hwnd); }
@@ -245,6 +280,9 @@ static DWORD WINAPI sim_WaitForSingleObject(HANDLE h, DWORD ms) {
 #define GetMessageA gc_gui_shim(GetMessageA)
 #define Shell_NotifyIconA gc_gui_shim(Shell_NotifyIconA)
 #define ShowWindow gc_gui_shim(ShowWindow)
+#define GetMonitorInfoA gc_gui_shim(GetMonitorInfoA)
+#define SystemParametersInfoA gc_gui_shim(SystemParametersInfoA)
+#define GetCursorPos gc_gui_shim(GetCursorPos)
 #define IsWindowVisible gc_gui_shim(IsWindowVisible)
 #define RedrawWindow gc_gui_shim(RedrawWindow)
 #define UpdateWindow gc_gui_shim(UpdateWindow)
@@ -298,6 +336,9 @@ static DWORD WINAPI sim_WaitForSingleObject(HANDLE h, DWORD ms) {
 #undef GetMessageA
 #undef Shell_NotifyIconA
 #undef ShowWindow
+#undef GetMonitorInfoA
+#undef SystemParametersInfoA
+#undef GetCursorPos
 #undef IsWindowVisible
 #undef RedrawWindow
 #undef UpdateWindow
@@ -359,6 +400,12 @@ static void trust_service_process() {
     ReleaseSRWLockExclusive(&g_verifiedServicePipeLock);
 }
 
+static void size_main_window(HWND hwnd) {
+    const SIZE size = main_window_initial_size();
+    ::SetWindowPos(hwnd, nullptr, (g_screen.cx - size.cx) / 2, (g_screen.cy - size.cy) / 2,
+                   size.cx, size.cy, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
 // Nothing running, nothing queued, no message waiting.
 static bool window_idle() {
     if (!g_guiMutationLockReady) return true;
@@ -371,14 +418,41 @@ static bool window_idle() {
 
 static HWND control(int id) { return GetDlgItem(g_app.hMainWnd, id); }
 
-// A user can reach it: shown, enabled and inside the window that holds it.
+// How far the middle of a control lies outside the visible part of its parent
+// and of the screen.  {0, 0}: a user can point at it.
+static bool distance_out_of_view(HWND h, HWND parent, POINT* out) {
+    RECT own = {}, area = {}, common = {};
+    const RECT screen = screen_area();
+    if (!GetWindowRect(h, &own) || !GetClientRect(parent, &area)) return false;
+    MapWindowPoints(parent, nullptr, reinterpret_cast<POINT*>(&area), 2);
+    if (!IntersectRect(&common, &area, &screen)) return false;
+    const LONG x = own.left + (own.right - own.left) / 2, y = own.top + (own.bottom - own.top) / 2;
+    out->x = x < common.left ? x - common.left : x >= common.right ? x - common.right + 1 : 0;
+    out->y = y < common.top ? y - common.top : y >= common.bottom ? y - common.bottom + 1 : 0;
+    return true;
+}
+// Scrolls like a user: by the scroll bar, only where the window shows one, and
+// only while that still brings the control closer.
+static bool scroll_to(HWND h, HWND parent) {
+    POINT off = {};
+    for (int step = 0; step < 400; ++step) {
+        if (!distance_out_of_view(h, parent, &off)) return false;
+        if (!off.x && !off.y) return true;
+        const bool vertical = off.y != 0;
+        const LONG before = vertical ? off.y : off.x;
+        if (!(GetWindowLongPtrA(parent, GWL_STYLE) & (vertical ? WS_VSCROLL : WS_HSCROLL))) return false;
+        SendMessageA(parent, vertical ? WM_VSCROLL : WM_HSCROLL, before > 0 ? SB_LINEDOWN : SB_LINEUP, 0);
+        if (!distance_out_of_view(h, parent, &off)) return false;
+        const LONG after = vertical ? off.y : off.x;
+        if (std::labs(after) >= std::labs(before)) return false;
+    }
+    return false;
+}
+// A user can reach it: shown, enabled and, after scrolling, in view.
 static bool usable(HWND h) {
     if (!h || !IsWindowEnabled(h) || !(GetWindowLongPtrA(h, GWL_STYLE) & WS_VISIBLE)) return false;
     const HWND parent = GetParent(h);
-    RECT own = {}, area = {}, common = {};
-    if (!parent || !IsWindowEnabled(parent) || !GetWindowRect(h, &own) || !GetClientRect(parent, &area)) return false;
-    MapWindowPoints(parent, nullptr, reinterpret_cast<POINT*>(&area), 2);
-    return IntersectRect(&common, &own, &area) != 0;
+    return parent && IsWindowEnabled(parent) && scroll_to(h, parent);
 }
 // What the control itself sends when it is used, with its own number.
 static bool notify(HWND child, int code) {
@@ -588,6 +662,11 @@ int main(int argc, char** argv) {
     gui_client::g_release = ::OpenEventA(SYNCHRONIZE, FALSE, name);
     if (!gui_client::g_link || !gui_client::g_command || !gui_client::g_done ||
         !gui_client::g_held || !gui_client::g_release) return 11;
+    char screen[32] = {};
+    int width = 0, height = 0;
+    if (::GetEnvironmentVariableA("GC_GUI_SCREEN", screen, sizeof(screen)) &&
+        std::sscanf(screen, "%dx%d", &width, &height) == 2 && width > 0 && height > 0)
+        gui_client::g_screen = {width, height};
     // The test is the parent; without it this process has no purpose.
     gui_client::g_actionPending = true;  // the first report follows startup
     return gc_gui_WinMain(::GetModuleHandleW(nullptr), nullptr, nullptr, SW_SHOWNOACTIVATE);

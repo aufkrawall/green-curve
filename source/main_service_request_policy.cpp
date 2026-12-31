@@ -212,6 +212,41 @@ static bool service_resolve_configured_gpu_target(
     return true;
 }
 
+// Authoritatively load the administrator-published GPU binding for `sharedSlot`
+// from the machine profile store. Caller holds ServicePolicyConfigLockGuard.
+static bool service_load_published_shared_slot_binding(int sharedSlot,
+    ConfiguredGpuSelection* publishedGpuBinding,
+    char* err, size_t errSize, bool* bindingPresentOut = nullptr) {
+    if (publishedGpuBinding) memset(publishedGpuBinding, 0, sizeof(*publishedGpuBinding));
+    if (bindingPresentOut) *bindingPresentOut = false;
+    char machinePath[MAX_PATH] = {};
+    if (sharedSlot < 1 || sharedSlot > CONFIG_NUM_SLOTS ||
+        !publishedGpuBinding ||
+        !resolve_machine_config_path(machinePath, sizeof(machinePath)) ||
+        !is_machine_profile_slot_saved(sharedSlot)) {
+        set_message(err, errSize,
+            "That shared profile is no longer available. Ask your administrator.");
+        return false;
+    }
+    char gpuSection[32] = {};
+    StringCchPrintfA(gpuSection, ARRAY_COUNT(gpuSection),
+        "profile%d_gpu", sharedSlot);
+    const bool gpuBindingPresent = config_section_has_keys(machinePath, gpuSection);
+    if (bindingPresentOut) *bindingPresentOut = gpuBindingPresent;
+    if (gpuBindingPresent) {
+        char loadErr[256] = {};
+        if (!load_machine_profile_gpu_selection(sharedSlot,
+                publishedGpuBinding, loadErr, sizeof(loadErr))) {
+            debug_log("service shared slot %d: malformed published GPU binding: %s\n",
+                sharedSlot, loadErr[0] ? loadErr : "unknown");
+            set_message(err, errSize,
+                "That shared profile has an invalid GPU binding. Ask your administrator to republish it.");
+            return false;
+        }
+    }
+    return true;
+}
+
 static bool service_apply_shared_only_policy(ServiceRequest* request,
     bool callerIsAdmin, const char* callerUser,
     bool* enforcePublishedGpuBinding,
@@ -271,18 +306,11 @@ static bool service_apply_shared_only_policy(ServiceRequest* request,
             "That shared profile is no longer available. Ask your administrator.");
         return false;
     }
-    char gpuSection[32] = {};
-    StringCchPrintfA(gpuSection, ARRAY_COUNT(gpuSection),
-        "profile%d_gpu", sharedSlot);
-    bool gpuBindingPresent = config_section_has_keys(machinePath, gpuSection);
-    if (gpuBindingPresent &&
-        !load_machine_profile_gpu_selection(sharedSlot,
-            publishedGpuBinding, loadErr, sizeof(loadErr))) {
-        debug_log("service APPLY rejected: shared slot %d has malformed published GPU binding for restricted caller %s: %s\n",
-            sharedSlot, callerToken,
-            loadErr[0] ? loadErr : "unknown");
-        set_message(err, errSize,
-            "That shared profile has an invalid GPU binding. Ask your administrator to republish it.");
+    bool gpuBindingPresent = false;
+    if (!service_load_published_shared_slot_binding(sharedSlot,
+            publishedGpuBinding, err, errSize, &gpuBindingPresent)) {
+        debug_log("service APPLY rejected: shared slot %d binding unavailable for restricted caller %s: %s\n",
+            sharedSlot, callerToken, err && err[0] ? err : "unknown");
         return false;
     }
     if (!gpuBindingPresent) {
@@ -401,12 +429,14 @@ static bool service_prepare_requested_gpu(const ServiceRequest* request,
         auto restore_previous_selection = [&](const char* why) {
             if (!prevIdentityValid) return;
             reset_gpu_runtime_selection();
+            EnterCriticalSection(&g_appLock);
             g_app.selectedGpuIndex = prevGpuIndex;
             g_app.selectedNvmlIndex = prevNvmlIndex;
             g_app.selectedGpuExplicit = prevExplicit;
             g_app.selectedGpu = prevGpu;
             g_app.selectedGpuIdentityValid = prevIdentityValid;
             g_app.selectedGpuOrdinalFallback = prevOrdinalFallback;
+            LeaveCriticalSection(&g_appLock);
             char restoreDetail[160] = {};
             const bool restored = hardware_initialize(restoreDetail, sizeof(restoreDetail));
             debug_log("service gpu target: reverted to previous nvapi=%u after %s (restored=%d%s%s)\n",
@@ -419,12 +449,14 @@ static bool service_prepare_requested_gpu(const ServiceRequest* request,
             haveStrongIdentity ? "pci" : "single-adapter-ordinal",
             live.name[0] ? live.name : "<unnamed>");
         reset_gpu_runtime_selection();
+        EnterCriticalSection(&g_appLock);
         g_app.selectedGpuIndex = live.nvapiIndex;
         g_app.selectedNvmlIndex = live.nvmlIndex;
         g_app.selectedGpuExplicit = true;
         g_app.selectedGpu = live;
         g_app.selectedGpuIdentityValid = live.valid;
         g_app.selectedGpuOrdinalFallback = !haveStrongIdentity;
+        LeaveCriticalSection(&g_appLock);
         // Complete the read-only target initialization now so callers can
         // bind the exact DEVINST before their sole hardware write. The apply
         // routine's own initialize call then returns from its ready fast path.
