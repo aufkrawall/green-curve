@@ -68,12 +68,19 @@ struct SimLogRing {
     char lines[kLines][256] = {};
     int head = 0;
     int count = 0;
-    void reset() { head = 0; count = 0; }
+    pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;  // the daemon's threads all log
+    void reset() {
+        pthread_mutex_lock(&mutex);
+        head = 0; count = 0;
+        pthread_mutex_unlock(&mutex);
+    }
     void push(const char* s) {
         if (!s || !s[0]) return;
+        pthread_mutex_lock(&mutex);
         std::snprintf(lines[head], sizeof(lines[head]), "%s", s);
         head = (head + 1) % kLines;
         if (count < kLines) ++count;
+        pthread_mutex_unlock(&mutex);
     }
     void dump(FILE* out) const {
         const int start = (head - count + kLines) % kLines;

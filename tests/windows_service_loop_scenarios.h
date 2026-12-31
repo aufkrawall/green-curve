@@ -25,6 +25,14 @@ inline int recovery_helper_stand_in(char** argv) {
 }
 
 // ---- What a driver call can do to the thread inside it ----
+#if defined(__SANITIZE_ADDRESS__)
+#define GC_LOOP_SIM_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define GC_LOOP_SIM_ASAN 1
+#endif
+#endif
+
 enum LoopDriverAct { LOOP_DRIVER_NONE, LOOP_DRIVER_HANG, LOOP_DRIVER_FAULT, LOOP_DRIVER_GATE };
 struct LoopDriverPlan {
     LoopDriverAct act = LOOP_DRIVER_NONE;
@@ -174,6 +182,10 @@ GC_NOINLINE inline int run_loops_lost_in_the_driver() {
     struct { const char* name; int code; unsigned long long latestMs; } cases[] = {
         {"fan-hang", 22010, 30000}, {"fan-fault", 22012, 12000}, {"apply-hang", 22014, 45000}};
     for (const auto& c : cases) {
+#if defined(GC_LOOP_SIM_ASAN)
+        // ASan handles access violations itself, before the handler under test.
+        if (std::strcmp(c.name, "fan-fault") == 0) continue;
+#endif
         DWORD exitCode = 0;
         char out[2048] = {};
         WIN_SIM_CHECK(run_child(c.name, &exitCode, out, sizeof(out)), c.code, "the child case did not start");
