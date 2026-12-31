@@ -212,7 +212,7 @@ static void daemon_fan_stall_check(LinuxGpuController& ctl, FanStallTracker* tra
 // ownership marker keeps the card's binding until a Reset on the proven card
 // returns the fan. The journal is untouched. Caller holds g_lock.
 static void daemon_fan_report_unproven(LinuxGpuController& ctl) {
-    const bool fanDormant = ctl.stateUncertain || linux_daemon_fan_in_emergency_hold(ctl);
+    const bool fanDormant = linux_daemon_fan_dormant(ctl);
     if (!linux_daemon_fan_runtime_active(true, ctl.hasActiveDesired, fanDormant, true,
             ctl.activeDesired.hasFan != 0, ctl.activeDesired.fanMode, ctl.activeDesired.fanAuto != 0)) return;
     static const char kUnproven[] = "fan control stopped: this GPU's identity can no longer be confirmed";
@@ -234,7 +234,7 @@ static bool daemon_fan_worker_evaluate_state(LinuxGpuController& ctl, unsigned i
                                              bool* liveUuidUnreadable = nullptr) {
     if (liveUuidUnreadable) *liveUuidUnreadable = false;
     // A fan setting from before a failure stays dormant during the hold.
-    const bool fanDormant = ctl.stateUncertain || linux_daemon_fan_in_emergency_hold(ctl);
+    const bool fanDormant = linux_daemon_fan_dormant(ctl);
     // The intent must be proven on the served card (a revoked binding, lost
     // PCI metadata, or another card at its old location is not the card it was
     // written for).

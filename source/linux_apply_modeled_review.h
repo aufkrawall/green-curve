@@ -120,7 +120,11 @@ static inline bool linux_apply_prepare_scoped_vf_before_scalar(LinuxApplyTransac
         return false;
     lb_log("apply: running scoped VF baseline reset and modeled review before named graphics scalar\n");
     context->vfBaselineResetAttempted = true;
-    if (!linux_apply_reset_baseline_vf_curve(context->gpu, context->plannedBuild.pointMask))
+    bool baselineMask[VF_NUM_POINTS] = {};
+    memcpy(baselineMask, context->plannedBuild.pointMask, sizeof(baselineMask));
+    (void)linux_vf_add_own_floor_offsets(context->gpu, context->previousIntent, baselineMask);
+    (void)linux_vf_add_points_in_doubt(context->gpu, baselineMask);
+    if (!linux_apply_reset_baseline_vf_curve(context->gpu, baselineMask))
         return false;
     context->vfBaselineResetDone = true;
     return linux_apply_post_reset_modeled_review(context);

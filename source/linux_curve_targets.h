@@ -135,6 +135,9 @@ static inline LinuxCurveTargetBuildResult linux_build_curve_targets(
 
         if (!write) continue;
         long long offset = targetKHz - baseKHz;
+        // The pin limits the tail of a hard lock.  A tail point an earlier flat tail
+        // left at the lowest offset cannot go lower, which is no reason to refuse.
+        if (hardLock && i > desired->lockCi && offset < minimumOffsetKHz) offset = minimumOffsetKHz;
         if (offset < INT_MIN) offset = INT_MIN;
         if (offset > INT_MAX) offset = INT_MAX;
         targetOffsets[i] = (int)offset;

@@ -426,6 +426,12 @@ static bool live_curve_has_any_nonzero_offsets() {
     return false;
 }
 
+// The GPU offset of the settings in force, 0 when they have none.
+static int service_own_gpu_offset_mhz() {
+    return app_is_service_process() && g_serviceHasActiveDesired && g_serviceActiveDesired.hasGpuOffset
+        ? g_serviceActiveDesired.gpuOffsetMHz : 0;
+}
+
 static bool service_active_desired_gpu_offset_fallback(int* gpuOffsetMHzOut, int* excludeLowCountOut) {
     if (gpuOffsetMHzOut) *gpuOffsetMHzOut = 0;
     if (excludeLowCountOut) *excludeLowCountOut = 0;

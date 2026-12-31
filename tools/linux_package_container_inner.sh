@@ -44,6 +44,38 @@ files_absent() {
 group_ok() { getent group greencurve >/dev/null; }
 user_enrolled() { id -nG $TEST_USER | tr ' ' '\n' | grep -qx greencurve; }
 
+# The installed daemon with two real accounts: a greencurve member is served, any
+# other user is refused by the kernel at the socket and by the state files.
+# (chroot is in coreutils; minimal images have neither setpriv nor su.)
+as_user() { u=$1; shift; chroot --userspec="$(id -u "$u"):$(id -g "$u")" --groups="$(id -G "$u" | tr ' ' ,)" / "$@"; }
+SOCK=/run/greencurve/greencurve.sock
+STATE=/var/lib/greencurve
+start_daemon() {
+    /usr/bin/greencurve --daemon >/tmp/greencurve-daemon.log 2>&1 &
+    DAEMON=$!
+    timeout 20 sh -c "until [ -S $SOCK ] || ! kill -0 $DAEMON; do sleep 0.1; done"
+    test -S $SOCK
+}
+stop_daemon() { kill $DAEMON && wait $DAEMON && ! test -e $SOCK; }
+socket_protected() { test "$(stat -c '%U:%G:%a' $SOCK)" = root:greencurve:660; }
+member_served() {
+    as_user $TEST_USER /usr/bin/greencurve --startup-profile none </dev/null &&
+    as_user $TEST_USER /usr/bin/greencurve --show-startup </dev/null
+}
+outsider_refused() {
+    ! as_user $OUTSIDER /usr/bin/greencurve --startup-profile last </dev/null &&
+    ! as_user $OUTSIDER /usr/bin/greencurve --show-startup </dev/null &&
+    as_user $OUTSIDER /usr/bin/greencurve --show-startup </dev/null 2>&1 | grep -q 'permission denied' &&
+    as_user $TEST_USER /usr/bin/greencurve --show-startup </dev/null | grep -qi 'policy: none'
+}
+state_private() {
+    # Neither account can change the daemon's files or put one of its own there.
+    for u in $TEST_USER $OUTSIDER; do
+        as_user "$u" sh -c "touch $STATE/planted || rm -f $SOCK || : >>$STATE/greencurve_debug.txt" 2>/dev/null && return 1
+    done
+    test -S $SOCK && ! test -e $STATE/planted
+}
+
 case $FMT in
 deb)
     OLD=$(one "/old/greencurve-*-debian-*.deb"); NEW=$(one "/new/greencurve-*-debian-*.deb")
@@ -103,6 +135,8 @@ if ! command -v useradd >/dev/null; then
     echo "image lacks useradd; the check needs a login user to enroll" >&2; exit 2
 fi
 useradd -m $TEST_USER
+OUTSIDER=gcoutsider
+useradd -m $OUTSIDER
 
 say "installing $(basename "$OLD")"
 pm_install "$OLD" 2>&1 | indent
@@ -118,6 +152,14 @@ check "test \"\$(installed_ver)\" = $(pkgver "$NEW")" "upgraded to $(pkgver "$NE
 check "test \"\$(instances)\" = 1" "exactly one installed instance"
 check files_present "files present after upgrade"
 check group_ok "group kept after upgrade"
+
+say "two users and the running daemon"
+check start_daemon "daemon starts and opens its socket"
+check socket_protected "socket is root:greencurve 0660"
+check member_served "a greencurve member is served"
+check outsider_refused "a user outside the group is refused and changes nothing"
+check state_private "neither user can write the daemon's files or remove its socket"
+check stop_daemon "daemon stops cleanly and removes its socket"
 
 say "removing"
 pm_remove 2>&1 | indent

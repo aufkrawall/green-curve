@@ -39,6 +39,189 @@ static void service_lifecycle_process_unresolved_logon(
     service_lifecycle_worker_queue_logon(&identity, trigger, reason);
 }
 
+// One wake of the lifecycle worker: every event posted since the last one, then
+// the automatic work they allow.  The headless simulation calls it directly.
+static void service_lifecycle_process_wake(bool lifecycleWake, bool configReadinessSignal,
+    bool dxgiAdapterReadinessSignal, bool configLockFree) {
+    ServiceLifecycleInbox inbox = {};
+    EnterCriticalSection(&g_appLock);
+    inbox = g_serviceLifecycleInbox;
+    // An unresolved identity remains stored until resolution or logoff.
+    bool preserveUnresolved = g_serviceLifecycleInbox.unresolvedLogonPending;
+    DWORD unresolvedSession = g_serviceLifecycleInbox.unresolvedLogonSessionId;
+    ServiceLifecycleTrigger unresolvedTrigger =
+        g_serviceLifecycleInbox.unresolvedLogonTrigger;
+    memset(&g_serviceLifecycleInbox, 0, sizeof(g_serviceLifecycleInbox));
+    if (preserveUnresolved) {
+        g_serviceLifecycleInbox.unresolvedLogonPending = true;
+        g_serviceLifecycleInbox.unresolvedLogonSessionId = unresolvedSession;
+        g_serviceLifecycleInbox.unresolvedLogonTrigger = unresolvedTrigger;
+    }
+    LeaveCriticalSection(&g_appLock);
+    if (configReadinessSignal) {
+        inbox.prerequisiteSignalPending = true;
+        StringCchCopyA(inbox.prerequisiteReason,
+            ARRAY_COUNT(inbox.prerequisiteReason),
+            "watched config directory changed");
+    }
+    if (dxgiAdapterReadinessSignal) {
+        inbox.prerequisiteSignalPending = true;
+        StringCchCopyA(inbox.prerequisiteReason,
+            ARRAY_COUNT(inbox.prerequisiteReason),
+            "DXGI user-mode adapter set changed");
+        debug_log("lifecycle DXGI readiness: adapter-set change signaled\n");
+    }
+
+    // Logs the suspend note and, after a resume, removes it before any
+    // automatic write below.
+    if (inbox.suspendDiagnosticPending || inbox.resumeDiagnosticPending)
+        service_session_note_sync(inbox.resumeDiagnosticPending ? "resume" : "suspend");
+    if (inbox.suspendDiagnosticPending) {
+        debug_log("lifecycle power: armed suspend generation=%llu event=0x%08lx\n",
+            (unsigned long long)inbox.suspendDiagnosticGeneration,
+            (unsigned long)inbox.suspendDiagnosticEventType);
+    }
+    if (inbox.resumeDiagnosticPending) {
+        debug_log("lifecycle power: resume generation=%llu event=0x%08lx wake=%d coalesced=%d\n",
+            (unsigned long long)inbox.resumeDiagnosticGeneration,
+            (unsigned long)inbox.resumeDiagnosticEventType,
+            inbox.resumeDiagnosticWake ? 1 : 0,
+            inbox.resumeDiagnosticCoalesced ? 1 : 0);
+    }
+
+    if (inbox.logoffPending &&
+        (!inbox.sessionEventPending ||
+         inbox.sessionEventType != WTS_SESSION_LOGOFF ||
+         inbox.sessionEventSessionId != inbox.logoffSessionId)) {
+        ServiceLifecycleIdentity identity = {};
+        service_logoff_identity_from_cached_state(
+            inbox.logoffSessionId, &identity);
+        service_lifecycle_worker_reduce_logoff(
+            &identity, inbox.logoffSessionId);
+    }
+    if (inbox.logonSessionEventPending &&
+        (!inbox.sessionEventPending ||
+         inbox.sessionEventType != WTS_SESSION_LOGON ||
+         inbox.sessionEventSessionId !=
+            inbox.logonSessionEventSessionId)) {
+        service_handle_session_change(WTS_SESSION_LOGON,
+            inbox.logonSessionEventSessionId);
+    }
+    if (inbox.sessionEventPending) {
+        service_handle_session_change(inbox.sessionEventType,
+            inbox.sessionEventSessionId);
+    }
+    if (inbox.taskHandoffPending) {
+        // The pipe server captured SID + authentication LUID from the
+        // authenticated task process before it exited. Queue that immutable
+        // identity even if Windows has not marked the session ACTIVE yet;
+        // final write authorization performs the active-session recheck.
+        service_lifecycle_worker_queue_logon(
+            &inbox.taskHandoffIdentity,
+            SERVICE_LIFECYCLE_TRIGGER_TASK_HANDOFF,
+            "authenticated scheduled-task handoff");
+    }
+    if (inbox.unresolvedLogonPending &&
+        (inbox.prerequisiteSignalPending || inbox.taskHandoffPending ||
+         inbox.sessionEventPending ||
+         inbox.logonSessionEventPending)) {
+        service_lifecycle_process_unresolved_logon(
+            inbox.unresolvedLogonSessionId,
+            inbox.unresolvedLogonTrigger,
+            "identity readiness signal");
+    }
+    if (inbox.devnodesChangedPending) {
+        debug_log("lifecycle PnP: global DEVNODES_CHANGED is a read-only re-enumeration cue; it cannot authorize recovery\n");
+    }
+    if (inbox.selectedGpuRemovalPending) {
+        bool shouldRecord = false;
+        lock_service_runtime();
+        bool hasIntent = g_serviceHasActiveDesired;
+        EnterCriticalSection(&g_appLock);
+        if (!g_app.deviceRemoved) {
+            g_app.deviceRemoved = true;
+            g_app.deviceRemoveTimeMs = GetTickCount64();
+            shouldRecord = true;
+        }
+        // A selected device can disappear while the service is merely
+        // running with no owned settings. Preserve diagnostic evidence,
+        // but do not create restore work (or a later lockout) without
+        // in-memory intent from a successful apply in this process.
+        if (hasIntent) {
+            ServiceLifecycleEvent event = {};
+            event.type = SERVICE_LIFECYCLE_EVENT_DRIVER_RECOVERY;
+            event.driverProofReady = false;
+            service_lifecycle_reduce_locked(&event);
+        }
+        LeaveCriticalSection(&g_appLock);
+        if (shouldRecord) {
+            record_driver_recovery();
+            debug_log("lifecycle PnP: corroborated selected-GPU removal; recovery evidence recorded\n");
+        }
+        unlock_service_runtime();
+    }
+    if (inbox.selectedGpuArrivalPending) {
+        lock_service_runtime();
+        EnterCriticalSection(&g_appLock);
+        const bool wasRemoved = g_app.deviceRemoved;
+        g_app.deviceRemoved = false;
+        const bool hasIntent = g_serviceHasActiveDesired;
+        const bool recoveryPending =
+            InterlockedExchangeAdd(&g_serviceReapplyInProgress, 0) != 0;
+        const ServiceSelectedGpuArrivalAction action =
+            service_selected_gpu_arrival_action(wasRemoved, hasIntent, recoveryPending);
+        g_app.pendingDeviceRecovery = action == SERVICE_GPU_ARRIVAL_RECOVER;
+        LeaveCriticalSection(&g_appLock);
+        const bool driverChanged = service_check_disk_version_on_device_arrival();
+        debug_log("lifecycle PnP: selected GPU %s (activeIntent=%d recoveryPending=%d driverChanged=%d) -> %s\n",
+            wasRemoved ? "re-arrived after a removal" : "restarted without a removal",
+            hasIntent ? 1 : 0, recoveryPending ? 1 : 0, driverChanged ? 1 : 0,
+            action == SERVICE_GPU_ARRIVAL_RECOVER ? "driver recovery (dominates standby)"
+                : action == SERVICE_GPU_ARRIVAL_ABANDON_EVIDENCE ? "nothing to restore"
+                : "readiness only");
+        if (action == SERVICE_GPU_ARRIVAL_RECOVER) {
+            launch_recovery_thread();
+        } else if (action == SERVICE_GPU_ARRIVAL_ABANDON_EVIDENCE) {
+            // The exact removal remains counted in the persisted ledger,
+            // but a later, distinct cycle must receive a new evidence key
+            // even though this cycle had nothing to restore and therefore
+            // needed no process restart.
+            service_abandon_current_recovery_evidence();
+        }
+        unlock_service_runtime();
+    }
+    if (inbox.prerequisiteSignalPending) {
+        debug_log("lifecycle prerequisite signal: %s\n",
+            inbox.prerequisiteReason[0]
+                ? inbox.prerequisiteReason : "unspecified");
+    }
+
+    // A directory notification is deliberately broad because the account
+    // config can be atomically replaced. Ignore activity for sibling files
+    // (most importantly our own debug log) after rearming the watch. Such
+    // activity is not a lifecycle readiness event and must not spin the
+    // pending-logon resolver.
+    bool shouldAttemptLifecycle = lifecycleWake || configReadinessSignal ||
+        dxgiAdapterReadinessSignal || configLockFree;
+    if (shouldAttemptLifecycle &&
+        InterlockedExchangeAdd(&g_serviceRestartRequested, 0) == 0 &&
+        InterlockedExchangeAdd(&g_serviceRestartPreparing, 0) == 0 &&
+        InterlockedExchangeAdd(&g_serviceExternalStopRequested, 0) == 0) {
+        // First: nothing automatic may be layered over state a crashed
+        // previous instance still owns.
+        service_lifecycle_attempt_ownership_handback();
+        service_lifecycle_attempt_logon();
+        service_lifecycle_attempt_standby_restore();
+        service_lifecycle_attempt_driver_restore();
+    } else if (shouldAttemptLifecycle) {
+        debug_log("lifecycle worker: process stop/restart committed; suppressing further hardware authorization\n");
+    }
+    if (!service_has_pending_logon_apply()) {
+        service_lifecycle_close_config_watches();
+        config_lock_waiter_close(&g_serviceBusyConfigLock);
+    }
+}
+
 static DWORD WINAPI service_lifecycle_thread_proc(void*) {
     service_runtime_lock_set_thread_role("lifecycle worker");
     SetEvent(g_serviceLifecycleReadyEvent);
@@ -97,183 +280,8 @@ static DWORD WINAPI service_lifecycle_thread_proc(void*) {
             break;
         }
 
-        ServiceLifecycleInbox inbox = {};
-        EnterCriticalSection(&g_appLock);
-        inbox = g_serviceLifecycleInbox;
-        // An unresolved identity remains stored until resolution or logoff.
-        bool preserveUnresolved = g_serviceLifecycleInbox.unresolvedLogonPending;
-        DWORD unresolvedSession = g_serviceLifecycleInbox.unresolvedLogonSessionId;
-        ServiceLifecycleTrigger unresolvedTrigger =
-            g_serviceLifecycleInbox.unresolvedLogonTrigger;
-        memset(&g_serviceLifecycleInbox, 0, sizeof(g_serviceLifecycleInbox));
-        if (preserveUnresolved) {
-            g_serviceLifecycleInbox.unresolvedLogonPending = true;
-            g_serviceLifecycleInbox.unresolvedLogonSessionId = unresolvedSession;
-            g_serviceLifecycleInbox.unresolvedLogonTrigger = unresolvedTrigger;
-        }
-        LeaveCriticalSection(&g_appLock);
-        if (configReadinessSignal) {
-            inbox.prerequisiteSignalPending = true;
-            StringCchCopyA(inbox.prerequisiteReason,
-                ARRAY_COUNT(inbox.prerequisiteReason),
-                "watched config directory changed");
-        }
-        if (dxgiAdapterReadinessSignal) {
-            inbox.prerequisiteSignalPending = true;
-            StringCchCopyA(inbox.prerequisiteReason,
-                ARRAY_COUNT(inbox.prerequisiteReason),
-                "DXGI user-mode adapter set changed");
-            debug_log("lifecycle DXGI readiness: adapter-set change signaled\n");
-        }
-
-        // Logs the suspend note and, after a resume, removes it before any
-        // automatic write below.
-        if (inbox.suspendDiagnosticPending || inbox.resumeDiagnosticPending)
-            service_session_note_sync(inbox.resumeDiagnosticPending ? "resume" : "suspend");
-        if (inbox.suspendDiagnosticPending) {
-            debug_log("lifecycle power: armed suspend generation=%llu event=0x%08lx\n",
-                (unsigned long long)inbox.suspendDiagnosticGeneration,
-                (unsigned long)inbox.suspendDiagnosticEventType);
-        }
-        if (inbox.resumeDiagnosticPending) {
-            debug_log("lifecycle power: resume generation=%llu event=0x%08lx wake=%d coalesced=%d\n",
-                (unsigned long long)inbox.resumeDiagnosticGeneration,
-                (unsigned long)inbox.resumeDiagnosticEventType,
-                inbox.resumeDiagnosticWake ? 1 : 0,
-                inbox.resumeDiagnosticCoalesced ? 1 : 0);
-        }
-
-        if (inbox.logoffPending &&
-            (!inbox.sessionEventPending ||
-             inbox.sessionEventType != WTS_SESSION_LOGOFF ||
-             inbox.sessionEventSessionId != inbox.logoffSessionId)) {
-            ServiceLifecycleIdentity identity = {};
-            service_logoff_identity_from_cached_state(
-                inbox.logoffSessionId, &identity);
-            service_lifecycle_worker_reduce_logoff(
-                &identity, inbox.logoffSessionId);
-        }
-        if (inbox.logonSessionEventPending &&
-            (!inbox.sessionEventPending ||
-             inbox.sessionEventType != WTS_SESSION_LOGON ||
-             inbox.sessionEventSessionId !=
-                inbox.logonSessionEventSessionId)) {
-            service_handle_session_change(WTS_SESSION_LOGON,
-                inbox.logonSessionEventSessionId);
-        }
-        if (inbox.sessionEventPending) {
-            service_handle_session_change(inbox.sessionEventType,
-                inbox.sessionEventSessionId);
-        }
-        if (inbox.taskHandoffPending) {
-            // The pipe server captured SID + authentication LUID from the
-            // authenticated task process before it exited. Queue that immutable
-            // identity even if Windows has not marked the session ACTIVE yet;
-            // final write authorization performs the active-session recheck.
-            service_lifecycle_worker_queue_logon(
-                &inbox.taskHandoffIdentity,
-                SERVICE_LIFECYCLE_TRIGGER_TASK_HANDOFF,
-                "authenticated scheduled-task handoff");
-        }
-        if (inbox.unresolvedLogonPending &&
-            (inbox.prerequisiteSignalPending || inbox.taskHandoffPending ||
-             inbox.sessionEventPending ||
-             inbox.logonSessionEventPending)) {
-            service_lifecycle_process_unresolved_logon(
-                inbox.unresolvedLogonSessionId,
-                inbox.unresolvedLogonTrigger,
-                "identity readiness signal");
-        }
-        if (inbox.devnodesChangedPending) {
-            debug_log("lifecycle PnP: global DEVNODES_CHANGED is a read-only re-enumeration cue; it cannot authorize recovery\n");
-        }
-        if (inbox.selectedGpuRemovalPending) {
-            bool shouldRecord = false;
-            lock_service_runtime();
-            bool hasIntent = g_serviceHasActiveDesired;
-            EnterCriticalSection(&g_appLock);
-            if (!g_app.deviceRemoved) {
-                g_app.deviceRemoved = true;
-                g_app.deviceRemoveTimeMs = GetTickCount64();
-                shouldRecord = true;
-            }
-            // A selected device can disappear while the service is merely
-            // running with no owned settings. Preserve diagnostic evidence,
-            // but do not create restore work (or a later lockout) without
-            // in-memory intent from a successful apply in this process.
-            if (hasIntent) {
-                ServiceLifecycleEvent event = {};
-                event.type = SERVICE_LIFECYCLE_EVENT_DRIVER_RECOVERY;
-                event.driverProofReady = false;
-                service_lifecycle_reduce_locked(&event);
-            }
-            LeaveCriticalSection(&g_appLock);
-            if (shouldRecord) {
-                record_driver_recovery();
-                debug_log("lifecycle PnP: corroborated selected-GPU removal; recovery evidence recorded\n");
-            }
-            unlock_service_runtime();
-        }
-        if (inbox.selectedGpuArrivalPending) {
-            lock_service_runtime();
-            EnterCriticalSection(&g_appLock);
-            const bool wasRemoved = g_app.deviceRemoved;
-            g_app.deviceRemoved = false;
-            const bool hasIntent = g_serviceHasActiveDesired;
-            const bool recoveryPending =
-                InterlockedExchangeAdd(&g_serviceReapplyInProgress, 0) != 0;
-            const ServiceSelectedGpuArrivalAction action =
-                service_selected_gpu_arrival_action(wasRemoved, hasIntent, recoveryPending);
-            g_app.pendingDeviceRecovery = action == SERVICE_GPU_ARRIVAL_RECOVER;
-            LeaveCriticalSection(&g_appLock);
-            const bool driverChanged = service_check_disk_version_on_device_arrival();
-            debug_log("lifecycle PnP: selected GPU %s (activeIntent=%d recoveryPending=%d driverChanged=%d) -> %s\n",
-                wasRemoved ? "re-arrived after a removal" : "restarted without a removal",
-                hasIntent ? 1 : 0, recoveryPending ? 1 : 0, driverChanged ? 1 : 0,
-                action == SERVICE_GPU_ARRIVAL_RECOVER ? "driver recovery (dominates standby)"
-                    : action == SERVICE_GPU_ARRIVAL_ABANDON_EVIDENCE ? "nothing to restore"
-                    : "readiness only");
-            if (action == SERVICE_GPU_ARRIVAL_RECOVER) {
-                launch_recovery_thread();
-            } else if (action == SERVICE_GPU_ARRIVAL_ABANDON_EVIDENCE) {
-                // The exact removal remains counted in the persisted ledger,
-                // but a later, distinct cycle must receive a new evidence key
-                // even though this cycle had nothing to restore and therefore
-                // needed no process restart.
-                service_abandon_current_recovery_evidence();
-            }
-            unlock_service_runtime();
-        }
-        if (inbox.prerequisiteSignalPending) {
-            debug_log("lifecycle prerequisite signal: %s\n",
-                inbox.prerequisiteReason[0]
-                    ? inbox.prerequisiteReason : "unspecified");
-        }
-
-        // A directory notification is deliberately broad because the account
-        // config can be atomically replaced. Ignore activity for sibling files
-        // (most importantly our own debug log) after rearming the watch. Such
-        // activity is not a lifecycle readiness event and must not spin the
-        // pending-logon resolver.
-        bool shouldAttemptLifecycle = lifecycleWake || configReadinessSignal ||
-            dxgiAdapterReadinessSignal || configLockFree;
-        if (shouldAttemptLifecycle &&
-            InterlockedExchangeAdd(&g_serviceRestartRequested, 0) == 0 &&
-            InterlockedExchangeAdd(&g_serviceRestartPreparing, 0) == 0 &&
-            InterlockedExchangeAdd(&g_serviceExternalStopRequested, 0) == 0) {
-            // First: nothing automatic may be layered over state a crashed
-            // previous instance still owns.
-            service_lifecycle_attempt_ownership_handback();
-            service_lifecycle_attempt_logon();
-            service_lifecycle_attempt_standby_restore();
-            service_lifecycle_attempt_driver_restore();
-        } else if (shouldAttemptLifecycle) {
-            debug_log("lifecycle worker: process stop/restart committed; suppressing further hardware authorization\n");
-        }
-        if (!service_has_pending_logon_apply()) {
-            service_lifecycle_close_config_watches();
-            config_lock_waiter_close(&g_serviceBusyConfigLock);
-        }
+        service_lifecycle_process_wake(lifecycleWake, configReadinessSignal,
+            dxgiAdapterReadinessSignal, configLockFree);
     }
 
     EnterCriticalSection(&g_appLock);

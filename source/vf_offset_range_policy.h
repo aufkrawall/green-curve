@@ -182,6 +182,22 @@ static inline bool vf_offset_zero_readback_is_benign(int target, int actual,
     return target > 0 && actual == 0 && liveKHz > 0 && liveKHz < operatingMinKHz;
 }
 
+// Whether a benign zero readback proves that the driver refuses that point.
+// A write the driver accepted and then dropped leaves the same zero on every
+// point, so at least one written point has to have moved (in this pass or an
+// earlier one).  A write of such points alone cannot show that; it is accepted
+// once repeating it (`repeated`) changed nothing either.
+static inline bool vf_zero_readbacks_prove_refusal(const bool* written, const bool* converged,
+        const bool* benignZero, int count, bool repeated, bool* landedEver) {
+    bool othersPending = false;
+    for (int i = 0; i < count; ++i) {
+        if (!written[i]) continue;
+        if (converged[i]) *landedEver = true;
+        else if (!benignZero[i]) othersPending = true;
+    }
+    return *landedEver || (!othersPending && repeated);
+}
+
 // Clamp to the exact endpoints, reporting whether the value was altered.
 //
 // The reporting half is not decoration.  The old clamp_freq_delta_khz()

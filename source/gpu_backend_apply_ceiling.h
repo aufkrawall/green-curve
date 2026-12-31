@@ -190,6 +190,7 @@ struct ApplyClockCeilingGuard {
                 apply_clock_ceiling_reason_name(plan.reason),
                 apply_clock_ceiling_arm_result_name(armResult));
             log_unprotected_if_proceeding();
+            if (armResult == APPLY_CEILING_ARM_REFUSED) undo_refused_arm();
             return armResult;
         }
         debug_log("apply ceiling: open-ended clamp refused (%s); retrying symmetric\n",
@@ -225,7 +226,21 @@ struct ApplyClockCeilingGuard {
                                     " any clock write"
                                   : "REQUIRED but unavailable on this GPU"));
         log_unprotected_if_proceeding();
+        if (armResult == APPLY_CEILING_ARM_REFUSED) undo_refused_arm();
         return armResult;
+    }
+
+    // A driver can set the clamp and still report an error.  The transition then
+    // stops with "nothing was changed", so write back what was there before: the
+    // hard lock this service owns, or no limit.
+    void undo_refused_arm() {
+        const bool ownsPin = g_app.appliedLockMode == LOCK_MODE_HARD && g_app.appliedLockFreq > 0;
+        char detail[128] = {};
+        const bool ok = ownsPin
+            ? nvml_set_gpu_locked_clocks(g_app.appliedLockFreq, g_app.appliedLockFreq, detail, sizeof(detail))
+            : nvml_reset_gpu_locked_clocks(detail, sizeof(detail));
+        debug_log("apply ceiling: refused clamp undone ok=%d restored=%s mhz=%u detail=%s\n", ok ? 1 : 0,
+            ownsPin ? "hard lock" : "no limit", ownsPin ? g_app.appliedLockFreq : 0u, detail[0] ? detail : "none");
     }
 
     // One line, at the only two places it can be true, so an unprotected

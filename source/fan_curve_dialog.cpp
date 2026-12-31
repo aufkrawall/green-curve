@@ -774,18 +774,17 @@ static void open_fan_curve_dialog() {
 
     RECT ownerRect = {};
     GetWindowRect(g_app.hMainWnd, &ownerRect);
-    SIZE defaultSize = fan_curve_dialog_default_size();
-    int width = defaultSize.cx;
-    int height = defaultSize.cy;
-    int x = ownerRect.left + ((ownerRect.right - ownerRect.left) - width) / 2;
-    int y = ownerRect.top + dp(40);
+    const SIZE size = fan_curve_dialog_default_size();
+    // Keep OK and Close on screen when the main window sits low.
+    const int x = ownerRect.left + ((ownerRect.right - ownerRect.left) - (int)size.cx) / 2, y = ownerRect.top + dp(40);
+    const RECT place = clamp_window_rect_to_work_area({x, y, x + size.cx, y + size.cy}, main_window_work_area(g_app.hMainWnd));
 
     g_fanCurveDialog.hwnd = CreateWindowExA(
         WS_EX_DLGMODALFRAME,
         wc.lpszClassName,
         "Custom Fan Curve",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME,
-        x, y, width, height,
+        place.left, place.top, place.right - place.left, place.bottom - place.top,
         g_app.hMainWnd, nullptr, g_app.hInst, nullptr);
 
     if (!g_fanCurveDialog.hwnd) {

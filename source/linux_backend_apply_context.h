@@ -150,6 +150,36 @@ static bool linux_apply_rebuild_curve_targets(LinuxApplyTransactionContext* cont
     return true;
 }
 
+// The flat floor at the low end is measured again after a daemon restart, and
+// then a raised curve can show a longer one.  Points in it are not the user's to
+// set, but an offset found there that is exactly the outgoing one is our own.
+static int linux_vf_add_own_floor_offsets(const LinuxGpuState* g, const DesiredSettings* previous, bool* mask) {
+    if (!previous || !previous->hasGpuOffset || previous->gpuOffsetMHz == 0) return 0;
+    int added = 0;
+    for (int i = 0; i < g->vfFloor.floor.floorEnd && i < VF_NUM_POINTS; ++i) {
+        if (mask[i] || !g->curve[i].freq_kHz || g->freqOffsets[i] != previous->gpuOffsetMHz * 1000) continue;
+        mask[i] = true;
+        ++added;
+    }
+    if (added) lb_log("apply: %d low VF point(s) still carry the outgoing %+d MHz offset; clearing them\n",
+                      added, previous->gpuOffsetMHz);
+    return added;
+}
+
+// After a failed Apply nobody knows which points carry its offsets, and the
+// saved intent does not name them.  Settings that replace everything clear them all.
+static int linux_vf_add_points_in_doubt(const LinuxGpuState* g, bool* mask) {
+    if (!g->curveInDoubt) return 0;
+    int added = 0;
+    for (int i = 0; i < VF_NUM_POINTS; ++i) {
+        if (mask[i] || !g->curve[i].freq_kHz || g->freqOffsets[i] == 0) continue;
+        mask[i] = true;
+        ++added;
+    }
+    if (added) lb_log("apply: %d VF point(s) left by a failed Apply; clearing them\n", added);
+    return added;
+}
+
 // Legacy full reset uses every populated point. Scoped preparation receives
 // the already planned write set, including points released by the old profile.
 // A fresh sample measures the curve after the selected offsets settle.

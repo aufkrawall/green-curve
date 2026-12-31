@@ -260,7 +260,7 @@ static void handle_request(LinuxGpuController& ctl, const ServiceRequest* wireRe
             daemon_fan_reconcile_driver_auto(ctl, "before an explicit Apply");
             const bool hadPrevious = daemon_active_intent_on_served(ctl);
             const bool wasUncertain = ctl.stateUncertain;
-            const gc_u32 unverifiedBefore = linux_daemon_unverified_domains(ctl);
+            gc_u32 unverifiedBefore = linux_daemon_unverified_domains(ctl);
             const bool fanHoldBefore = linux_daemon_fan_in_emergency_hold(ctl);
             DesiredSettings previousDesired = hadPrevious ? ctl.activeDesired : DesiredSettings{};
             GpuAdapterInfo previousTarget = hadPrevious ? ctl.activeTarget : GpuAdapterInfo{};
@@ -273,6 +273,7 @@ static void handle_request(LinuxGpuController& ctl, const ServiceRequest* wireRe
             DesiredSettings basis = {};
             const DesiredSettings* effectivePrevious = linux_daemon_apply_basis(ctl, fanHoldBefore,
                 hadPrevious, &previousDesired, journal, &basis);
+            if (!hadPrevious) unverifiedBefore |= linux_daemon_contradicted_basis_domains(ctl, effectivePrevious);
             daemon_adopt_journal_memory_surfaces(ctl, journal);
             DesiredSettings committedDesired{}, hardware{};
             if (!daemon_prepare_explicit_apply_ownership(ctl, req, effectivePrevious, &d, &committedDesired, &hardware, resp)) break;
@@ -310,6 +311,8 @@ static void handle_request(LinuxGpuController& ctl, const ServiceRequest* wireRe
                 break;
             }
             LinuxApplyCeilingTransaction ceiling = {};
+            ctl.gpu.curveInDoubt = wasUncertain && (unverifiedBefore &
+                (SERVICE_MUTATION_DOMAIN_GPU_OFFSET | SERVICE_MUTATION_DOMAIN_VF_CURVE | SERVICE_MUTATION_DOMAIN_LOCK)) != 0;
             LinuxMutationResult mutation = linux_backend_apply(&ctl.gpu, ceiling, &d,
                 effectivePrevious, &committedDesired, resp->message, sizeof(resp->message), &before);
             const bool hasOwned = service_scoped_has_owned_intent(committedDesired);
@@ -566,6 +569,40 @@ static void log_peer(int connFd, DaemonPeerLog* peers, unsigned long long nowMs)
 #include "linux_daemon_serve.h"
 #include "linux_daemon_boot.h"
 
+// Everything a starting daemon does between opening the GPU and starting its fan
+// worker.  The headless simulation starts its daemon through it too.
+static void daemon_load_state_at_start(LinuxGpuController& ctl) {
+    char err[256] = {};
+    LinuxDaemonOperationRecord operation = {};
+    if (linux_daemon_operation_load(GC_DAEMON_OPERATION_FILE, &operation,
+            err, sizeof(err))) {
+        gc_u32 restoredState = operation.state == SERVICE_OPERATION_IN_PROGRESS
+            ? SERVICE_OPERATION_OUTCOME_UNKNOWN : operation.state;
+        service_operation_restore(&ctl.operationTracker, operation.operationId,
+            restoredState, operation.responseStatus, operation.outcomeSeverity,
+            restoredState == SERVICE_OPERATION_OUTCOME_UNKNOWN
+                ? "operation outcome became uncertain across daemon restart"
+                : operation.message);
+    }
+
+    load_auto_restore_guard_at_boot(ctl);
+    // After the guard load (a pause latches it), before any startup write: a
+    // previous boot that ended with settings applied pauses automatic restore
+    // instead of replaying them (linux_boot_end_policy.h).
+    daemon_boot_end_check_at_start(ctl);
+    // After the guard load (a give-up latches it), before any startup write
+    // and before the fan worker exists: a previous daemon in this boot that
+    // died with the fan under manual control gets it handed back to the
+    // driver, at most twice (linux_fan_ownership.h).
+    daemon_fan_ownership_handback_at_start(ctl);
+    load_startup_policy_at_boot(ctl);
+
+    daemon_apply_boot_policy(ctl);
+    // Before the fan worker exists: a lockout opens the standby window only
+    // after a suspend this daemon lived through.
+    daemon_standby_window_close(ctl, "daemon start");
+}
+
 static int daemon_run_owned(const char* configPath) {
     // The only place the controller is named. Static storage: it is large and
     // outlives the fan worker, which is joined before this returns.
@@ -613,34 +650,7 @@ static int daemon_run_owned(const char* configPath) {
         dlog("daemon: GPU backend init failed: %s (serving telemetry-less)\n", err);
     }
 
-    LinuxDaemonOperationRecord operation = {};
-    if (linux_daemon_operation_load(GC_DAEMON_OPERATION_FILE, &operation,
-            err, sizeof(err))) {
-        gc_u32 restoredState = operation.state == SERVICE_OPERATION_IN_PROGRESS
-            ? SERVICE_OPERATION_OUTCOME_UNKNOWN : operation.state;
-        service_operation_restore(&ctl.operationTracker, operation.operationId,
-            restoredState, operation.responseStatus, operation.outcomeSeverity,
-            restoredState == SERVICE_OPERATION_OUTCOME_UNKNOWN
-                ? "operation outcome became uncertain across daemon restart"
-                : operation.message);
-    }
-
-    load_auto_restore_guard_at_boot(ctl);
-    // After the guard load (a pause latches it), before any startup write: a
-    // previous boot that ended with settings applied pauses automatic restore
-    // instead of replaying them (linux_boot_end_policy.h).
-    daemon_boot_end_check_at_start(ctl);
-    // After the guard load (a give-up latches it), before any startup write
-    // and before the fan worker exists: a previous daemon in this boot that
-    // died with the fan under manual control gets it handed back to the
-    // driver, at most twice (linux_fan_ownership.h).
-    daemon_fan_ownership_handback_at_start(ctl);
-    load_startup_policy_at_boot(ctl);
-
-    daemon_apply_boot_policy(ctl);
-    // Before the fan worker exists: a lockout opens the standby window only
-    // after a suspend this daemon lived through.
-    daemon_standby_window_close(ctl, "daemon start");
+    daemon_load_state_at_start(ctl);
 
     pl_thread fanThread;
     const bool workerStarted = pl_thread_start(&fanThread, fan_reassert_thread, &ctl);

@@ -198,7 +198,7 @@ def _check_session_note(ctx, require_order, handback_cpp, startup):
         'service_session_note_sync("marker discarded at startup");',
         "the note is removed only after the marker it explains")
     ctx.require_order_in_operation(_p(ctx, "main_service_logon_coordinator.cpp"),
-        "static DWORD WINAPI service_lifecycle_thread_proc(void*)",
+        "static void service_lifecycle_process_wake(",
         "service_session_note_sync(inbox.resumeDiagnosticPending", "service_lifecycle_attempt_standby_restore();",
         "a resume removes the note before anything is applied again")
 
@@ -306,9 +306,12 @@ def _check_service_private_locks(ctx, require_text, require_order):
              "WaitForMultipleObjects(waitCount, waits, FALSE, INFINITE)"),
             ("wait == WAIT_ABANDONED_0 + configLockWait", "config_lock_waiter_release(&g_serviceBusyConfigLock);"),
             ("config_lock_waiter_release(&g_serviceBusyConfigLock);",
-             "dxgiAdapterReadinessSignal || configLockFree;")):
+             "dxgiAdapterReadinessSignal, configLockFree);")):
         ctx.require_order_in_operation(worker_cpp, worker, first, second,
             "the worker retries a logon attempt when the busy config lock is free")
+    ctx.require_order_in_operation(worker_cpp, "static void service_lifecycle_process_wake(",
+        "dxgiAdapterReadinessSignal || configLockFree;", "service_lifecycle_attempt_logon();",
+        "a free config lock counts as a reason to try the logon again")
 
     # The service never writes a user's config.ini: its own records about the
     # GPU live in its data folder (gpu_record_store_policy.h, 15117-15118).

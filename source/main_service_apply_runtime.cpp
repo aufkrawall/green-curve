@@ -165,6 +165,23 @@ static bool service_apply_desired_settings(const DesiredSettings* desired, bool 
         set_last_apply_phase("service apply: ownership handback failed");
         return false;
     }
+    // The owned settings below follow the request itself; only the write differs.
+    const DesiredSettings* hardwareRequest = desired;
+    DesiredSettings legacyHardware = {};
+    if ((g_serviceCurveInDoubt || (g_serviceHasActiveDesired && desired->applicationScope == DESIRED_SCOPE_LEGACY)) &&
+        !desired->resetOcBeforeApply && desired_updates_curve_or_gpu_offset_state(desired) &&
+        nvapi_read_curve() && nvapi_read_offsets()) {
+        vf_floor_binding_update(&g_app.vfFloorBinding, g_app.curve, g_app.freqOffsets, VF_NUM_POINTS, 0);
+        legacyHardware = *desired;
+        const int released = service_release_dropped_points(
+            g_serviceHasActiveDesired ? &g_serviceActiveDesired : nullptr, *desired, !replaceActiveIntent,
+            g_app.curve, g_app.vfFloorBinding.floor, vf_curve_global_gpu_offset_supported(), &legacyHardware,
+            g_serviceCurveInDoubt ? g_app.freqOffsets : nullptr);
+        if (released) {
+            debug_log("service apply: %d own curve point(s) the request leaves out are released on the GPU\n", released);
+            hardwareRequest = &legacyHardware;
+        }
+    }
     int requestedCurvePoints = 0;
     if (desired) {
         for (int ci = 0; ci < VF_NUM_POINTS; ci++) {
@@ -196,10 +213,14 @@ static bool service_apply_desired_settings(const DesiredSettings* desired, bool 
         (g_serviceActiveDesired.lockMode == LOCK_MODE_FLATTEN ||
          g_serviceActiveDesired.lockMode == LOCK_MODE_HARD);
     const int outgoingOwnedFlattenCi = outgoingOwnedLock ? g_serviceActiveDesired.lockCi : -1;
-    bool ok = apply_desired_settings_service(desired, interactive,
+    bool ok = apply_desired_settings_service(hardwareRequest, interactive,
         result, resultSize, &hardwareWriteAttempted, &backendSeverity,
         scopedPlan.releasesCurveCeiling, outgoingOwnedFlatten, outgoingOwnedFlattenCi);
     if (writeAttemptedOut) *writeAttemptedOut = hardwareWriteAttempted;
+    if (!ok) g_serviceCurveInDoubt |= hardwareWriteAttempted;
+    else if (desired->resetOcBeforeApply ||
+             desired_application_scope_kind(desired->applicationScope) == DESIRED_SCOPE_REPLACE_PROFILE)
+        g_serviceCurveInDoubt = false;
     if (outcomeSeverityOut) *outcomeSeverityOut = backendSeverity;
     if (ok) {
         set_last_apply_phase("service apply: capture authoritative state");
@@ -286,7 +307,11 @@ static bool service_apply_desired_settings(const DesiredSettings* desired, bool 
         g_serviceActiveDesired = mergedActiveDesired;
         g_serviceActiveDesiredGpu = nextActiveGpu;
         g_serviceHasActiveDesired = nextHasActiveDesired;
+        const bool lockMarkersRestored = service_restore_owned_lock_markers(&g_app, mergedActiveDesired);
         LeaveCriticalSection(&g_appLock);
+        if (lockMarkersRestored)
+            debug_log("service apply: lock markers name the retained lock again ci=%d mhz=%u mode=%d\n",
+                mergedActiveDesired.lockCi, mergedActiveDesired.lockMHz, (int)mergedActiveDesired.lockMode);
         if (!nextHasActiveDesired && !service_ownership_marker_clear("scoped intent fully released")) {
             set_message(result, resultSize, "Settings were released, but the ownership record could not be retired");
             if (outcomeSeverityOut) *outcomeSeverityOut = SERVICE_OUTCOME_SEVERITY_ERROR;
@@ -613,6 +638,14 @@ static bool service_reset_all(char* result, size_t resultSize,
                 recovery.restrictionReleased = true;
                 g_app.transitionClockCapActive = false;
                 debug_log("service_reset_all: resetGpuLockedClocks ok\n");
+            } else if (r == NVML_ERROR_NOT_SUPPORTED && apply_clock_control_proven_absent(true,
+                           g_app.transitionClockCapActive,
+                           g_app.lockMode == LOCK_MODE_HARD || g_app.appliedLockMode == LOCK_MODE_HARD)) {
+                // The driver has no such control, so a flat curve is all that
+                // could have been applied, and the curve reset undid it.
+                recovery.restrictionReleased = true;
+                debug_log("service_reset_all: resetGpuLockedClocks not supported by this GPU;"
+                          " lockMode=%s needs no release\n", lock_mode_name(g_app.lockMode));
             } else if (restrictionMayExist) {
                 // Green Curve believes a restriction was active, so a refused
                 // release is a real failure of this Reset, not a no-op on a
@@ -712,6 +745,8 @@ static bool service_reset_all(char* result, size_t resultSize,
     }
     // (active-desired intent was cleared above, before refresh_global_state, so the
     // post-reset lock/fan derivation and control-state snapshot reflect true stock)
+    // A Reset that failed half way leaves offsets behind that no setting names.
+    g_serviceCurveInDoubt = failCount != 0;
     if (failCount == 0) {
         g_app.appliedGpuOffsetMHz = 0;
         g_app.appliedGpuOffsetExcludeLowCount = 0;

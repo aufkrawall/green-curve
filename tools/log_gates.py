@@ -401,9 +401,9 @@ def check_runtime_lock_holder(ctx, require_text, require_order_in_operation):
     require_text(_p(ctx, "main_service_pipe_switch.cpp"),
                  "service_runtime_lock_role_for_command((unsigned int)request->command)",
                  "a pipe request names its command as the runtime lock holder")
-    host = _read(_p(ctx, "main_service_host.cpp"))
+    host = _read(_p(ctx, "main_service_host_passes.h"))
     if host.count("(runtime lock holder: %s)") != 2 or host.count("runtime lock holder: %s)") < 3:
-        _fail("main_service_host.cpp: the wedge watchdog lines name the runtime lock holder")
+        _fail("main_service_host_passes.h: the wedge watchdog lines name the runtime lock holder")
 
 
 def check_poisoned_runtime_exit_drains_log(ctx, require_order_in_operation):

@@ -10,10 +10,12 @@
 
 #include "gui_auto_restore_notice.h"
 #include "fan_fault_notice_policy.h"
+#include "fan_heat_notice_policy.h"
 
 // Window thread only.  A notice composed before the tray icon exists waits for
 // it, like the automatic-restore balloon.
 static GcFanFaultObserver g_guiFanFaultObserver = {};
+static GcFanHeatObserver g_guiFanHeatObserver = {};
 static bool g_guiFanFaultBalloonPending = false;
 static char g_guiFanFaultBalloonTitle[64] = {};
 static char g_guiFanFaultBalloonBody[256] = {};
@@ -56,6 +58,27 @@ static void gui_announce_fan_fault() {
     } else if (fault->kind == SERVICE_FAN_FAULT_NONE) {
         // Cleared by an Apply or Reset: a balloon still waiting is no longer true.
         g_guiFanFaultBalloonPending = false;
+    }
+    // Critically hot while the user's own setting holds the fan down.  The
+    // setting stays; saying so is the point (fan_heat_notice_policy.h).
+    GcFanHeatInput heat = {};
+    heat.temperatureValid = g_app.gpuTemperatureValid;
+    heat.temperatureC = g_app.gpuTemperatureC;
+    heat.fanMode = g_app.activeFanMode;
+    heat.faultPublished = fault->kind != SERVICE_FAN_FAULT_NONE;
+    heat.fanCount = g_app.fanCount;
+    heat.fanMaxPct = g_app.fanMaxPct;
+    heat.targetPercent = g_app.fanTargetPercent;
+    if (gc_fan_heat_observe(&g_guiFanHeatObserver, heat)) {
+        char status[256] = {};
+        gc_fan_heat_compose(heat, status, sizeof(status),
+            g_guiFanFaultBalloonTitle, sizeof(g_guiFanFaultBalloonTitle),
+            g_guiFanFaultBalloonBody, sizeof(g_guiFanFaultBalloonBody));
+        debug_log("GUI: fan heat notice (temp=%d mode=%d lowest=%d%% tray=%d)\n",
+            heat.temperatureC, heat.fanMode, gc_fan_heat_limited_percent(heat),
+            g_app.trayIconAdded ? 1 : 0);
+        set_profile_status_text("%s", status);
+        g_guiFanFaultBalloonPending = true;
     }
     gui_fan_fault_flush_balloon();
 }

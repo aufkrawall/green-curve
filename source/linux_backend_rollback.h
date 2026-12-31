@@ -13,6 +13,36 @@
 
 #include "linux_vf_rollback_mask_policy.h"
 
+// The scalar offset adds to the VF offsets, so restoring a higher scalar while
+// the failed request's VF offsets are still there would run points faster than
+// either setting.  Take down whatever lies above the snapshot first; the full
+// restore below writes and verifies the rest.  False: raised points are still
+// there, so the scalar offset must not go up.
+static bool linux_rollback_lower_vf_first(LinuxGpuState* g, const LinuxHardwareSnapshot* snapshot) {
+    if (!snapshot->curveValid || !linux_rollback_refresh_vf(g)) return true;
+    bool editable[VF_NUM_POINTS] = {}, exact[VF_NUM_POINTS] = {}, lower[VF_NUM_POINTS] = {};
+    (void)linux_vf_rollback_masks(g->curve, g->vfMask, snapshot->curveMask, snapshot->curveOffsetsHz,
+        snapshot->curveOffsetsExact, editable, exact);
+    int points = 0;
+    for (int i = 0; i < VF_NUM_POINTS; ++i) {
+        lower[i] = editable[i] && g->freqOffsets[i] > snapshot->curveOffsets[i];
+        points += lower[i] ? 1 : 0;
+        exact[i] = exact[i] && lower[i];
+    }
+    if (!points) return true;
+    bool ok = false;
+    for (int round = 0; !ok && round < 2; ++round)
+        ok = apply_curve_offsets_verified(g, snapshot->curveOffsets, lower, 25,
+            snapshot->curveOffsetsExact ? snapshot->curveOffsetsHz : nullptr,
+            snapshot->curveOffsetsExact ? exact : nullptr);
+    lb_log("rollback: lowered %d VF point(s) before the scalar offset is restored: %s\n", points, ok ? "ok" : "incomplete");
+    if (ok) return true;
+    const NvmlClockOffsetReadback live = nvml_read_clock_offset(g, NVML_CLOCK_GRAPHICS);
+    const bool rises = !snapshot->gpuOffsetValid || !live.offsetValid || snapshot->gpuOffsetMHz > live.offsetMHz;
+    if (rises) lb_log("rollback: raised VF points could not be taken down; the scalar offset stays as it is\n");
+    return !rises;
+}
+
 bool linux_backend_restore_snapshot(LinuxGpuState* g, LinuxApplyCeilingTransaction& t,
                                     const LinuxHardwareSnapshot* snapshot,
                                     unsigned int phaseMask, char* err, size_t errSize) {
@@ -37,6 +67,16 @@ bool linux_backend_restore_snapshot(LinuxGpuState* g, LinuxApplyCeilingTransacti
         (t.armResult == APPLY_CEILING_ARM_UNSUPPORTED ||
          t.armResult == APPLY_CEILING_ARM_UNAVAILABLE))
         return true;
+    // Nothing but the refused clamp was tried.  The driver may have set it all the
+    // same, so the lock the daemon owns is written again; that undoes everything.
+    if (phaseMask == LINUX_MUTATION_LOCK_CEILING && !t.armed && t.outgoingHadHardPin &&
+        t.armResult == APPLY_CEILING_ARM_REFUSED && t.outgoingCeilingMHz > 0 &&
+        !g->retainedTransitionCeilingMHz && g->nvml.setGpuLockedClocks) {
+        const auto restored = g->nvml.setGpuLockedClocks(g->nvmlDevice, t.outgoingCeilingMHz, t.outgoingCeilingMHz);
+        lb_log("rollback: hard lock at %u MHz written again after a refused clamp (nvml=%d)\n",
+               t.outgoingCeilingMHz, (int)restored);
+        if (restored == NVML_SUCCESS) return true;
+    }
     const bool noClockControl = linux_clock_control_proven_absent(g, t);
     if (phaseMask & (LINUX_MUTATION_RESET_BASELINE | LINUX_MUTATION_GPU_OFFSET)) {
         g->graphicsRecovery.covered |= g->graphicsRecovery.attempted;
@@ -74,7 +114,10 @@ bool linux_backend_restore_snapshot(LinuxGpuState* g, LinuxApplyCeilingTransacti
     }
     bool ok = true;
     bool baseline = (phaseMask & LINUX_MUTATION_RESET_BASELINE) != 0;
-    if ((baseline || (phaseMask & LINUX_MUTATION_GPU_OFFSET)) && g->graphicsRecovery.attempted) {
+    if ((baseline || ((phaseMask & LINUX_MUTATION_GPU_OFFSET) && (phaseMask & LINUX_MUTATION_CURVE))) &&
+        !linux_rollback_lower_vf_first(g, snapshot)) {
+        ok = false;
+    } else if ((baseline || (phaseMask & LINUX_MUTATION_GPU_OFFSET)) && g->graphicsRecovery.attempted) {
         ok &= graphics_scalar_restore(g->graphicsRecovery, snapshot->graphicsPreimage,
             [&](gc_u32 surface, int value) { return nvml_set_clock_offset(g, NVML_CLOCK_GRAPHICS, value, surface); },
             [&](gc_u32 surface, int value) { return linux_named_graphics_matches(g, surface, value); });

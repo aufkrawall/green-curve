@@ -40,107 +40,54 @@ jobs:
       - name: Scan the complete history for secrets
         run: python3 tools/secret_scan.py
 
+  # Several jobs instead of one: together these checks take about 45 minutes, and
+  # a failure in the first must not hide what the others would have found.
   windows:
     runs-on: windows-2025-vs2026
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
-      - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
-        with:
-          python-version: '3.12.10'
-      # The toolchains are ~190 MB of llvm-mingw plus Zig, redownloaded on every
-      # job otherwise. build.py verifies every binary in the cached release
-      # toolchains against the pinned digests. The separate upstream LLVM
-      # archive is verified before extraction on every run.
-      - name: Cache toolchains
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: |
-            llvm-mingw
-            zig
-            seven-zip
-            build-tmp/ci-msvc-llvm/LLVM-22.1.8-win64.exe
-          key: toolchain-windows-${{ hashFiles('build.py', 'compilers/*/manifest.json', '.github/workflows/ci.yml') }}
-          restore-keys: toolchain-windows-
-      - name: Provision LLVM for the Visual Studio 2026 STL
-        shell: pwsh
-        run: |
-          $archive = 'build-tmp/ci-msvc-llvm/LLVM-22.1.8-win64.exe'
-          if (-not (Test-Path -LiteralPath $archive)) {
-            New-Item -ItemType Directory -Force -Path (Split-Path $archive) | Out-Null
-            curl.exe --fail --location --retry 3 --silent --show-error --output $archive `
-              'https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.8/LLVM-22.1.8-win64.exe'
-            if ($LASTEXITCODE -ne 0) { throw 'LLVM download failed' }
-          }
-          $expected = '16e5709785fef73c854646241c4a92c5cd574318d1b33c63330dd7721903e55c'
-          $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
-          if ($actual -ne $expected) { throw "LLVM archive SHA-256 mismatch: $actual" }
-
-          # Extract the upstream NSIS archive with full 7-Zip from the runner image.
-          $root = Join-Path $env:RUNNER_TEMP 'greencurve-msvc-llvm'
-          $sevenZip = Join-Path $env:ProgramFiles '7-Zip\7z.exe'
-          & $sevenZip x $archive "-o$root" -y 'bin\clang-cl.exe' 'bin\lld-link.exe' 'bin\llvm-pdbutil.exe' 'lib\clang' | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw 'LLVM extraction failed' }
-          "GREENCURVE_MSVC_LLVM_BIN=$(Join-Path $root 'bin')" >> $env:GITHUB_ENV
-      - name: Verify the pinned toolchain
-        run: python build.py --verify-toolchain
-      # Keep these as separate steps: PowerShell otherwise returns only the
-      # final native command's status and can hide a failed test behind a
-      # successful check build. --test already enables UBSan by default.
+      - name: Set up the Windows toolchain
+        uses: ./.github/actions/windows-toolchain
+      # --test already enables UBSan by default.  One native command per step:
+      # PowerShell returns only the last one's status.
       - name: Test with UndefinedBehaviorSanitizer
         run: python build.py --test
+
+  windows-asan:
+    runs-on: windows-2025-vs2026
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up the Windows toolchain
+        uses: ./.github/actions/windows-toolchain
+      - name: Build with AddressSanitizer
+        run: python build.py --test --asan
+
+  windows-simulation:
+    runs-on: windows-2025-vs2026
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up the Windows toolchain
+        uses: ./.github/actions/windows-toolchain
       - name: Simulation comparator and mutation self-tests
+        shell: bash
         run: |
+          set -eu
           python tools/sim_differential_compare.py --self-test
           python tools/sim_mutation_check.py --self-test
       - name: Run integrated production-path fuzzer corpus (Windows)
-        shell: pwsh
-        run: |
-          $ver = (Get-Content -Raw VERSION).Trim()
-          $out = "build-tmp/ci_ifuzz_win.exe"
-          New-Item -ItemType Directory -Force -Path build-tmp | Out-Null
-          $srcs = @(
-            "tests/integrated_sim_fuzz.cpp", "source/app_shared.cpp", "source/config_utils.cpp",
-            "source/config_text_utils.cpp", "source/fan_curve.cpp", "source/ssp_glue.cpp",
-            "source/process_hardening.cpp", "source/service_acl.cpp", "source/service_path_chain.cpp",
-            "source/service_acl_handle.cpp", "source/service_install_location.cpp",
-            "source/service_acl_claim.cpp", "source/platform_win32.cpp", "source/vf_backends.cpp"
-          )
-          $libs = @(
-            "-luser32","-lgdi32","-ladvapi32","-lshell32","-lole32","-lwtsapi32","-luserenv",
-            "-luuid","-ldbghelp","-lversion","-lcomctl32","-lsetupapi","-lcfgmgr32","-lbcrypt","-lwinhttp"
-          )
-          & llvm-mingw/bin/clang++.exe -std=c++17 -O1 -DNDEBUG -DGREEN_CURVE_SERVICE_BINARY=1 "-DAPP_VERSION=`"$ver`"" -DAPP_BUILD_NUMBER=1 -fno-exceptions -fno-rtti -Isource -Itests -o $out $srcs $libs
-          if ($LASTEXITCODE -ne 0) { throw "Windows integrated_sim_fuzz compile failed" }
-          $env:PATH = (Resolve-Path "llvm-mingw/bin").Path + ";" + $env:PATH
-          & $out --count 64
-          if ($LASTEXITCODE -ne 0) { throw "Windows integrated_sim_fuzz failed" }
-          & $out --count 96 --extended
-          if ($LASTEXITCODE -ne 0) { throw "Windows integrated_sim_fuzz (extended operations) failed" }
+        run: python tools/sim_build.py integrated_sim_fuzz -- --count 64 -- --count 96 --extended -- --wide --count 64
       - name: Capture Windows differential summary
-        shell: pwsh
+        shell: bash
         run: |
-          $ver = (Get-Content -Raw VERSION).Trim()
-          $out = "build-tmp/ci_diff_win.exe"
-          $srcs = @(
-            "tests/windows_full_sim_fixture.cpp", "source/app_shared.cpp", "source/config_utils.cpp",
-            "source/config_text_utils.cpp", "source/fan_curve.cpp", "source/ssp_glue.cpp",
-            "source/process_hardening.cpp", "source/service_acl.cpp", "source/service_path_chain.cpp",
-            "source/service_acl_handle.cpp", "source/service_install_location.cpp",
-            "source/service_acl_claim.cpp", "source/platform_win32.cpp", "source/vf_backends.cpp"
-          )
-          $libs = @(
-            "-luser32","-lgdi32","-ladvapi32","-lshell32","-lole32","-lwtsapi32","-luserenv",
-            "-luuid","-ldbghelp","-lversion","-lcomctl32","-lsetupapi","-lcfgmgr32","-lbcrypt","-lwinhttp"
-          )
-          & llvm-mingw/bin/clang++.exe -std=c++17 -O1 -DNDEBUG -DGREEN_CURVE_SERVICE_BINARY=1 "-DAPP_VERSION=`"$ver`"" -DAPP_BUILD_NUMBER=1 -fno-exceptions -fno-rtti -Isource -Itests -o $out $srcs $libs
-          if ($LASTEXITCODE -ne 0) { throw "Windows diff compile failed" }
-          $env:PATH = (Resolve-Path "llvm-mingw/bin").Path + ";" + $env:PATH
-          $env:GC_SIM_DUMP_DIFF = "1"
-          & $out | Out-File -Encoding utf8 build-tmp/diff_win.txt
-          if ($LASTEXITCODE -ne 0) { throw "Windows diff run failed" }
+          set -eu
+          export GC_SIM_DUMP_DIFF=1
+          python tools/sim_build.py windows_full_sim_fixture -- --suites=10-11 > build-tmp/diff_win.txt
       - name: Upload Windows differential summary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
@@ -150,14 +97,30 @@ jobs:
           retention-days: 1
       - name: Run fast critical Windows simulation mutations
         run: python tools/sim_mutation_check.py --platform=win --timeout=300 --only=M12,M28,M29,M33,M34,M44,M49
-      - name: Check-build full target matrix
-        run: python build.py --check --target all
-      - name: Build with AddressSanitizer
-        run: python build.py --test --asan
+
+  windows-analysis:
+    runs-on: windows-2025-vs2026
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up the Windows toolchain
+        uses: ./.github/actions/windows-toolchain
       - name: Static analysis ratchet
         run: python build.py --tidy
       - name: Fuzz untrusted-input boundaries
         run: python build.py --fuzz --fuzz-runs 5000
+
+  windows-packages:
+    runs-on: windows-2025-vs2026
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Set up the Windows toolchain
+        uses: ./.github/actions/windows-toolchain
+      - name: Check-build full target matrix
+        run: python build.py --check --target all
       - name: Build verified Windows release packages
         run: python build.py --target windows
       - name: Confirm both native Windows compiler variants
@@ -230,20 +193,11 @@ jobs:
       - name: Test
         run: python build.py --test
       - name: Run integrated production-path fuzzer corpus (Linux)
-        run: |
-          set -eu
-          mkdir -p build-tmp
-          ver="$(tr -d '\r\n' < VERSION)"
-          clang++ -std=c++17 -O1 -fno-exceptions -fno-rtti -DAPP_VERSION="\"${ver}\"" -DAPP_BUILD_NUMBER=1 -Isource -Itests -o build-tmp/ci_ifuzz_lnx tests/integrated_sim_fuzz.cpp source/fan_curve.cpp source/config_text_utils.cpp source/app_shared.cpp source/vf_backends.cpp source/platform_posix.cpp -pthread -ldl
-          ./build-tmp/ci_ifuzz_lnx --count 64
-          ./build-tmp/ci_ifuzz_lnx --count 512 --extended
+        run: python tools/sim_build.py integrated_sim_fuzz -- --count 64 -- --count 512 --extended -- --wide --count 800
+      - name: Race detection between the daemon's threads
+        run: python tools/sim_build.py --sanitize=thread linux_race_fixture
       - name: Capture Linux differential summary
-        run: |
-          set -eu
-          mkdir -p build-tmp
-          ver="$(tr -d '\r\n' < VERSION)"
-          clang++ -std=c++17 -O1 -fno-exceptions -fno-rtti -DAPP_VERSION="\"${ver}\"" -DAPP_BUILD_NUMBER=1 -Isource -Itests -o build-tmp/ci_diff_lnx tests/linux_full_sim_fixture.cpp source/fan_curve.cpp source/config_text_utils.cpp source/app_shared.cpp source/vf_backends.cpp source/platform_posix.cpp -pthread -ldl
-          GC_SIM_DUMP_DIFF=1 ./build-tmp/ci_diff_lnx > build-tmp/diff_linux.txt
+        run: GC_SIM_DUMP_DIFF=1 python tools/sim_build.py linux_full_sim_fixture > build-tmp/diff_linux.txt
       - name: Upload Linux differential summary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
@@ -252,7 +206,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
       - name: Run fast critical Linux simulation mutations
-        run: python tools/sim_mutation_check.py --platform=linux --timeout=300 --only=M26,M27,M30,M31,M32,M53,M57
+        run: python tools/sim_mutation_check.py --platform=linux --timeout=300 --only=M26,M27,M30,M31,M32,M53,M57,M98
       - name: Test with AddressSanitizer
         run: python build.py --test --asan
       - name: Static analysis ratchet
@@ -326,7 +280,7 @@ jobs:
           --packages dist/linux-arm64 --binary dist/linux-arm64/greencurve/greencurve
 
   differential-compare:
-    needs: [windows, linux]
+    needs: [windows-simulation, linux]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1

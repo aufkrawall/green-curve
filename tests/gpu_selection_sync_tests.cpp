@@ -437,6 +437,11 @@ int windows_gui_selection_sync_cases() {
         g_app.guiDraft.gpu.pciBus != 2 ||
         fixtureGuiPendingRefreshCalls == 0 || fixtureGuiEditorEnabledCalls == 0)
         return 15658;
+    // Loading a profile answers an open fan question only if it has a fan setting.
+    if (fixtureFanChoices != 0) return 15659;
+    fixtureGuiLoadedDesired.hasFan = 1;
+    gui_apply_loaded_shared_slot_to_editor(2, &fixtureGuiLoadedDesired);
+    if (fixtureFanChoices != 1) return 15659;
     return 0;
 }
 

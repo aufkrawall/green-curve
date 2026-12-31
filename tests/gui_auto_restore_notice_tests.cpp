@@ -28,6 +28,9 @@ static struct {
     ServiceAutoRestoreLockoutReason serviceAutoRestoreLockoutReason;
     ServiceAutoApplyFailure serviceAutoApplyFailure;
     ServiceFanFault serviceFanFault;
+    bool gpuTemperatureValid;
+    int gpuTemperatureC, activeFanMode;
+    unsigned int fanCount, fanMaxPct, fanTargetPercent[MAX_GPU_FANS];
 } g_app = {};
 static char status[256] = {};
 static int statusWrites = 0, balloonAttempts = 0, balloonsShown = 0;
@@ -106,6 +109,22 @@ static int run_fan_fault_cases() {
     expectSound = true;
     gui_announce_fan_fault();
     if (!strstr(status, "Fan 2 stopped turning") || balloonsShown != shown + 3) return 12884;
+    // Critically hot under the user's own fan setting: told once, audibly.
+    // While a fan failure stands, that notice covers it.
+    g_app.gpuTemperatureValid = true;
+    g_app.gpuTemperatureC = 93;
+    g_app.activeFanMode = FAN_MODE_FIXED;
+    g_app.fanCount = 2;
+    g_app.fanMaxPct = 100;
+    g_app.fanTargetPercent[0] = g_app.fanTargetPercent[1] = 30;
+    gui_announce_fan_fault();
+    if (balloonsShown != shown + 3) return 22206;
+    fault = ServiceFanFault{};
+    gui_announce_fan_fault();
+    if (!strstr(status, "GPU critically hot: 93 C") || !strstr(status, "30%") || balloonsShown != shown + 4 ||
+        strcmp(g_guiFanFaultBalloonTitle, "GPU critically hot") != 0) return 22207;
+    gui_announce_fan_fault();
+    if (balloonsShown != shown + 4) return 22208;
     expectSound = false;
     return 0;
 }

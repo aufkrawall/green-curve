@@ -79,7 +79,8 @@ static bool refuseArm=false;
 // no locked-clock control at all, which the two cases must not be confused.
 static int armRefusalCode=1;
 static int setCap(int,unsigned int,unsigned int hi){++armCalls;if(refuseArm)return armRefusalCode;cap=hi;return 0;}
-static int resetCap(int){++resets;if(refuseReset)return NVML_ERROR_NOT_SUPPORTED;cap=0;return 0;}
+static int resetRefusalCode=NVML_ERROR_NOT_SUPPORTED;
+static int resetCap(int){++resets;if(refuseReset)return resetRefusalCode;cap=0;return 0;}
 enum ServiceMutationDomain : gc_u32 {
     SERVICE_MUTATION_DOMAIN_RESET_BASELINE = 1u << 0,
     SERVICE_MUTATION_DOMAIN_GPU_OFFSET = 1u << 1,
@@ -172,6 +173,8 @@ template<class T> static bool linux_write_reset_memory(LinuxGpuState*, T) { retu
 template<class T> static bool linux_reset_memory_matches(LinuxGpuState*, T) { return false; }
 static bool linux_backend_confirm_write_identity(LinuxGpuState* g, char*, size_t) { return g && g->writeIdentityResolved; }
 static bool linux_rollback_refresh_vf(LinuxGpuState*) { return true; }
+struct NvmlClockOffsetReadback { bool offsetValid; int offsetMHz; };
+static NvmlClockOffsetReadback nvml_read_clock_offset(LinuxGpuState*, unsigned int) { return {}; }
 #include "linux_backend_rollback.h"
 static bool linux_apply_reset_baseline_vf_curve(LinuxGpuState*) {++curveOffsetWrites;return true;}
 static bool linux_write_named_graphics(LinuxGpuState* g, gc_u32 surface, int value) {
@@ -630,8 +633,14 @@ static int run(){
    CHECK(!linux_apply_reset_baseline_locked_clocks(&g,tx,&flat));
    CHECK(resets==1);
    g.retainedTransitionCeilingMHz=0;g.family=GPU_FAMILY_TURING;
-   CHECK(!linux_apply_reset_baseline_locked_clocks(&g,tx,&flat));
+   // "Not supported" with nothing set means there is nothing to release, on
+   // any family.  Any other refusal still counts.
+   CHECK(linux_apply_reset_baseline_locked_clocks(&g,tx,&flat));
    CHECK(resets==2);
+   resetRefusalCode=1;
+   CHECK(!linux_apply_reset_baseline_locked_clocks(&g,tx,&flat));
+   resetRefusalCode=NVML_ERROR_NOT_SUPPORTED;
+   CHECK(resets==3);
    g.family=GPU_FAMILY_UNKNOWN;refuseReset=false;
    // A generic refusal on capable hardware keeps refusing even without a lock.
    armRefusalCode=1;
@@ -1084,6 +1093,19 @@ static int run(){
  CHECK(!vf_offset_zero_readback_is_benign(-100000,0,400000,500000));
  CHECK(!vf_offset_zero_readback_is_benign(100000,0,2500000,500000));
  CHECK(!vf_offset_zero_readback_is_benign(100000,0,0,500000));
+ {
+  // Point 0 reads back zero like a refused one.  Only another point that moved proves it.
+  const bool written[3]={true,true,true}, onlyZero[3]={true,false,false}, zero[3]={true,false,false};
+  const bool dropped[3]={false,false,false}, moved[3]={false,true,true};
+  bool landed=false;
+  CHECK(!vf_zero_readbacks_prove_refusal(written,dropped,zero,3,false,&landed)&&!landed);
+  CHECK(!vf_zero_readbacks_prove_refusal(written,dropped,zero,3,true,&landed)&&!landed);
+  CHECK(vf_zero_readbacks_prove_refusal(written,moved,zero,3,false,&landed)&&landed);
+  CHECK(vf_zero_readbacks_prove_refusal(onlyZero,dropped,zero,3,false,&landed));
+  landed=false;
+  CHECK(!vf_zero_readbacks_prove_refusal(onlyZero,dropped,zero,3,false,&landed));
+  CHECK(vf_zero_readbacks_prove_refusal(onlyZero,dropped,zero,3,true,&landed)&&!landed);
+ }
  CHECK(!apply_recovery_permits_release(ApplyRecoveryResult{}));
  CHECK(!apply_clock_witness_counts_toward_verdict(true,false,true));
  CHECK(apply_clock_witness_counts_toward_verdict(true,false,false));

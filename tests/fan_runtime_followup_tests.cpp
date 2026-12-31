@@ -44,6 +44,9 @@ struct LinuxGpuController {
 static bool linux_daemon_fan_in_emergency_hold(const LinuxGpuController& ctl) {
     return ctl.fanRecoveryHold;
 }
+static bool linux_daemon_fan_dormant(const LinuxGpuController& ctl) {
+    return ctl.stateUncertain || linux_daemon_fan_in_emergency_hold(ctl);
+}
 static LinuxGpuController fixture;
 // A second GPU's controller: its wakes must not touch the fixture's fan.
 static LinuxGpuController otherGpu;

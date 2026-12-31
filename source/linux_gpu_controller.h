@@ -158,6 +158,15 @@ static inline bool linux_daemon_fan_in_emergency_hold(const LinuxGpuController& 
             ctl.fanFault.handback != SERVICE_FAN_HANDBACK_DRIVER_AUTO);
 }
 
+// The fan setting pauses while the fan itself is in doubt or held.  A clock or
+// power setting nobody confirmed must not stop it: whoever enters that state
+// after a failed write has handed the fan back and dropped the setting, and in
+// every other case a pause would freeze the fan at its last manual speed.
+static inline bool linux_daemon_fan_dormant(const LinuxGpuController& ctl) {
+    return linux_daemon_fan_in_emergency_hold(ctl) || (ctl.stateUncertain &&
+        (!ctl.uncertainDomains || (ctl.uncertainDomains & (gc_u32)SERVICE_MUTATION_DOMAIN_FAN) != 0));
+}
+
 static inline gc_u32 linux_daemon_unverified_domains(const LinuxGpuController& ctl) {
     return ctl.uncertainDomains | ctl.lifecycleLostDomains;
 }

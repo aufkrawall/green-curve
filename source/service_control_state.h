@@ -18,6 +18,10 @@
 // Only meaningful for domains the active intent still owns.
 static gc_u32 g_serviceUnverifiedDomains = 0;
 
+// An Apply failed after writing: curve offsets nobody owns may still be on the
+// GPU.  Ends with a Reset or an Apply that replaces everything.
+static bool g_serviceCurveInDoubt = false;
+
 static gc_u32 service_unverified_domains_locked() {
     return g_serviceHasActiveDesired
         ? g_serviceUnverifiedDomains & unverified_request_domains(g_serviceActiveDesired) : 0;

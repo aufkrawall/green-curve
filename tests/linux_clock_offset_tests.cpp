@@ -603,10 +603,10 @@ int run_linux_clock_offset_tests() {
         };
         if (nvml_set_clock_offset(&opg, NVML_CLOCK_MEM, 500) ||
             opd.p0Writes != 1 || opd.globalWrites != 0)
-            return 15944;
+            return 20944;
         if (nvml_set_clock_offset(&opg, NVML_CLOCK_GRAPHICS, 60) ||
             opd.p0Writes != 2 || opd.globalWrites != 0)
-            return 15944;
+            return 20944;
     }
     return 0;
 }

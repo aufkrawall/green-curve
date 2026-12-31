@@ -35,6 +35,7 @@ import linux_packages_tests  # ditto; Arch/Debian/Fedora/openSUSE package fixtur
 import build_state  # ditto; owns the Windows resource scripts
 import pe_verify  # ditto; owns the PE checksum / VERSIONINFO identity helpers
 import pe_layout  # ditto; owns the post-link .buildid debug-layout normalization
+import sim_build  # ditto; owns the simulation build command
 import sim_gates  # ditto; owns headless simulation roster/oracle/wiring gates
 import wiki_public_gates  # ditto; owns the public-wiki / agent-instruction tracking rules
 
@@ -558,20 +559,8 @@ def run_windows_full_sim_fixture(ctx, tmp_dir, extra_flags):
     tests_dir = os.path.join(ctx.SCRIPT_DIR, "tests")
     fixture_source = os.path.join(tests_dir, "windows_full_sim_fixture.cpp")
     fixture_exe = os.path.join(tmp_dir, "windows_full_sim_fixture.exe")
-    service_sources = [
-        os.path.join(ctx.SOURCE_DIR, name) for name in (
-            "app_shared.cpp", "config_utils.cpp", "config_text_utils.cpp",
-            "fan_curve.cpp", "ssp_glue.cpp", "process_hardening.cpp",
-            "service_acl.cpp", "service_path_chain.cpp",
-            "service_acl_handle.cpp", "service_install_location.cpp",
-            "service_acl_claim.cpp", "platform_win32.cpp", "vf_backends.cpp",
-        )
-    ]
-    service_libs = [
-        "-luser32", "-lgdi32", "-ladvapi32", "-lshell32", "-lole32",
-        "-lwtsapi32", "-luserenv", "-luuid", "-ldbghelp", "-lversion",
-        "-lcomctl32", "-lsetupapi", "-lcfgmgr32", "-lbcrypt", "-lwinhttp",
-    ]
+    service_sources = [os.path.join(ctx.SOURCE_DIR, name) for name in sim_build.WINDOWS_SOURCES]
+    service_libs = sim_build.WINDOWS_LIBS
     cmd = [
         ctx.LLVM_MINGW_CLANG, "-std=c++17", "-O1", "-DNDEBUG",
         "-DGREEN_CURVE_SERVICE_BINARY=1",
@@ -596,10 +585,12 @@ def run_windows_full_sim_fixture(ctx, tmp_dir, extra_flags):
     env = os.environ.copy()
     env["PATH"] = os.path.dirname(ctx.LLVM_MINGW_CLANG) + os.pathsep + env.get("PATH", "")
     print("Running Windows integrated service simulation tests")
-    result = subprocess.run([fixture_exe], cwd=ctx.SCRIPT_DIR, env=env)
-    if result.returncode != 0:
-        print(f"Windows integrated service simulation FAILED ({result.returncode})")
-        sys.exit(result.returncode)
+    sys.stdout.flush()
+    failed = sim_build.run_side_by_side(fixture_exe, [[part] for part in sim_build.WINDOWS_SUITE_PARTS],
+                                        ctx.SCRIPT_DIR, env)
+    if failed != 0:
+        print(f"Windows integrated service simulation FAILED ({failed})")
+        sys.exit(failed)
     # Reuse the exact same pinned service source list & flags for integrated
     # production-path fuzz replay so every PR executes the corpus automatically.
     fuzz_exe = os.path.join(tmp_dir, "integrated_sim_fuzz.exe")

@@ -38,6 +38,7 @@ static bool nvml_ensure_ready() { return true; }
 static const char* nvml_err_name(int) { return "fixture"; }
 static bool vf_curve_global_gpu_offset_supported() { return vfGlobal; }
 static bool nvapi_set_gpu_offset(int, bool) { ++graphicsLegacyWrites; return !coreFails; }
+static bool nvapi_read_offsets() { return true; }
 static bool nvapi_read_curve() { g_app.curve[0].freq_kHz = 2000000; return true; }
 static bool apply_curve_offsets_verified(const int*, const bool*, int) { return !coreFails; }
 static bool nvml_set_clock_offset_domain(unsigned int, int value, bool* exact, char*, size_t) {
@@ -78,6 +79,7 @@ static bool service_ownership_marker_note_graphics_surface_before_write(gc_u32 s
         ++durableGraphicsStores; return !durableGraphicsStoreFails;
     });
 }
+static void nvapi_lower_raised_points_before_offset_rise(const DesiredSettings* only = nullptr);
 #define GREEN_CURVE_SERVICE_BINARY
 #include "gpu_backend_graphics_offset.h"
 #undef GREEN_CURVE_SERVICE_BINARY

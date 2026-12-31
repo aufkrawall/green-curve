@@ -10,6 +10,7 @@
 #include "gpu_core.h"
 #include "service_protocol.h"
 #include "fan_fault_notice_policy.h"
+#include "fan_heat_notice_policy.h"
 
 #include <cstdio>
 #include <cstring>
@@ -384,9 +385,50 @@ static int run() {
 
 } // namespace fan_fault_record
 
+namespace fan_heat_notice {
+
+static int run() {
+    ServiceSnapshot s = {};
+    s.gpuTemperatureValid = 1;
+    s.gpuTemperatureC = 95;
+    s.fanCount = 2;
+    s.fanMaxPct = 100;
+    s.fanTargetPercent[0] = 100;
+    s.fanTargetPercent[1] = 40;
+    // Only a user's own setting is worth a word, and only with room left.
+    s.activeFanMode = FAN_MODE_AUTO;
+    if (gc_fan_heat_active(false, gc_fan_heat_input(s))) return 22200;
+    s.activeFanMode = FAN_MODE_CURVE;
+    if (!gc_fan_heat_active(false, gc_fan_heat_input(s)) || gc_fan_heat_limited_percent(gc_fan_heat_input(s)) != 40) return 22201;
+    s.fanTargetPercent[1] = 100;
+    if (gc_fan_heat_active(true, gc_fan_heat_input(s))) return 22202;
+    s.fanTargetPercent[1] = 40;
+    s.fanFault.kind = SERVICE_FAN_FAULT_STALL;
+    if (gc_fan_heat_active(true, gc_fan_heat_input(s))) return 22203;
+    s.fanFault = ServiceFanFault{};
+    // Edges and hysteresis; a lost reading neither starts nor ends an episode.
+    GcFanHeatObserver seen = {};
+    const struct { bool valid; int c; bool fresh, active; } steps[] = {
+        {false, 0, false, false}, {true, GC_FAN_HEAT_WARN_C - 1, false, false}, {true, GC_FAN_HEAT_WARN_C, true, true},
+        {false, 0, false, true}, {true, GC_FAN_HEAT_CLEAR_C, false, true}, {true, GC_FAN_HEAT_WARN_C, false, true},
+        {true, GC_FAN_HEAT_CLEAR_C - 1, false, false}, {true, GC_FAN_HEAT_WARN_C, true, true}};
+    for (const auto& step : steps) {
+        s.gpuTemperatureValid = step.valid;
+        s.gpuTemperatureC = step.c;
+        if (gc_fan_heat_observe(&seen, gc_fan_heat_input(s)) != step.fresh || seen.active != step.active) return 22204;
+    }
+    char status[256] = {}, title[64] = {}, body[256] = {};
+    gc_fan_heat_compose(gc_fan_heat_input(s), status, sizeof(status), title, sizeof(title), body, sizeof(body));
+    if (!std::strstr(status, "90 C") || !std::strstr(status, "40%") || !std::strstr(body, "40%")) return 22205;
+    return 0;
+}
+
+} // namespace fan_heat_notice
+
 int run_fan_stall_tests() {
     int result = fan_stall_table::run();
     if (!result) result = fan_fault_record::run();
+    if (!result) result = fan_heat_notice::run();
     if (result) std::fprintf(stderr, "regression assertion failed: %d\n", result);
     return result;
 }

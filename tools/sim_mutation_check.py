@@ -18,7 +18,7 @@ classifies results strictly:
   UNSUPPORTED    - Host platform lacks the required pinned toolchain.
 
 Usage:
-    python tools/sim_mutation_check.py [--only=M12,M13] [--platform=win|linux] [--timeout=120]
+    python tools/sim_mutation_check.py [--only=M12,M13] [--platform=win|linux] [--timeout=120] [--jobs=N]
 """
 import os
 import re
@@ -28,7 +28,9 @@ import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
+from sim_build import WINDOWS_LIBS, WINDOWS_SOURCES, WINDOWS_SUITE_PARTS
 from sim_client_mutations import CLIENT_MUTATIONS, part_index
+from sim_extended_mutations import EXTENDED_MUTATIONS
 
 SCRIPT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SOURCE_DIR = os.path.join(SCRIPT_DIR, "source")
@@ -42,7 +44,7 @@ MUTATIONS = (
         "old": '        else { ServiceHardwareWorkScope hardwareWork("failed-apply fan handback"); autoVerified = nvml_emergency_fan_handback(&report, fanDetail, sizeof(fanDetail)); }',
         "new": "        else { report.outcome = FAN_HANDBACK_OUTCOME_VERIFIED_AUTO; autoVerified = true; }",
         "suite": "win_sim",
-        "expect": ("15823", "15824", "15826", "15501", "15831"),
+        "expect": ("20823", "20824", "20826", "20501", "20831"),
         "desc": "Suppress failed-Apply fan handback and falsely claim Auto",
     },
     {
@@ -58,7 +60,7 @@ MUTATIONS = (
                "        emgRes[f] = tryEmergencyEx(f, report.emergencyPercent);\n"
                "        if (!emgRes[f].dutyWriteOk) break;",
         "suite": "win_sim",
-        "expect": ("15823", "15826", "15829"),
+        "expect": ("20823", "20826", "20829"),
         "desc": "Abort emergency fan cooling after the first failing fan",
     },
     {
@@ -67,7 +69,7 @@ MUTATIONS = (
         "old": 'ServiceHardwareWorkScope hardwareWork("failed-apply fan handback");',
         "new": '/* mutated: watchdog scope omitted */',
         "suite": "win_sim",
-        "expect": ("15831", "15822"),
+        "expect": ("20831", "20822"),
         "desc": "Run failed-Apply fan handback outside ServiceHardwareWorkScope",
     },
     {
@@ -76,7 +78,7 @@ MUTATIONS = (
         "old": "    return true;\n}\n\n// A failed automatic hardware write:",
         "new": "    return false;\n}\n\n// A failed automatic hardware write:",
         "suite": "win_sim",
-        "expect": ("15824", "15827", "15953"),
+        "expect": ("20824", "20827", "20953"),
         "desc": "Clear active ownership even when emergency handback failed/partial",
     },
     {
@@ -85,7 +87,7 @@ MUTATIONS = (
         "old": "    if (effectiveCoolingFans == 0) {",
         "new": "    if (seizedFans + writeRefusedLowFans > 0 || effectiveCoolingFans == 0) {",
         "suite": "win_reg",
-        "expect": ("15569", "15572", "15573", "15574", "15575"),
+        "expect": ("20569", "20572", "20573", "20574", "20575"),
         "desc": "Disable thermal oracle whenever any single fan is degraded",
     },
     {
@@ -103,7 +105,7 @@ MUTATIONS = (
         "old": "    plan.arm = nvmlLockedClocksAvailable;",
         "new": "    plan.arm = false;",
         "suite": "win_sim",
-        "expect": ("15507", "15701", "15702", "15703", "15704", "15845", "15961"),
+        "expect": ("20507", "20701", "20702", "20703", "20704", "20845", "20961"),
         "desc": "Disable F-APPLY-CEILING clamp installation before curve writes",
     },
     {
@@ -119,7 +121,7 @@ MUTATIONS = (
                "        case FAN_HANDBACK_OUTCOME_UNKNOWN:\n"
                "            return (gc_u8)SERVICE_FAN_HANDBACK_FAILED;",
         "suite": "win_sim",
-        "expect": ("15827", "15829", "15966"),
+        "expect": ("20827", "20829", "20966"),
         "desc": "Report partial emergency fan handback as driver Auto",
     },
     {
@@ -131,7 +133,7 @@ MUTATIONS = (
         "new": "    route.provenance = apply_lock_pretail_provenance_mode(\n"
                "        offsetInVfTable, false);",
         "suite": "win_sim",
-        "expect": ("15747", "15748", "15749"),
+        "expect": ("20747", "20748", "20749"),
         "desc": "Use AGREEMENT instead of LIVE_BASE on proven unshaped stock curves",
     },
     {
@@ -140,7 +142,7 @@ MUTATIONS = (
         "old": "    if (posCount == 0) return true;",
         "new": "    return true;\n    if (posCount == 0) return true;",
         "suite": "win_sim",
-        "expect": ("15845", "15961", "15556"),
+        "expect": ("20845", "20961", "20556"),
         "desc": "Allow positive scalar write to stack onto positive selective VF curve",
     },
     {
@@ -161,7 +163,7 @@ MUTATIONS = (
              "        g_app.appliedGpuOffsetMHz = g_app.gpuClockOffsetkHz / 1000;"),
         ),
         "suite": "win_sim",
-        "expect": ("15846", "15847"),
+        "expect": ("20846", "20847"),
         "desc": "Let stale selective VF state mask a live non-zero NVML scalar on split backends",
     },
     # --- Second-review mutations (Windows + Linux) ---
@@ -179,7 +181,7 @@ MUTATIONS = (
              "        // Emergency fan ownership must stay completely separate from rolled-back"),
         ),
         "suite": "win_sim",
-        "expect": ("15953", "15955", "15957"),
+        "expect": ("20953", "20955", "20957"),
         "desc": "Finding C: retain rolled-back OC/power inside emergency fan ownership",
     },
     {
@@ -191,7 +193,7 @@ MUTATIONS = (
                "            return true;\n"
                "            ++negCount;",
         "suite": "win_sim",
-        "expect": ("15961",),
+        "expect": ("20961",),
         "desc": "Finding D: one negative VF point suppresses positive-offset cleanup",
     },
     {
@@ -210,7 +212,7 @@ MUTATIONS = (
                "            report.perFan[f] = FAN_HANDBACK_FAN_VERIFIED_AUTO;\n"
                "        } else if (rd.readOk &&",
         "suite": "win_sim",
-        "expect": ("15965", "15966", "15967"),
+        "expect": ("20965", "20966", "20967"),
         "desc": "Finding F: reuse stale pass-1 Auto evidence after emergency manual write",
     },
     {
@@ -219,7 +221,7 @@ MUTATIONS = (
         "old": "    if (posCount == 0) return true;",
         "new": "    return true;\n    if (posCount == 0) return true;",
         "suite": "linux_sim",
-        "expect": ("15927", "15929", "15556"),
+        "expect": ("20927", "20929", "20556"),
         "desc": "Finding E: allow Linux scalar stacking over selective positive VF offsets",
     },
     {
@@ -232,7 +234,7 @@ MUTATIONS = (
                "    if (!autoOk) (void)linux_backend_set_curve_fan_percent(&ctl.gpu, 100u);\n"
                "    report.outcome = autoOk ? FAN_HANDBACK_OUTCOME_VERIFIED_AUTO : FAN_HANDBACK_OUTCOME_FAILED;",
         "suite": "linux_sim",
-        "expect": ("15937",),
+        "expect": ("20937",),
         "desc": "Finding G: revert Linux shutdown to all-fan emergency write",
     },
     {
@@ -257,7 +259,7 @@ MUTATIONS = (
         "old": "        if (externalPhasePtr && externalPhasePtr[0]) return externalPhasePtr;",
         "new": "        if (false && externalPhasePtr && externalPhasePtr[0]) return externalPhasePtr;",
         "suite": "win_sim",
-        "expect": ("15968",),
+        "expect": ("20968",),
         "desc": "Finding J: drop external production phase attribution in fault scheduler",
     },
     {
@@ -285,7 +287,7 @@ MUTATIONS = (
         "new": "    if (!linux_apply_reset_baseline_locked_clocks(g, t, d)) return false;\n"
                "    if (!linux_apply_reset_baseline_vf_curve(g)) return false;",
         "suite": "linux_sim",
-        "expect": ("15939",),
+        "expect": ("20939",),
         "desc": "Bonus defect: release locked clocks before resetting raised VF curve in baseline reset",
     },
     # --- Third-review mutations (Windows + Linux) ---
@@ -301,7 +303,7 @@ MUTATIONS = (
              "        if (!rollbackAuto && !running && !ownedNonAuto) return false;"),
         ),
         "suite": "win_sim",
-        "expect": ("15981", "15501"),
+        "expect": ("20981", "20501"),
         "desc": "Third review A: discard incomplete rollback handback outcome and drop fanMutationAttempted",
     },
     {
@@ -310,7 +312,7 @@ MUTATIONS = (
         "old": "            if (autoWriteOk[f] && emgRes[f].policyWriteAttempted) {",
         "new": "            if (autoWriteOk[f] && emgRes[f].policyWriteAttempted && !emgRes[f].dutyWriteOk) {",
         "suite": "win_sim",
-        "expect": ("15982",),
+        "expect": ("20982",),
         "desc": "Third review B: skip bounded Auto recovery on SILENT_NOOP emergency write",
     },
     {
@@ -319,7 +321,7 @@ MUTATIONS = (
         "old": "    } else if (g->lastKnownFanCountValid && g->lastKnownFanCount > 0 &&",
         "new": "    } else if (false && g->lastKnownFanCountValid && g->lastKnownFanCount > 0 &&",
         "suite": "linux_sim",
-        "expect": ("15987",),
+        "expect": ("20987",),
         "desc": "Third review C: skip identity-verified lastKnownFanCount on transient getNumFans failure",
     },
     {
@@ -329,7 +331,7 @@ MUTATIONS = (
                "        return false;",
         "new": "    /* mutated: leave superseded negative VF offsets active after scalar */",
         "suite": "linux_sim",
-        "expect": ("15991", "15992", "15993", "15556"),
+        "expect": ("20991", "20992", "20993", "20556"),
         "desc": "Third review D: skip post-scalar cleanup of superseded negative VF offsets on Linux",
     },
     {
@@ -356,7 +358,7 @@ MUTATIONS = (
              "                /* mutated: allow sign-mismatch oldComponent subtraction */"),
         ),
         "suite": "win_sim",
-        "expect": ("15983", "15556"),
+        "expect": ("20983", "20556"),
         "desc": "Third review E: let stock 0 match small stale selective offset (-10/-7 MHz) and disable sign guard",
     },
     # --- Fourth-review mutations (Windows + Linux) ---
@@ -366,7 +368,7 @@ MUTATIONS = (
         "old": "    if (retainedCurveIntent) {",
         "new": "    if (false && retainedCurveIntent) {",
         "suite": "linux_sim",
-        "expect": ("15556", "16011", "16012", "16015", "16016"),
+        "expect": ("20556", "21011", "21012", "21015", "21016"),
         "desc": "Fourth review A/B: route legacy scalar over retained FLATTEN/explicit points through NVML scalar",
     },
     {
@@ -375,7 +377,7 @@ MUTATIONS = (
         "old": "        snapshot.curveValid && liveCurveShaped) {",
         "new": "        false && snapshot.curveValid && liveCurveShaped) {",
         "suite": "linux_sim",
-        "expect": ("16017",),
+        "expect": ("21017",),
         "desc": "Fourth review C: allow non-resetting uniform scalar over unowned live VF offsets",
     },
     {
@@ -384,7 +386,7 @@ MUTATIONS = (
         "old": "    const bool rollbackAuto = g_app.lastRollbackFanHandbackAutoVerified;",
         "new": "    const bool rollbackAuto = false;",
         "suite": "win_sim",
-        "expect": ("15981",),
+        "expect": ("20981",),
         "desc": "Fourth review E: run duplicate fan handback pass after verified rollback Auto",
     },
     {
@@ -393,7 +395,7 @@ MUTATIONS = (
         "old": "            } else if (!autoWriteOk[f]) {",
         "new": "            } else if (false && !autoWriteOk[f]) {",
         "suite": "win_sim",
-        "expect": ("15981",),
+        "expect": ("20981",),
         "desc": "Fourth review E: skip bounded emergency duty retry on one-shot SILENT_NOOP",
     },
     {
@@ -402,7 +404,7 @@ MUTATIONS = (
         "old": "    const bool emergencyMarkerActive = markerMatchesSelected &&",
         "new": "    const bool emergencyMarkerActive = false && markerMatchesSelected &&",
         "suite": "linux_sim",
-        "expect": ("16021", "15501", "15506"),
+        "expect": ("21021", "20501", "20506"),
         "desc": "Fourth review F: report AUTO snapshot while emergency ownership marker holds manual fan",
     },
     {
@@ -411,7 +413,7 @@ MUTATIONS = (
         "old": "        curveBuild.composedGpuOffset && clearStaleGpuOffset &&",
         "new": "        false && curveBuild.composedGpuOffset && clearStaleGpuOffset &&",
         "suite": "linux_sim",
-        "expect": ("16018",),
+        "expect": ("21018",),
         "desc": "Fourth review D: silently clear unowned live scalar on selective non-resetting Apply",
     },
     {
@@ -432,7 +434,7 @@ MUTATIONS = (
                "        /* mutated: leave stale EMERGENCY_MAX fault after verified Auto handback */\n"
                "        ctl.fanRecoveryHold = false;",
         "suite": "linux_sim",
-        "expect": ("16022", "15506"),
+        "expect": ("21022", "20506"),
         "desc": "Fourth review fuzz rand 709: leave stale EMERGENCY_MAX fault after verified Auto handback",
     },
     {
@@ -441,7 +443,7 @@ MUTATIONS = (
         "old": "        for (int ci = req.gpuOffsetExcludeLowCount; ci < upperBoundCi; ++ci) {",
         "new": "        for (int ci = req.gpuOffsetExcludeLowCount; ci < upperBoundCi; ci += (ci == req.gpuOffsetExcludeLowCount ? 30 : 1000)) {",
         "suite": "win_reg",
-        "expect": ("15588",),
+        "expect": ("20588",),
         "desc": "Fourth review I: verify ref model catches a single corrupted unsampled VF point",
     },
     {
@@ -450,7 +452,7 @@ MUTATIONS = (
         "old": "    if (effLockMode == LOCK_MODE_FLATTEN && effLockCi >= 0 && effLockMHz > 0 &&",
         "new": "    if (req.hasLock && effLockMode == LOCK_MODE_FLATTEN && effLockCi >= 0 && effLockMHz > 0 &&",
         "suite": "win_reg",
-        "expect": ("15589",),
+        "expect": ("20589",),
         "desc": "Fourth review I: verify ref model catches retained FLATTEN ceiling breach on scalar-only update",
     },
     {
@@ -459,7 +461,7 @@ MUTATIONS = (
         "old": "            service_fan_fault_clear_stale_handback(where);",
         "new": "            /* mutated: leave stale EMERGENCY_MAX fault after Auto rollback */",
         "suite": "win_sim",
-        "expect": ("16026", "15506"),
+        "expect": ("21026", "20506"),
         "desc": "Windows fuzz rand 251: leave stale EMERGENCY_MAX fault after verified Auto rollback",
     },
     # --- Fifth-review mutations (Windows + Linux) ---
@@ -468,14 +470,14 @@ MUTATIONS = (
         # Both places that make the old manual fan dormant.
         "edits": [
             ("source/linux_apply_settlement.h",
-             "    if ((fanHold || ctl.stateUncertain) && daemon_desired_takes_manual_fan(&basis)) {",
-             "    if (false && (fanHold || ctl.stateUncertain) && daemon_desired_takes_manual_fan(&basis)) {"),
+             "    if ((fanHold || linux_daemon_fan_dormant(ctl)) && daemon_desired_takes_manual_fan(&basis)) {",
+             "    if (false && (fanHold || linux_daemon_fan_dormant(ctl)) && daemon_desired_takes_manual_fan(&basis)) {"),
             ("source/linux_fan_ownership.h",
              "    if (ctl.hasActiveDesired && daemon_desired_takes_manual_fan(&ctl.activeDesired)) {",
              "    if (false && ctl.hasActiveDesired && daemon_desired_takes_manual_fan(&ctl.activeDesired)) {"),
         ],
         "suite": "linux_sim",
-        "expect": ("16031", "16032", "15501"),
+        "expect": ("21022", "21031", "21032", "20501"),
         "desc": "Fifth review F1: allow unrelated Apply to keep dormant manual fan intent during emergency hold",
     },
     {
@@ -486,7 +488,7 @@ MUTATIONS = (
         "new": "        if (false && curveBuild.pointCount > 0 && !d->resetOcBeforeApply &&\n"
                "            linux_curve_targets_conflict_with_absolute_intent(",
         "suite": "linux_sim",
-        "expect": ("16011", "16016"),
+        "expect": ("21011", "21016"),
         "desc": "Fifth review F2: skip pre-write target conflict refusal (causes writes and uncertain rollback)",
     },
     {
@@ -495,7 +497,7 @@ MUTATIONS = (
         "old": "    gc_u32 rem = unverified_after_apply(unverified, uncertain, d);",
         "new": "    gc_u32 rem = 0; (void)unverified; (void)uncertain;",
         "suite": "linux_sim",
-        "expect": ("16037", "16038", "16039"),
+        "expect": ("21037", "21038", "21039"),
         "desc": "Fifth review F3: let fan-only Auto Apply clear uncertainty on untouched domains",
     },
     {
@@ -504,7 +506,7 @@ MUTATIONS = (
         "old": "        const int unownedCi = linux_find_unowned_vf_scalar_conflict(",
         "new": "        const int unownedCi = -1; if (false) (void)linux_find_unowned_vf_scalar_conflict(",
         "suite": "linux_sim",
-        "expect": ("16017", "16042"),
+        "expect": ("21017", "21042"),
         "desc": "Fifth review F4: allow non-resetting uniform scalar over unowned excluded VF prefix",
     },
     {
@@ -517,7 +519,7 @@ MUTATIONS = (
                "        }",
         "new": "        if (firstExcursion.livePeakMHz > boundMHz) return false;",
         "suite": "win_reg",
-        "expect": ("15592", "15594"),
+        "expect": ("20592", "20594"),
         "desc": "Fifth review F7: clear all excursions using only firstExcursion bound",
     },
     {
@@ -526,7 +528,7 @@ MUTATIONS = (
         "old": "            if (autoRes[f].policyWriteAttempted && !autoRes[f].policyWriteOk) {",
         "new": "            if (false && autoRes[f].policyWriteAttempted && !autoRes[f].policyWriteOk) {",
         "suite": "win_reg",
-        "expect": ("15590",),
+        "expect": ("20590",),
         "desc": "Fifth review F8A: assume Auto on unsupported readback despite conflicting setter error",
     },
     {
@@ -538,7 +540,7 @@ MUTATIONS = (
                "                ++report.recoveryEmergencyAttemptedCount;\n"
                "                const FanHandbackEmergencyResult finalEmg =",
         "suite": "win_reg",
-        "expect": ("15591",),
+        "expect": ("20591",),
         "desc": "Fifth review F8B: skip final bounded emergency retry after Auto recovery fails",
     },
     {
@@ -556,10 +558,10 @@ MUTATIONS = (
             ),
         ),
         "suite": "win_sim",
-        "expect": ("16052",),
+        "expect": ("21052",),
         "desc": "Round 5 fuzz seq 62: skip fresh power readback before reset/apply across standby",
     },
-) + CLIENT_MUTATIONS
+) + CLIENT_MUTATIONS + EXTENDED_MUTATIONS
 
 
 def find_pinned_win_clang():
@@ -599,7 +601,9 @@ def classify_run(rc, stdout, stderr, expect_tokens):
     if rc == 120:
         return "UNRELATED_FAIL", "exit=120 (environment blocked)"
     combined = f"{stdout}\n{stderr}"
-    if "AddressSanitizer:" in combined or "UndefinedBehaviorSanitizer:" in combined:
+    if "race" in expect_tokens and "WARNING: ThreadSanitizer: data race" in combined:
+        return "KILLED", f"exit={rc} matched=data race"
+    if "ThreadSanitizer:" in combined or "AddressSanitizer:" in combined or "UndefinedBehaviorSanitizer:" in combined:
         return "CRASH", f"sanitizer failure exit={rc}"
     # Negative exit code on POSIX is signal crash; large NTSTATUS on Windows is crash.
     if rc < 0 or rc >= 0xC0000000 or rc == 3:
@@ -643,17 +647,23 @@ def run_self_tests():
     st, _ = classify_run(10, "", "", ("exit=1",))
     assert st != "KILLED", "exit=10 falsely matched exit=1"
     # Exact diagnostic code matches cleanly.
-    st, _ = classify_run(1, "", "WIN_FULL_SIM FAIL [15981]: msg", ("15981",))
+    st, _ = classify_run(1, "", "WIN_FULL_SIM FAIL [20981]: msg", ("20981",))
     assert st == "KILLED", f"exact code failed: {st}"
     # Partial digit prefix MUST NOT match.
-    st, _ = classify_run(1, "", "WIN_FULL_SIM FAIL [159810]: msg", ("15981",))
+    st, _ = classify_run(1, "", "WIN_FULL_SIM FAIL [159810]: msg", ("20981",))
     assert st != "KILLED", "prefix code falsely matched"
     # Abbreviated ID resolution works and unknown IDs fail loudly.
     res, miss = resolve_only_ids(["M12", "M999"], list(MUTATIONS))
     assert len(res) == 1 and res[0]["id"].startswith("M12_") and miss == ["M999"], (res, miss)
     # Sanitizer failure classified as CRASH, not KILLED.
-    st, _ = classify_run(1, "", "ERROR: AddressSanitizer: stack-overflow", ("15981",))
+    st, _ = classify_run(1, "", "ERROR: AddressSanitizer: stack-overflow", ("20981",))
     assert st == "CRASH", f"asan not CRASH: {st}"
+    # A data race counts only where one is expected.
+    race = "WARNING: ThreadSanitizer: data race (pid=1)"
+    st, _ = classify_run(66, "", race, ("race",))
+    assert st == "KILLED", f"expected race: {st}"
+    st, _ = classify_run(66, "", race, ("20981",))
+    assert st == "CRASH", f"unexpected race: {st}"
     # A session part counts only when that very part reports the failure.
     st, _ = classify_run(1, "", "GUI session part 'setting chains' failed (359)", ("part:setting chains",))
     assert st == "KILLED", f"named part failed: {st}"
@@ -697,6 +707,19 @@ def run_parts_until_failure(command, cwd, env, numbers, expect, timeout_s):
     return "SURVIVED", "passed"
 
 
+def run_parts_side_by_side(command, cwd, env, parts, expect, timeout_s):
+    """All parts at once.  The expected assertion in any part is the kill."""
+    with ThreadPoolExecutor(max_workers=max(2, min(len(parts), os.cpu_count() or 2))) as pool:
+        done = list(pool.map(lambda part: run_bounded([*command, part], cwd, env, timeout_s), parts))
+    results = [("TIMEOUT", f"run timeout ({timeout_s}s)") if timed else classify_run(rc, out, err, expect)
+               for rc, out, err, timed in done]
+    for wanted in ("KILLED", "CRASH", "TIMEOUT", "UNRELATED_FAIL"):
+        for result in results:
+            if result[0] == wanted:
+                return result
+    return "SURVIVED", "passed"
+
+
 def run_suite_win(suite, work_root, clang, ver, out_exe, expect, timeout_s, parts=()):
     src = os.path.join(work_root, "source")
     tst = os.path.join(work_root, "tests")
@@ -711,21 +734,10 @@ def run_suite_win(suite, work_root, clang, ver, out_exe, expect, timeout_s, part
         except RuntimeError as exc:
             return "COMPILE_FAIL", str(exc)[-300:]
         return run_parts_until_failure([fixture], work_root, env, [known[p] for p in parts], expect, timeout_s)
-    if suite == "win_sim":
-        service_sources = [
-            os.path.join(src, name) for name in (
-                "app_shared.cpp", "config_utils.cpp", "config_text_utils.cpp",
-                "fan_curve.cpp", "ssp_glue.cpp", "process_hardening.cpp",
-                "service_acl.cpp", "service_path_chain.cpp",
-                "service_acl_handle.cpp", "service_install_location.cpp",
-                "service_acl_claim.cpp", "platform_win32.cpp", "vf_backends.cpp",
-            )
-        ]
-        libs = [
-            "-luser32", "-lgdi32", "-ladvapi32", "-lshell32", "-lole32",
-            "-lwtsapi32", "-luserenv", "-luuid", "-ldbghelp", "-lversion",
-            "-lcomctl32", "-lsetupapi", "-lcfgmgr32", "-lbcrypt", "-lwinhttp",
-        ]
+    if suite in ("win_sim", "win_fuzz"):
+        program = "windows_full_sim_fixture.cpp" if suite == "win_sim" else "integrated_sim_fuzz.cpp"
+        service_sources = [os.path.join(src, name) for name in WINDOWS_SOURCES]
+        libs = WINDOWS_LIBS
         cmd = [
             clang, "-std=c++17", "-O1", "-DNDEBUG",
             "-DGREEN_CURVE_SERVICE_BINARY=1",
@@ -733,14 +745,14 @@ def run_suite_win(suite, work_root, clang, ver, out_exe, expect, timeout_s, part
             "-fno-exceptions", "-fno-rtti",
             f"-I{src}", f"-I{tst}",
             "-o", out_exe,
-            os.path.join(tst, "windows_full_sim_fixture.cpp"),
+            os.path.join(tst, program),
             *service_sources, *libs,
         ]
     elif suite == "win_reg":
         probe = os.path.join(work_root, "sim_world_probe.cpp")
         with open(probe, "w", encoding="utf-8") as fh:
-            fh.write('#include <cstdio>\nint run_sim_virtual_world_tests();\n'
-                     'int main(){ int rc = run_sim_virtual_world_tests(); '
+            fh.write('#include <cstdio>\nint run_sim_virtual_world_tests();\nint run_scoped_apply_tests();\n'
+                     'int main(){ int rc = run_scoped_apply_tests(); if (!rc) rc = run_sim_virtual_world_tests(); '
                      'if(rc) std::fprintf(stderr,"rc=%d\\n",rc); return rc; }\n')
         cmd = [
             clang, "-std=c++17", "-O1", "-DNDEBUG",
@@ -749,6 +761,7 @@ def run_suite_win(suite, work_root, clang, ver, out_exe, expect, timeout_s, part
             f"-I{src}", f"-I{tst}",
             "-o", out_exe, probe,
             os.path.join(tst, "sim_virtual_world_tests.cpp"),
+            os.path.join(tst, "scoped_apply_tests.cpp"),
             os.path.join(src, "fan_curve.cpp"),
             os.path.join(src, "config_text_utils.cpp"),
             os.path.join(src, "vf_backends.cpp"),
@@ -760,7 +773,7 @@ def run_suite_win(suite, work_root, clang, ver, out_exe, expect, timeout_s, part
                      '#define GREEN_CURVE_POSIX_TEST_ENVIRONMENT_H\n'
                      '#define GC_TEST_EXIT_ENVIRONMENT_BLOCKED 120\n'
                      '#include "test_exit_status.h"\n'
-                     'int main(){ return (gc_test_exit_code(15616)==0 || gc_test_exit_code(15872)==0) ? 1 : 0; }\n')
+                     'int main(){ return (gc_test_exit_code(20616)==0 || gc_test_exit_code(20872)==0) ? 1 : 0; }\n')
         cmd = [clang, "-std=c++17", "-O1", f"-I{tst}", "-o", out_exe, probe]
     else:
         return "UNSUPPORTED", f"unknown win suite {suite}"
@@ -770,6 +783,8 @@ def run_suite_win(suite, work_root, clang, ver, out_exe, expect, timeout_s, part
         return "TIMEOUT", "compile timeout"
     if rc != 0:
         return "COMPILE_FAIL", err[-300:]
+    if suite == "win_sim":
+        return run_parts_side_by_side([out_exe], work_root, env, parts or WINDOWS_SUITE_PARTS, expect, timeout_s)
     rc, out, err, timed = run_bounded([out_exe], work_root, env, timeout_s)
     if timed:
         return "TIMEOUT", f"run timeout ({timeout_s}s)"
@@ -808,13 +823,16 @@ def run_suite_linux(suite, work_root, clang, ver, out_exe, expect, timeout_s, pa
             return "COMPILE_FAIL", err[-300:]
         known = part_index(os.path.join(tst, "linux_tui_session_scenarios.h"))
         return run_parts_until_failure([out_exe], work_root, env, [known[p] for p in parts], expect, timeout_s)
-    if suite == "linux_sim":
+    if suite in ("linux_sim", "linux_fuzz", "linux_race"):
+        program = {"linux_sim": "linux_full_sim_fixture.cpp", "linux_fuzz": "integrated_sim_fuzz.cpp",
+                   "linux_race": "linux_race_fixture.cpp"}[suite]
+        sanitize = ["-g", "-fsanitize=thread"] if suite == "linux_race" else []
         cmd = [
             clang, "-std=c++17", "-O1", "-fno-exceptions", "-fno-rtti",
             f'-DAPP_VERSION="{ver}"', "-DAPP_BUILD_NUMBER=1",
             f"-I{src}", f"-I{tst}",
-            "-o", out_exe,
-            os.path.join(tst, "linux_full_sim_fixture.cpp"),
+            "-o", out_exe, *sanitize,
+            os.path.join(tst, program),
             *common_src, "-pthread", "-ldl",
         ]
     elif suite == "linux_commit_rb":
@@ -850,17 +868,34 @@ def run_suite_linux(suite, work_root, clang, ver, out_exe, expect, timeout_s, pa
     return classify_run(rc, out, err, expect)
 
 
+def apply_mutation(mut, tree):
+    """Edit the copy at TREE.  Every anchor has to match exactly once; else returns why."""
+    for edit in mut.get("edits") or ((mut["old"], mut["new"]),):
+        rel_file, old_txt, new_txt = edit if len(edit) == 3 else (mut["file"], *edit)
+        target = os.path.join(tree, rel_file.replace("/", os.sep))
+        with open(target, "r", encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+        if text.count(old_txt) != 1:
+            return f"anchor matched {text.count(old_txt)} times in {rel_file}"
+        with open(target, "w", encoding="utf-8") as fh:
+            fh.write(text.replace(old_txt, new_txt, 1))
+    return ""
+
+
 def main():
     if "--self-test" in sys.argv:
         return run_self_tests()
     plat = "win" if sys.platform == "win32" else ("linux" if sys.platform.startswith("linux") else "other")
     timeout_s = 120
+    jobs = max(1, (os.cpu_count() or 2) // 4)
     only = []
     for arg in sys.argv[1:]:
         if arg.startswith("--only="):
             only.extend(x.strip() for x in arg[7:].split(",") if x.strip())
         elif arg.startswith("--platform="):
             plat = arg.split("=", 1)[1].strip()
+        elif arg.startswith("--jobs="):
+            jobs = max(1, int(arg.split("=", 1)[1].strip()))
         elif arg.startswith("--timeout="):
             timeout_s = int(arg.split("=", 1)[1].strip())
 
@@ -872,7 +907,7 @@ def main():
         if not clang:
             print("ERROR: pinned llvm-mingw/bin/clang++.exe not found (refusing global fallback)", file=sys.stderr)
             return 2
-        allowed_suites = {"win_sim", "win_reg", "exit_test", "win_gui"}
+        allowed_suites = {"win_sim", "win_fuzz", "win_reg", "exit_test", "win_gui"}
         runner = run_suite_win
     elif plat == "linux":
         if not sys.platform.startswith("linux"):
@@ -882,7 +917,7 @@ def main():
         if not clang:
             print("ERROR: clang++ not found on Linux host", file=sys.stderr)
             return 2
-        allowed_suites = {"linux_sim", "linux_commit_rb", "linux_tui"}
+        allowed_suites = {"linux_sim", "linux_fuzz", "linux_race", "linux_commit_rb", "linux_tui"}
         runner = run_suite_linux
     else:
         print(f"UNSUPPORTED: platform '{plat}' is not supported by sim_mutation_check", file=sys.stderr)
@@ -911,57 +946,40 @@ def main():
         # MANDATORY passing unmodified baseline for EVERY suite we will score (even with --only!).
         for suite in needed_suites:
             base_exe = os.path.join(work, f"base_{suite}" + (".exe" if plat == "win" else ""))
-            st, info = runner(suite, work, clang, ver, base_exe, (), timeout_s, sorted(
-                {name for m in selected if m["suite"] == suite for name in m.get("parts", ())}))
+            named = [m.get("parts", ()) for m in selected if m["suite"] == suite]
+            # One mutation without named parts needs the whole suite as its baseline.
+            parts = sorted({name for names in named for name in names}) if all(named) else ()
+            st, info = runner(suite, work, clang, ver, base_exe, (), timeout_s, parts)
             if st != "SURVIVED":
                 print(f"BASELINE FAILED [{suite}] ({st}): {info}", file=sys.stderr)
                 return 2
             print(f"[BASELINE OK] {suite}")
 
-        for mut in selected:
-            raw_edits = mut.get("edits") or ((mut["old"], mut["new"]),)
-            norm_edits = [
-                e if len(e) == 3 else (mut["file"], e[0], e[1])
-                for e in raw_edits
-            ]
-            originals = {}
-            updated = {}
-            anchor_ok = True
-            for rel_file, old_txt, new_txt in norm_edits:
-                target = os.path.join(work, rel_file.replace("/", os.sep))
-                if target not in originals:
-                    with open(target, "r", encoding="utf-8", errors="replace") as fh:
-                        originals[target] = fh.read()
-                    updated[target] = originals[target]
-                cnt = updated[target].count(old_txt)
-                if cnt != 1:
-                    print(f"[ERROR] {mut['id']}: anchor matched {cnt} times in {rel_file}")
-                    errors += 1
-                    anchor_ok = False
-                    break
-                updated[target] = updated[target].replace(old_txt, new_txt, 1)
-            if not anchor_ok:
-                continue
-            for target, content in updated.items():
-                with open(target, "w", encoding="utf-8") as fh:
-                    fh.write(content)
+        def score(mut):
+            # Every mutation gets its own copy, so several can be built at once.
+            tree = os.path.join(work, mut["id"])
+            shutil.copytree(os.path.join(work, "source"), os.path.join(tree, "source"))
+            shutil.copytree(os.path.join(work, "tests"), os.path.join(tree, "tests"))
             try:
-                exe = os.path.join(work, mut["id"] + (".exe" if plat == "win" else ""))
-                status, detail = runner(mut["suite"], work, clang, ver, exe, mut["expect"], timeout_s,
-                                        mut.get("parts", ()))
+                problem = apply_mutation(mut, tree)
+                if problem:
+                    return "ERROR", problem
+                exe = os.path.join(tree, "mutant" + (".exe" if plat == "win" else ""))
+                return runner(mut["suite"], tree, clang, ver, exe, mut["expect"], timeout_s, mut.get("parts", ()))
             finally:
-                for target, content in originals.items():
-                    with open(target, "w", encoding="utf-8") as fh:
-                        fh.write(content)
-            print(f"[{status}] {mut['id']}: {mut['desc']} ({detail})")
-            if status == "KILLED":
-                killed += 1
-            elif status == "SURVIVED":
-                survived += 1
-            elif status == "UNRELATED_FAIL":
-                unrelated += 1
-            else:
-                errors += 1
+                shutil.rmtree(tree, ignore_errors=True)
+
+        with ThreadPoolExecutor(max_workers=jobs) as pool:
+            for mut, (status, detail) in zip(selected, pool.map(score, selected)):
+                print(f"[{status}] {mut['id']}: {mut['desc']} ({detail})", flush=True)
+                if status == "KILLED":
+                    killed += 1
+                elif status == "SURVIVED":
+                    survived += 1
+                elif status == "UNRELATED_FAIL":
+                    unrelated += 1
+                else:
+                    errors += 1
 
     print(f"Mutation summary ({plat}): {killed} killed, {survived} survived, "
           f"{unrelated} unrelated, {errors} errors (total={len(selected)})")

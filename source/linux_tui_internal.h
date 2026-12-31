@@ -15,6 +15,7 @@
 #include "profile_capture_proposals.h"
 #include "linux_tui_review_context.h"
 #include "fan_fault_notice_policy.h"
+#include "fan_heat_notice_policy.h"
 #include "linux_tui_draft_origin.h"
 #include "linux_tui_draft_rebase.h"
 #include "fan_recovery_policy.h"
@@ -103,6 +104,7 @@ struct TuiState {
     gc_u32 noticeObservedLockout;
     // The v39 fan fault this TUI last announced (gc_fan_fault_observe).
     GcFanFaultObserver fanFaultObserver;
+    GcFanHeatObserver fanHeatObserver;
     // Whether the fan the editor shows was chosen by the user since the last
     // fan failure (fan_recovery_policy.h).
     FanRecoveryChoice fanChoice;

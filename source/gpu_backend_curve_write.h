@@ -114,6 +114,7 @@ static bool apply_curve_offsets_verified(const int* targetOffsets, const bool* p
     if (!allowBatch) maxBatchPasses = 0;
     HeapBuffer batchBuf(CONTROL_BUF_SIZE);
     if (!batchBuf) return false;
+    bool landedEver = false;
     for (int pass = 0; pass < maxBatchPasses; pass++) {
         unsigned char* buf = batchBuf;
         memcpy(buf, baseControl, backend->controlBufferSize);
@@ -184,10 +185,21 @@ static bool apply_curve_offsets_verified(const int* targetOffsets, const bool* p
 
         if (!nvapi_read_curve()) { batchFailed = true; break; }
         bool anyPending = false;
+        bool converged[VF_NUM_POINTS] = {}, benignZero[VF_NUM_POINTS] = {};
         for (int i = 0; i < VF_NUM_POINTS; i++) {
             if (!desiredMask[i]) continue;
-            bool converged = vf_graphics_offset_readback_matches(g_app.freqOffsets[i],
+            converged[i] = vf_graphics_offset_readback_matches(g_app.freqOffsets[i],
                 g_app.vfOffsetsHzValid, g_app.freqOffsetsHz[i], desiredOffsets[i]);
+            benignZero[i] = !converged[i] && vf_offset_zero_readback_is_benign(desiredOffsets[i],
+                g_app.freqOffsets[i], g_app.curve[i].freq_kHz, VF_PLACEHOLDER_MAX_FREQ_MHz * 1000u);
+        }
+        const bool refusalProven = vf_zero_readbacks_prove_refusal(pendingMask, converged, benignZero,
+            VF_NUM_POINTS, pass > 0, &landedEver);
+        if (!landedEver && !refusalProven)
+            debug_log("curve batch pass %d: no written point moved; the driver dropped the write, repeating it\n",
+                pass + 1);
+        for (int i = 0; i < VF_NUM_POINTS; i++) {
+            if (!desiredMask[i]) continue;
             // Driver-refusal: a populated-but-placeholder VF entry (marked editable in
             // vfMask, but an idle/non-operating point — e.g. a high-index entry that
             // reports ~400 MHz, below the operating range) that the driver silently
@@ -197,9 +209,7 @@ static bool apply_curve_offsets_verified(const int* targetOffsets, const bool* p
             // offset, the write returned success, but the readback is still exactly 0)
             // and accept it as non-offsettable instead of looping. Accepting it is a
             // hardware no-op — the driver was never going to move it.
-            if (!converged && vf_offset_zero_readback_is_benign(desiredOffsets[i],
-                g_app.freqOffsets[i], g_app.curve[i].freq_kHz,
-                VF_PLACEHOLDER_MAX_FREQ_MHz * 1000u)) {
+            if (benignZero[i] && refusalProven) {
                 if (!driverRefused[i]) {
                     driverRefused[i] = true;
                     debug_log("curve offset: driver refuses point %d (wrote %dkHz, readback pinned at 0, liveFreq=%ukHz); accepting as non-offsettable placeholder\n",
@@ -208,7 +218,7 @@ static bool apply_curve_offsets_verified(const int* targetOffsets, const bool* p
                 pendingMask[i] = false;
                 continue;
             }
-            pendingMask[i] = !converged;
+            pendingMask[i] = !converged[i];
             if (pendingMask[i]) {
                 anyPending = true;
                 // Offset-convergence diagnostic: the driver accepted the write (ret=0)
@@ -241,25 +251,29 @@ static bool apply_curve_offsets_verified(const int* targetOffsets, const bool* p
         }
     }
 
-    if (hasPending) {
+    // A driver that fails or drops a single write leaves a few points behind; those
+    // get one more try.  More than a few mean it does not take these offsets at all.
+    constexpr int kFallbackRepeatLimit = 8;
+    for (int round = 0; hasPending && round < 2; round++) {
         int fallbackSkipped = 0;
+        bool roundOk = true;
         for (int i = 0; i < VF_NUM_POINTS; i++) {
             if (!pendingMask[i]) continue;
             if (!apply_fallback_write_may_start(GetTickCount64(), fallbackDeadlineTickMs)) {
                 // Past the apply's correction budget: leave the point for
                 // verification to judge instead of spending another ~1 s write.
                 fallbackSkipped++;
-                allOk = false;
+                roundOk = false;
                 continue;
             }
             // Points the batch could not converge fall back to per-point writes.
             // Log the pre-fallback gap so the batch-vs-fallback behaviour is visible.
             bool pointOk = nvapi_set_point(i, desiredOffsets[i]);
-            debug_log("curve fallback point %d target=%dkHz ok=%d (batch left readback=%dkHz, driverDelta=%dkHz)\n",
-                i, desiredOffsets[i], pointOk ? 1 : 0,
+            debug_log("curve fallback point %d round=%d target=%dkHz ok=%d (batch left readback=%dkHz, driverDelta=%dkHz)\n",
+                i, round + 1, desiredOffsets[i], pointOk ? 1 : 0,
                 g_app.freqOffsets[i], g_app.freqOffsets[i] - desiredOffsets[i]);
             if (!pointOk) {
-                allOk = false;
+                roundOk = false;
             } else {
                 anyWrite = true;
             }
@@ -279,9 +293,16 @@ static bool apply_curve_offsets_verified(const int* targetOffsets, const bool* p
                 break;
             }
         }
-        if (!readOk) {
-            allOk = false;
+        int left = 0;
+        for (int i = 0; readOk && i < VF_NUM_POINTS; i++) {
+            if (!pendingMask[i]) continue;
+            pendingMask[i] = !vf_graphics_offset_readback_matches(g_app.freqOffsets[i],
+                g_app.vfOffsetsHzValid, g_app.freqOffsetsHz[i], desiredOffsets[i]);
+            if (pendingMask[i]) left++;
         }
+        hasPending = readOk && fallbackSkipped == 0 && left > 0 && left <= kFallbackRepeatLimit;
+        if (!readOk || (!roundOk && left > 0 && !(hasPending && round == 0))) allOk = false;
+        if (fallbackSkipped > 0) allOk = false;
     }
 
     if (anyWrite || entryDiff.changed > 0) {

@@ -1491,7 +1491,7 @@ def check_profile_interchange_and_curve_correction(ctx, require_text, forbid_tex
                  "Linux scoped VF replacement over a shaped curve resets the VF baseline first")
     require_text(mutation_cpp, "if (vfBaselineReset) ceiling.scopedCurveTransition = true;",
                  "Linux VF baseline reset arms the transition clock ceiling before zeroing VF")
-    require_text(mutation_cpp, "linux_apply_reset_baseline_vf_curve(g, context->plannedBuild.pointMask)",
+    require_text(mutation_cpp, "memcpy(baselineMask, context->plannedBuild.pointMask, sizeof(baselineMask));",
                  "Linux scoped VF preparation uses the transaction write set")
     require_text(_p(ctx, "linux_backend_apply_context.h"),
                  "linux_vf_baseline_reset_mask(g->curve, writeMask, vfResetMask, g->vfMask)",
@@ -1749,7 +1749,7 @@ def check_boot_end_record(ctx, require_text, forbid_text, require_order):
                  "the boot-end tracker lives in the controller, not in a global")
 
     # --- the start check -----------------------------------------------------
-    run_owned = "static int daemon_run_owned(const char* configPath)"
+    run_owned = "static void daemon_load_state_at_start(LinuxGpuController& ctl)"
     ctx.require_order_in_operation(daemon_cpp, run_owned,
         "load_auto_restore_guard_at_boot(ctl);", "daemon_boot_end_check_at_start(ctl);",
         "the start check runs after the guard it latches is loaded")

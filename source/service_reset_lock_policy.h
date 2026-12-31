@@ -47,6 +47,26 @@ static inline void service_clear_lock_markers(AppState* app) {
     app->guiLockTracksAnchor = true;
 }
 
+// An Apply that names no lock clears the markers together with its own curve
+// work, but a lock from an earlier Apply stays in force and owned.  The markers
+// have to name it again: the next Apply decides by them whether the clock limit
+// on the GPU is a lock to keep or a leftover to release.
+template <class AppState, class Desired>
+static inline bool service_restore_owned_lock_markers(AppState* app, const Desired& owned) {
+    if (!app || !owned.hasLock || owned.lockCi < 0 || owned.lockMHz == 0) return false;
+    if (app->appliedLockCi == owned.lockCi && app->appliedLockMode == owned.lockMode &&
+        app->appliedLockFreq == owned.lockMHz) return false;
+    int vi = -1;
+    for (int i = 0; i < app->numVisible; ++i)
+        if (app->visibleMap[i] == owned.lockCi) vi = i;
+    app->lockedVi = app->appliedLockVi = vi;
+    app->lockedCi = app->appliedLockCi = owned.lockCi;
+    app->lockedFreq = app->appliedLockFreq = owned.lockMHz;
+    app->lockMode = app->appliedLockMode = (LockMode)owned.lockMode;
+    app->guiLockTracksAnchor = owned.lockTracksAnchor;
+    return true;
+}
+
 // Whether any lock marker still claims a lock.  Used for the Reset diagnostic.
 template <class AppState>
 static inline bool service_lock_markers_claim_lock(const AppState& app) {

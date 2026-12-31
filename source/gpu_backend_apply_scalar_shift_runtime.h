@@ -23,6 +23,38 @@ static bool apply_scalar_shift_precheck_before_writes(const DesiredSettings* des
         g_app.gpuClockOffsetkHz, g_app.curve, result, resultSize);
 }
 
+// How many low points the outgoing offset leaves out is known when it is our own
+// one.  Guessed from the curve it comes out wrong where points were set one by
+// one, and the old offset would stay under the new one.
+static int apply_outgoing_exclude_count(int outgoingMHz) {
+    const int seen = current_applied_gpu_offset_excludes_low_points() ? g_app.appliedGpuOffsetExcludeLowCount : 0;
+    int ownMHz = 0, ownExclude = 0;
+    if (!service_active_desired_gpu_offset_fallback(&ownMHz, &ownExclude) || ownMHz != outgoingMHz ||
+        seen <= 0 || seen == ownExclude) return seen;
+    debug_log("outgoing offset %d MHz: leaves out %d low point(s), not %d as read from the curve\n",
+        outgoingMHz, ownExclude, seen);
+    return ownExclude;
+}
+
+// An offset that lives in the VF table also sits on the low points nobody can set
+// one by one.  When the new settings bring none, those points go back to stock.
+static void apply_release_own_floor_offsets(const DesiredSettings* desired, const bool* populated,
+    const int* offsetsKHz, int* targetKHz, bool* mask) {
+    const int ownMHz = service_own_gpu_offset_mhz();
+    if (!vf_curve_global_gpu_offset_supported() || !desired->hasGpuOffset || desired->gpuOffsetMHz != 0 || ownMHz == 0) return;
+    int released = 0;
+    for (int ci = 0; ci < g_app.vfFloorBinding.floor.floorEnd && ci < VF_NUM_POINTS; ++ci) {
+        // A memory change marks every point to keep what it has; only a new target counts.
+        if ((mask[ci] && targetKHz[ci] != offsetsKHz[ci]) || !populated[ci] || offsetsKHz[ci] != ownMHz * 1000 ||
+            !(g_app.vfMask[ci / 8] & (1u << (ci % 8)))) continue;
+        mask[ci] = true;
+        targetKHz[ci] = 0;
+        ++released;
+    }
+    if (released) debug_log("apply: %d low VF point(s) still carry the outgoing %+d MHz offset; clearing them\n",
+        released, ownMHz);
+}
+
 // Before writing a dedicated NVML scalar offset of ANY sign (+, 0, or -) on a
 // non-resetting transition (including selective VF -> uniform scalar and
 // mixed-sign curves on split backends), clear every positive live VF curve

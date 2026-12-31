@@ -3093,7 +3093,7 @@ def run_source_regression_checks():
     require_text(lifecycle_events_cpp, "logonSessionEventPending",
                  "real WTS logon is preserved separately from generic session readiness cues")
     require_order_in_operation(lifecycle_worker_cpp,
-        "static DWORD WINAPI service_lifecycle_thread_proc(void*)",
+        "static void service_lifecycle_process_wake(",
         "if (inbox.logonSessionEventPending",
         "if (inbox.sessionEventPending)",
         "preserved WTS logon is drained even when a later generic session event overwrote the inbox")
@@ -4584,8 +4584,8 @@ def run_source_regression_checks():
     require_text(service_server_cpp,
         "service_lifecycle_post_prerequisite_signal",
         "display-adapter notifications coalesce lifecycle readiness state")
-    require_text(service_host_cpp,
-        "service_emergency_restart_from_poisoned_runtime(\n                        \"fan pulse wedged inside nvml.dll\", true);",
+    require_text(os.path.join(SOURCE_DIR, "main_service_host_passes.h"),
+        "service_emergency_restart_from_poisoned_runtime(\n                \"fan pulse wedged inside nvml.dll\", true);",
         "fan-pulse wedge watchdog closes the hardware gate and requests durable controlled recovery")
 
     # FP-06-003: request_service_restart commits only after the protected helper
@@ -4605,7 +4605,7 @@ def run_source_regression_checks():
         "controlled restart uses the helper-only dedicated exit code")
     require_order(service_server_cpp,
         "ExitProcess(SERVICE_CONTROLLED_RECOVERY_EXIT_CODE);",
-        "service_reset_all(resetDetail",
+        "service_main_reset_for_stop(",
         "controlled restart exit precedes normal NVML teardown")
 
     # FP-06-004: SCM auto-restart failure actions are configured at install AND at
@@ -4786,7 +4786,7 @@ def run_source_regression_checks():
         "service main loop must NOT run a continuous VF-drift monitor / auto-reapply")
     forbid_text(main_shell_cpp, "main_service_vf_drift.cpp",
         "the VF-drift monitor shard must stay removed (no include)")
-    require_text(service_server_cpp, "NO continuous VF-drift monitor",
+    require_text(os.path.join(SOURCE_DIR, "main_service_host_passes.h"), "NO continuous VF-drift monitor",
         "the VF-drift monitor removal is documented at the old service-loop call site")
     require_text(main_tail_diagnostics_cpp, "diagnostic only, NO reapply",
         "tail drift diagnostic states drift is expected and NOT reapplied")
@@ -5148,7 +5148,8 @@ def check_toolchain_pinning(build_script):
                      "a missing versioned changelog section fails the release")
         forbid_text(release_workflow, "Stable release built manually from commit",
                     "release notes lead with human-facing changes, not build metadata")
-    problems = toolchain.unpinned_actions([release_workflow, os.path.join(workflows, "ci.yml")])
+    problems = toolchain.unpinned_actions([release_workflow, os.path.join(workflows, "ci.yml"),
+                                           os.path.join(SCRIPT_DIR, ".github", "actions", "windows-toolchain", "action.yml")])
     if problems:
         print("Regression source check FAILED: GitHub Actions must be pinned to "
               "commit SHAs, not mutable tags")

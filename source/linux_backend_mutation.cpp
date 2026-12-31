@@ -173,12 +173,22 @@ static bool linux_apply_transaction_step(void* opaque, unsigned int phase) {
             if (context->resetVfBaselineBeforeCurve && !d->resetOcBeforeApply &&
                 !context->vfBaselineResetDone) {
                 context->vfBaselineResetAttempted = true;
-                if (!linux_apply_reset_baseline_vf_curve(g, context->plannedBuild.pointMask))
+                bool baselineMask[VF_NUM_POINTS] = {};
+                memcpy(baselineMask, context->plannedBuild.pointMask, sizeof(baselineMask));
+                (void)linux_vf_add_own_floor_offsets(g, context->previousIntent, baselineMask);
+                (void)linux_vf_add_points_in_doubt(g, baselineMask);
+                if (!linux_apply_reset_baseline_vf_curve(g, baselineMask))
                     return false;
                 context->vfBaselineResetDone = true;
                 if ((context->scalarReview.deferredModeledCheck ||
                      context->modeledContext.multiStepCurve) &&
                     !linux_apply_post_reset_modeled_review(context))
+                    return false;
+            }
+            if (!context->vfBaselineResetDone && d->hasGpuOffset && context->previousIntent) {
+                bool leftover[VF_NUM_POINTS] = {};
+                if (linux_vf_add_own_floor_offsets(g, context->previousIntent, leftover) &&
+                    !linux_apply_reset_baseline_vf_curve(g, leftover))
                     return false;
             }
             if (!linux_apply_rebuild_curve_targets(context)) return false;
@@ -476,10 +486,13 @@ LinuxMutationResult linux_backend_apply(LinuxGpuState* g, LinuxApplyCeilingTrans
     // Windows), not only when a nonzero NVML scalar was cleared, so any
     // curve/lock apply over a reset baseline must rebuild from that fresh
     // readback regardless of the scalar's prior value.
+    // Any other change of the scalar offset moves every point as well.
+    const bool changesScalar = clearStaleGpuOffset || (d->hasGpuOffset && !curveBuild.composedGpuOffset &&
+        snapshot.gpuOffsetValid && snapshot.gpuOffsetMHz != d->gpuOffsetMHz);
     context.rebuildCurveTargets = curveBuild.pointCount > 0 &&
         (d->resetOcBeforeApply || vfBaselineReset || desired_named_graphics_surface(*d) || scalarReview.outgoingSurface ||
          linux_curve_targets_rebuild_after_scalar(snapshot.gpuOffsetValid,
-            snapshot.gpuOffsetMHz, d->resetOcBeforeApply, clearStaleGpuOffset));
+            snapshot.gpuOffsetMHz, d->resetOcBeforeApply, changesScalar));
     lb_log("apply: gpu offset routing composed=%d nvmlOffset=%d MHz (known=%d)"
            " reset=%d vfBaselineReset=%d clearStale=%d rebuildCurve=%d\n",
            curveBuild.composedGpuOffset ? 1 : 0, snapshot.gpuOffsetMHz,

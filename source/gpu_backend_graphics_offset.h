@@ -113,7 +113,27 @@ static bool nvapi_verify_graphics_scalar_recovery(bool retireCoverage) {
     }
     return true;
 }
+// Taking a negative offset back raises every point.  Points of the user's own
+// that are still raised would run above both settings for a moment, so they come
+// down first.  Lowered points stay: they are what holds the curve down.
+static void nvapi_lower_raised_points_before_offset_rise(const DesiredSettings* only) {
+    if (vf_curve_global_gpu_offset_supported() || g_app.gpuClockOffsetkHz >= 0) return;
+    if (!nvapi_read_curve() || !nvapi_read_offsets()) return;
+    int zeros[VF_NUM_POINTS] = {};
+    bool raised[VF_NUM_POINTS] = {};
+    int count = 0;
+    for (int ci = 0; ci < VF_NUM_POINTS; ++ci) {
+        raised[ci] = g_app.curve[ci].freq_kHz != 0 && g_app.freqOffsets[ci] > 0 &&
+            (!only || nvapi_point_waits_for_curve_write(only, ci));
+        count += raised[ci] ? 1 : 0;
+    }
+    if (!count) return;
+    const bool ok = apply_curve_offsets_verified(zeros, raised, 2);
+    debug_log("graphics recovery: lowered %d raised point(s) before the %d kHz offset is taken back ok=%d\n",
+        count, g_app.gpuClockOffsetkHz, ok ? 1 : 0);
+}
 static bool nvapi_reset_graphics_scalar_controls(bool retireCoverage) {
+    nvapi_lower_raised_points_before_offset_rise();
     const gc_u32 mask = g_app.gpuOffsetRecoverySurfaces |
         graphics_scalar_recovery_bit(g_app.gpuOffsetUncertainSurface) |
         graphics_scalar_recovery_bit(g_app.gpuOffsetOwnedSurface);

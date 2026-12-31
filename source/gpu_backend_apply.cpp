@@ -260,7 +260,7 @@ static bool apply_desired_settings_service(const DesiredSettings* desired,
     bool memApplied = false;
     bool powerChanged = false;
     int currentAppliedGpuOffsetMHz = current_applied_gpu_offset_mhz();
-    int currentActiveGpuOffsetExcludeLowCount = current_applied_gpu_offset_excludes_low_points() ? g_app.appliedGpuOffsetExcludeLowCount : 0;
+    int currentActiveGpuOffsetExcludeLowCount = apply_outgoing_exclude_count(currentAppliedGpuOffsetMHz);
     int targetGpuOffsetkHz = currentAppliedGpuOffsetMHz * 1000;
     bool gpuOffsetValid = true;
     bool shouldApplyGpuOffset = false;
@@ -544,7 +544,7 @@ static bool apply_desired_settings_service(const DesiredSettings* desired,
         if (desired_named_graphics_surface(*desired)
             ? nvapi_set_gpu_offset_precise_checked(desired_graphics_hz(*desired), desired_named_graphics_surface(*desired),
                 false, &scalarReview)
-            : nvapi_set_gpu_offset(targetGpuOffsetkHz)) {
+            : nvapi_set_gpu_offset(targetGpuOffsetkHz, false, desired)) {
             successCount++;
             gpuApplied = true;
             wroteIncomingGpuScalar = true;
@@ -585,7 +585,7 @@ static bool apply_desired_settings_service(const DesiredSettings* desired,
     if (offsetRouting.zeroPriorScalarBeforeCurveBatch && !scalarReview.outgoingReleased) {
         set_last_apply_phase("apply: zero prior GPU offset");
         debug_log("selective offset: zeroing prior offset %d MHz before transition\n", currentAppliedGpuOffsetMHz);
-        if (nvapi_set_gpu_offset(0)) {
+        if (nvapi_set_gpu_offset(0, false, desired)) {
             currentAppliedGpuOffsetMHz = 0; currentActiveGpuOffsetExcludeLowCount = 0;
             g_app.appliedGpuOffsetMHz = 0;
             g_app.appliedGpuOffsetExcludeLowCount = 0;
@@ -670,6 +670,7 @@ static bool apply_desired_settings_service(const DesiredSettings* desired,
             return apply_recover_clock_failure(clockCeiling, targetDetail, result, resultSize);
         }
     }
+    if (!authoringCurveWrite && curveRequest) apply_release_own_floor_offsets(desired, originalCurvePopulated, originalCurveOffsets, targetCurveOffsets, targetCurveMask);
     bool exactCurveWrite = preserveCurveAcrossMem || authoringCurveWrite;
     for (int ci = 0; ci < VF_NUM_POINTS; ++ci) {
         exactCurveWrite |= desired->curvePointCaptured[ci] != 0;
@@ -724,9 +725,6 @@ static bool apply_desired_settings_service(const DesiredSettings* desired,
     // in verify_curve_request() -- "most points matched, call it verified" --
     // is a legitimate tolerance for points that came up SHORT and must never
     // apply to points that came up OVER.
-
-
-
 
     for (int ci = 0; ci < VF_NUM_POINTS; ci++) {
         if (targetCurveMask[ci]) {
@@ -1129,7 +1127,8 @@ static bool apply_desired_settings_service(const DesiredSettings* desired,
                 // Log if the curve request converged but the batch verification
                 // initially reported a mismatch (non-fatal).
                 if (curveRequestOk && !curveBatchOk) {
-                    debug_log("curve request matched live targets after offset verification mismatch\n");
+                    curveRequestOk = apply_untargeted_points_hold(verifyDesired, targetCurveMask, targetCurveOffsets, curveVerifyDetail, sizeof(curveVerifyDetail));
+                    if (curveRequestOk) debug_log("curve request matched live targets after offset verification mismatch\n");
                 }
                 // Check monotonicity after correction without raising the locked
                 // tail target. If the driver cannot keep the user's flat tail, the
@@ -1171,6 +1170,7 @@ static bool apply_desired_settings_service(const DesiredSettings* desired,
                     selectiveOffsetFailed = boost.failed;
                     userBoostApplied = boost.userApplied;
                     userBoostFailed = boost.userFailed;
+                    if (boost.applied == 0 && boost.failed > 0) curveRequestOk = false; // nothing of the offset arrived
                     debug_log("selective offset: final boost applied=%d failed=%d user=%d/%d\n",
                         selectiveOffsetApplied, selectiveOffsetFailed, userBoostApplied,
                         userBoostApplied + userBoostFailed);
@@ -1471,6 +1471,6 @@ static bool apply_desired_settings_service(const DesiredSettings* desired,
     if (failCount == 0) nvapi_retire_graphics_handoff(*desired, scalarReview);
     LeaveCriticalSection(&g_appLock);
     set_last_apply_phase(failCount == 0 ? "apply: complete" : "apply: failed");
-    return apply_report_outcome(lockMode, failCount, successCount, userBoostFailed, flattenFailed,
+    return apply_report_outcome(lockMode, failCount, successCount, userBoostFailed + (wroteIncomingGpuScalar && !hasLock && !hasCurveEdits ? apply_note_uniform_offset_shortfall(desired->gpuOffsetMHz, curveVerifySummary, sizeof(curveVerifySummary)) : 0), flattenFailed,
         applyStartTickMs, partialApplyRisk, failureDetails, curveVerifySummary, result, resultSize, outcomeSeverityOut);
 }

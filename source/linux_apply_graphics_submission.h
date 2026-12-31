@@ -138,6 +138,31 @@ static bool linux_clear_superseded_vf_after_scalar(LinuxApplyTransactionContext*
     return true;
 }
 
+// The driver's own negative offset is taken back because the new one goes into the
+// VF table.  Points the request sets itself come down first, or they would run
+// above both settings until the curve is written.
+static bool linux_lower_requested_points_before_scalar_release(LinuxApplyTransactionContext* context) {
+    LinuxGpuState* g = context->gpu;
+    if (!context->snapshot || !context->snapshot->gpuOffsetValid || context->snapshot->gpuOffsetMHz >= 0 ||
+        !context->snapshot->curveValid) return true;
+    int zeros[VF_NUM_POINTS] = {}, count = 0;
+    bool raised[VF_NUM_POINTS] = {};
+    for (int ci = 0; ci < VF_NUM_POINTS; ++ci) {
+        raised[ci] = g->curve[ci].freq_kHz != 0 && g->freqOffsets[ci] > 0 &&
+            (g->vfMask[ci / 8] & (1u << (ci % 8))) != 0 &&
+            context->desired->hasCurvePoint[ci] && !context->desired->curvePointFromGpuOffset[ci];
+        count += raised[ci] ? 1 : 0;
+    }
+    if (!count) return true;
+    context->vfBaselineResetAttempted = true;
+    const bool ok = apply_curve_offsets_verified(g, zeros, raised, 25);
+    char why[160] = {};
+    const bool read = nvapi_read_vf_snapshot(g, why, sizeof(why));
+    lb_log("apply: lowered %d requested point(s) before the %d MHz offset is taken back ok=%d read=%d\n",
+           count, context->snapshot->gpuOffsetMHz, ok ? 1 : 0, read ? 1 : 0);
+    return ok && read;
+}
+
 static bool linux_apply_graphics_submission(LinuxApplyTransactionContext* context) {
     if (!context || !context->gpu || !context->desired || !context->ceiling) {
         lb_log("linux_apply: graphics submission refused without a ceiling transaction\n");
@@ -152,6 +177,7 @@ static bool linux_apply_graphics_submission(LinuxApplyTransactionContext* contex
     // not also zero an unrelated preferred scalar through legacy routing.
     if (review.outgoingSurface && context->composedGpuOffset) return true;
     if (!context->composedGpuOffset && !linux_clear_positive_vf_before_scalar(context)) return false;
+    if (context->composedGpuOffset && !linux_lower_requested_points_before_scalar_release(context)) return false;
     scalar_curve_note_write(&review, true);
     if (!nvml_set_clock_offset(g, NVML_CLOCK_GRAPHICS, context->composedGpuOffset ? 0 : d->gpuOffsetMHz))
         return false;

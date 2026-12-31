@@ -13,7 +13,12 @@
 #ifndef GREEN_CURVE_LINUX_DAEMON_LIFECYCLE_H
 #define GREEN_CURVE_LINUX_DAEMON_LIFECYCLE_H
 
-static volatile sig_atomic_t g_running = 1;
+#include <atomic>
+
+// Shared by the signal handler, the accept loop and the fan worker.  A lock-free
+// atomic is safe in all three; volatile sig_atomic_t is not between threads.
+static std::atomic<int> g_running{1};
+static_assert(std::atomic<int>::is_always_lock_free, "the signal handler stores g_running");
 static pthread_mutex_t g_fanWakeMutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_fanWakeCondition = PTHREAD_COND_INITIALIZER;
 

@@ -13,7 +13,7 @@ struct LinuxApplyTransactionContext {
     bool vfBaselineResetAttempted = false;
 };
 static int handoffUnlocks;
-static bool apply_curve_offsets_verified(LinuxGpuState*, const int*, const bool*, int, const gc_i64*, const bool*) {
+static bool apply_curve_offsets_verified(LinuxGpuState*, const int*, const bool*, int, const gc_i64* = nullptr, const bool* = nullptr) {
     return true;
 }
 static bool nvapi_read_vf_snapshot(LinuxGpuState*, char*, size_t) {

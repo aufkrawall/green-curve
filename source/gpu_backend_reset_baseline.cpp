@@ -33,6 +33,7 @@ static bool reset_oc_before_gui_apply(const DesiredSettings* desired,
     // (e.g. 3300 base + 475 old offset = 3775 MHz effective) causes TDR/crashes.
     const gc_u32 incoming = desired ? desired_named_graphics_surface(*desired) : 0;
     const gc_u32 namedSurface = incoming ? incoming : preparedOutgoing;
+    if (desired && (desired->hasGpuOffset || preparedOutgoing)) nvapi_lower_raised_points_before_offset_rise();
     if (desired && (desired->hasGpuOffset || preparedOutgoing) &&
         (namedSurface ? !nvapi_set_gpu_offset_precise(0, namedSurface, true)
             : !vf_curve_global_gpu_offset_supported() && !nvapi_set_gpu_offset(0, true))) {

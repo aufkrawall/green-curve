@@ -168,6 +168,8 @@ struct LinuxGpuState {
 
     // Survives transaction cleanup after failed recovery; scoped to this GPU.
     unsigned int retainedTransitionCeilingMHz;
+    // Set for one Apply: an earlier one failed and may have left curve offsets.
+    bool curveInDoubt;
 
     // Power
     int powerLimitMinmW, powerLimitMaxmW, powerLimitDefaultmW, powerLimitCurrentmW;

@@ -121,9 +121,12 @@ static bool daemon_fan_ownership_allows_selected_write(LinuxGpuController& ctl, 
 static bool daemon_fan_ownership_shutdown_should_release(LinuxGpuController& ctl) {
     // An inherited handback belongs to startup. A write this process took
     // ownership of still needs release after a failed Apply cleared intent.
-    // A fan this process holds at its emergency duty is offered back once more.
-    return ctl.fanOwnershipMarkerCommitted &&
-        (!ctl.fanOwnershipHandbackPending || ctl.fanRecoveryHold);
+    // A fan this process holds at its emergency duty is offered back once more,
+    // but only on the GPU the record names: the release acts on the selected one.
+    if (!ctl.fanOwnershipMarkerCommitted) return false;
+    if (!ctl.fanOwnershipHandbackPending) return true;
+    char why[256] = {};
+    return ctl.fanRecoveryHold && daemon_fan_ownership_allows_selected_write(ctl, why, sizeof(why));
 }
 
 static bool daemon_desired_takes_manual_fan(const DesiredSettings* desired) {

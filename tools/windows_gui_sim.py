@@ -34,6 +34,9 @@ PARALLEL_PARTS = 2
 # parts that use the whole editor also run on one that shows all of it.
 SMALL_SCREEN = "1024x728"
 LARGE_SCREEN = "2560x1400"
+# Lower than where the fan curve dialog opens by itself: it has to move up.
+LOW_SCREEN = "1024x660"
+LOW_SCREEN_PARTS = (2,)
 LARGE_SCREEN_PARTS = (0, 1, 2, 3, 5)
 PART_TIMEOUT_SECONDS = 900
 
@@ -91,7 +94,8 @@ def build(clang, source_dir, tests_dir, out_dir, version="0", build_number=1,
 def part_runs(count):
     """What --test runs: [(part, screen)]."""
     return [(part, SMALL_SCREEN) for part in range(count)] + [
-        (part, LARGE_SCREEN) for part in LARGE_SCREEN_PARTS]
+        (part, LARGE_SCREEN) for part in LARGE_SCREEN_PARTS] + [
+        (part, LOW_SCREEN) for part in LOW_SCREEN_PARTS]
 
 
 def run_parts(fixture, env, parts, cwd=None, timeout=PART_TIMEOUT_SECONDS):

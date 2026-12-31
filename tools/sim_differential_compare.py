@@ -22,6 +22,8 @@ import shutil
 import subprocess
 import sys
 
+from sim_build import LINUX_SOURCES, WINDOWS_LIBS as WIN_LIBS, WINDOWS_SOURCES as WIN_SERVICE_SOURCES
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SOURCE_DIR = os.path.join(ROOT, "source")
 TESTS_DIR = os.path.join(ROOT, "tests")
@@ -126,22 +128,6 @@ PLATFORM_EXPECTATIONS = {
     },
 }
 
-WIN_SERVICE_SOURCES = (
-    "app_shared.cpp", "config_utils.cpp", "config_text_utils.cpp",
-    "fan_curve.cpp", "ssp_glue.cpp", "process_hardening.cpp",
-    "service_acl.cpp", "service_path_chain.cpp",
-    "service_acl_handle.cpp", "service_install_location.cpp",
-    "service_acl_claim.cpp", "platform_win32.cpp", "vf_backends.cpp",
-)
-WIN_LIBS = (
-    "-luser32", "-lgdi32", "-ladvapi32", "-lshell32", "-lole32",
-    "-lwtsapi32", "-luserenv", "-luuid", "-ldbghelp", "-lversion",
-    "-lcomctl32", "-lsetupapi", "-lcfgmgr32", "-lbcrypt", "-lwinhttp",
-)
-LINUX_SOURCES = (
-    "fan_curve.cpp", "config_text_utils.cpp", "app_shared.cpp",
-    "vf_backends.cpp", "platform_posix.cpp",
-)
 
 
 def read_version():
@@ -346,7 +332,7 @@ def run_windows_diff(ver):
     env = os.environ.copy()
     env["PATH"] = os.path.dirname(clang) + os.pathsep + env.get("PATH", "")
     env["GC_SIM_DUMP_DIFF"] = "1"
-    r = subprocess.run([out], cwd=ROOT, env=env, capture_output=True, text=True, timeout=180)
+    r = subprocess.run([out, "--suites=10-11"], cwd=ROOT, env=env, capture_output=True, text=True, timeout=180)
     if r.returncode != 0:
         print("Windows diff run failed:\n" + r.stderr[-1500:], file=sys.stderr)
         return None

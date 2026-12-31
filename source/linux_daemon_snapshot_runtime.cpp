@@ -252,11 +252,11 @@ static void populate_snapshot(LinuxGpuController& ctl, ServiceSnapshot* s, Contr
     const bool intentMatchesSelected = daemon_active_intent_on_served(ctl);
     const bool fanHold = linux_daemon_fan_in_emergency_hold(ctl);
     const bool fanRuntimeActive = linux_daemon_fan_runtime_active(ctl.gpuReady,
-        ctl.hasActiveDesired, ctl.stateUncertain || fanHold, intentMatchesSelected,
+        ctl.hasActiveDesired, linux_daemon_fan_dormant(ctl), intentMatchesSelected,
         ctl.activeDesired.hasFan != 0, ctl.activeDesired.fanMode,
         ctl.activeDesired.fanAuto != 0);
     const bool intentOwnsSelectedFan = intentMatchesSelected &&
-        !ctl.stateUncertain && !fanHold && ctl.activeDesired.hasFan != 0;
+        !linux_daemon_fan_dormant(ctl) && ctl.activeDesired.hasFan != 0;
     const bool markerMatchesSelected = ctl.fanOwnershipMarkerCommitted &&
         (!ctl.fanOwnershipRecord.targetGpu.valid ||
          daemon_fan_marker_owner(ctl, ctl.fanOwnershipRecord) == LINUX_JOURNAL_OWNER_SERVED);

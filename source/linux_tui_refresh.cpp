@@ -526,6 +526,12 @@ static bool tui_refresh_from_daemon(TuiState* state, bool userRequested,
                 gc_fan_fault_handback_name(next.snapshot.fanFault.handback),
                 state->status);
     }
+    const GcFanHeatInput heat = gc_fan_heat_input(next.snapshot);
+    if (gc_fan_heat_observe(&state->fanHeatObserver, heat)) {
+        gc_fan_heat_compose(heat, state->status, sizeof(state->status), nullptr, 0, nullptr, 0);
+        linux_debug_logf("tui: fan heat notice (temp=%d mode=%d): %s\n",
+            heat.temperatureC, heat.fanMode, state->status);
+    }
     tui_log_live_sensor_transition(state, next.snapshot);
     state->nextTelemetryMs = tui_monotonic_ms() + 1000;
     if (!requestedTarget) tui_adopt_configured_gpu(state, userRequested);

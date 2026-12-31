@@ -611,14 +611,14 @@ def check_all(ctx, require_text, forbid_text, require_order_in_operation):
         require_text(_p(ctx, "gpu_backend.cpp"), function + "\n    g_applyScalarShiftEvidence.clear();",
                      "GPU session changes invalidate retained NVML composition evidence")
     require_order_in_operation(
-        _p(ctx, "gpu_backend.cpp"), "static bool nvapi_set_gpu_offset(int offsetkHz, bool forceWrite)",
+        _p(ctx, "gpu_backend.cpp"), "static bool nvapi_set_gpu_offset(int offsetkHz, bool forceWrite, const DesiredSettings* releases)",
         "g_applyScalarShiftEvidence.clear();", "bool ok = nvml_set_clock_offset_domain(",
         "a scalar write invalidates old measurement evidence before reaching the driver")
     require_order_in_operation(
         apply_cpp,
         "static bool apply_desired_settings_service(const DesiredSettings* desired",
         "const auto preScalar = apply_scalar_shift_submission_snapshot(scalarReview.outgoingReleased,",
-        ": nvapi_set_gpu_offset(targetGpuOffsetkHz)) {",
+        ": nvapi_set_gpu_offset(targetGpuOffsetkHz, false, desired)) {",
         "the incoming scalar sample follows handback and precedes the new NVML write")
     # The deferral is only temporary if field logs can answer it: the apply
     # logs NVML/VF composition evidence on the separate NVML route.
@@ -1039,7 +1039,7 @@ def check_all(ctx, require_text, forbid_text, require_order_in_operation):
     # waiting behind a slow apply looked identical to hanging inside nvml.dll;
     # the service killed a working driver, broke the client's apply and locked
     # out automatic restore. A wedge stops every stamp, so progress is the signal.
-    require_text(service_host_cpp, "progressAgeMs > SERVICE_FAN_PULSE_WEDGE_TIMEOUT_MS",
+    require_text(_p(ctx, "main_service_host_passes.h"), "progressAgeMs > SERVICE_FAN_PULSE_WEDGE_TIMEOUT_MS",
                  "the wedge verdict also requires the hardware gate to have stopped moving")
     require_text(diagnostics_cpp, "service_note_hardware_progress();",
                  "an apply advancing a phase stamps gate progress, so slow is not read as wedged")
@@ -1079,6 +1079,9 @@ def check_all(ctx, require_text, forbid_text, require_order_in_operation):
     require_text(_p(ctx, "linux_backend_vf_write.h"),
                  "vf_offset_zero_readback_is_benign(desiredOffsets[i],",
                  "the Linux VF writer shares the placeholder-refusal rule")
+    for writer in ("linux_backend_vf_write.h", "gpu_backend_curve_write.h"):
+        require_text(_p(ctx, writer), "if (benignZero[i] && refusalProven) {",
+                     "a zero readback counts as a refusal only when the write is known to have landed")
 
     # A Reset that could not even attempt the locked-clock release must not
     # report "Reset applied." while a pin or retained clamp may be active.
@@ -1184,7 +1187,13 @@ def check_all(ctx, require_text, forbid_text, require_order_in_operation):
         apply_runtime_cpp,
         "static bool service_apply_desired_settings(const DesiredSettings* desired",
         "service_ownership_handback_before_write_locked(",
-        "apply_desired_settings_service(desired, interactive,",
+        "service_release_dropped_points(",
+        "leftover points are looked up after a pending handback, on the GPU as it is then")
+    require_order_in_operation(
+        apply_runtime_cpp,
+        "static bool service_apply_desired_settings(const DesiredSettings* desired",
+        "service_ownership_handback_before_write_locked(",
+        "apply_desired_settings_service(hardwareRequest, interactive,",
         "a pending handback runs before any apply is layered over it")
     require_order_in_operation(
         handback_cpp,
@@ -1201,7 +1210,7 @@ def check_all(ctx, require_text, forbid_text, require_order_in_operation):
     for shard in ("main_service_apply_runtime.cpp",):
         require_text(_p(ctx, shard), "ServiceHardwareWorkScope hardwareWork(",
                      "apply and Reset run inside watched hardware-work scopes")
-    require_text(service_host_cpp, "service_hardware_work_is_wedged(",
+    require_text(_p(ctx, "main_service_host_passes.h"), "service_hardware_work_is_wedged(",
                  "the wedge watchdog watches every hardware-work scope, not only "
                  "a queued fan pulse")
     require_order_in_operation(
@@ -1214,24 +1223,24 @@ def check_all(ctx, require_text, forbid_text, require_order_in_operation):
                  "service startup decides the ownership handback before RUNNING")
     require_order_in_operation(
         _p(ctx, "main_service_logon_coordinator.cpp"),
-        "static DWORD WINAPI service_lifecycle_thread_proc(void*)",
+        "static void service_lifecycle_process_wake(",
         "service_lifecycle_attempt_ownership_handback();",
         "service_lifecycle_attempt_logon();",
         "no automatic write is layered over a crashed instance's owned state")
     linux_daemon_cpp = _p(ctx, "linux_daemon.cpp")
     require_order_in_operation(
-        linux_daemon_cpp, "static int daemon_run_owned(const char* configPath)",
+        linux_daemon_cpp, "static void daemon_load_state_at_start(LinuxGpuController& ctl)",
         "daemon_fan_ownership_handback_at_start(ctl);",
         "load_startup_policy_at_boot(ctl);",
         "the Linux fan handback runs before any startup write")
     require_order_in_operation(
-        linux_daemon_cpp, "static int daemon_run_owned(const char* configPath)",
+        linux_daemon_cpp, "static void daemon_load_state_at_start(LinuxGpuController& ctl)",
         "load_auto_restore_guard_at_boot(ctl);",
         "daemon_fan_ownership_handback_at_start(ctl);",
         "the guard is loaded before a handback give-up latches it")
     require_order_in_operation(
         linux_daemon_cpp, "static int daemon_run_owned(const char* configPath)",
-        "daemon_fan_ownership_handback_at_start(ctl);",
+        "daemon_load_state_at_start(ctl);",
         "pl_thread_start(&fanThread, fan_reassert_thread",
         "the Linux fan handback runs before the fan worker exists")
     require_text(linux_daemon_cpp,
@@ -1258,8 +1267,8 @@ def check_all(ctx, require_text, forbid_text, require_order_in_operation):
     # A clean Windows stop returns every write this process made whose return
     # was never proven, so the next start never runs a crash handback for it.
     require_order_in_operation(
-        service_host_cpp,
-        "static void WINAPI service_main(DWORD argc, LPWSTR* argv)",
+        _p(ctx, "main_service_host_passes.h"),
+        "static bool service_main_reset_for_stop(",
         "ownership_graceful_stop_reset(",
         "bool resetOk = service_reset_all(",
         "the graceful-stop reset covers unreturned writes, not only owned intent")

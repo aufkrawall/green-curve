@@ -606,6 +606,7 @@ static bool load_runtime_selective_gpu_offset_request(int* gpuOffsetMHzOut, int*
 static bool load_matching_runtime_selective_gpu_offset_request(int* gpuOffsetMHzOut, int* excludeLowCountOut);
 static bool live_curve_has_any_nonzero_offsets();
 static bool service_active_desired_gpu_offset_fallback(int* gpuOffsetMHzOut, int* excludeLowCountOut);
+static int service_own_gpu_offset_mhz();
 static bool refresh_service_snapshot_and_active_desired(char* err, size_t errSize, DesiredSettings* activeDesiredOut = nullptr);
 static void build_full_live_desired_settings(DesiredSettings* desired);
 static bool load_curve_points_explicit_from_section(const char* path, const char* section, DesiredSettings* desired, char* err, size_t errSize);

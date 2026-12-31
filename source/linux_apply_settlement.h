@@ -17,6 +17,9 @@
 #ifndef GREEN_CURVE_LINUX_APPLY_SETTLEMENT_H
 #define GREEN_CURVE_LINUX_APPLY_SETTLEMENT_H
 
+#include <memory>
+#include <new>
+
 #include "fan_recovery_policy.h"
 #include "intent_readback_status.h"
 
@@ -32,12 +35,30 @@ static const DesiredSettings* linux_daemon_apply_basis(const LinuxGpuController&
     if (!previous) return nullptr;
     DesiredSettings& basis = *basisOut;
     basis = *previous;
-    if ((fanHold || ctl.stateUncertain) && daemon_desired_takes_manual_fan(&basis)) {
+    if ((fanHold || linux_daemon_fan_dormant(ctl)) && daemon_desired_takes_manual_fan(&basis)) {
         dlog("daemon apply: dormant fan intent left out (hold=%d uncertain=%d mode=%d)\n",
              fanHold ? 1 : 0, ctl.stateUncertain ? 1 : 0, (int)basis.fanMode);
         fan_intent_strip(&basis);
     }
     return &basis;
+}
+
+// Settings only the saved journal remembers were not restored by this run.  They
+// usually are still on the GPU, but a suspend or a driver restart takes them
+// away; what the readback contradicts must not be reported as in force.
+static gc_u32 linux_daemon_contradicted_basis_domains(LinuxGpuController& ctl, const DesiredSettings* basis) {
+    if (!basis) return 0u;
+    std::unique_ptr<ServiceResponse> live(new (std::nothrow) ServiceResponse());
+    if (!live) return linux_daemon_request_domains(*basis);
+    populate_snapshot(ctl, &live->snapshot, &live->controlState);
+    live->desired = *basis;
+    live->state.activeDesiredValid = 1;
+    gc_u32 gone = compare_intent_to_readback(live.get()).divergedDomains &
+        ~(gc_u32)SERVICE_MUTATION_DOMAIN_FAN;
+    // The driver has no way to read a clock pin back.
+    if (basis->hasLock && basis->lockMode == LOCK_MODE_HARD) gone |= (gc_u32)SERVICE_MUTATION_DOMAIN_LOCK;
+    if (gone) dlog("daemon apply: saved settings 0x%x are not on the GPU any more and stay unconfirmed\n", (unsigned)gone);
+    return gone;
 }
 
 // Checked before any write.

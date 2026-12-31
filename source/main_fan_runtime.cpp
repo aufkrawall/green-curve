@@ -568,6 +568,11 @@ static void apply_fan_curve_tick_once() {
             ((now - fixedLastApplyTickMs) >= backoffMs);
         bool matches = false;
         char detail[128] = {};
+        // Not needed to hold a fixed speed, but clients show this reading and
+        // warn about it, and while a fan runtime is active nothing else polls it.
+        if (!nvml_read_temperature(nullptr, detail, sizeof(detail)))
+            debug_log_on_change("fan runtime: fixed fan temperature not readable: %s\n", detail);
+        detail[0] = 0;
         // nvml_manual_fan_matches_target can crash in nvml.dll — NO CS held.
         if (nvml_manual_fan_matches_target(fixedTargetPercent, &matches, detail, sizeof(detail))) {
             // A new target is written even when the old duty is within the

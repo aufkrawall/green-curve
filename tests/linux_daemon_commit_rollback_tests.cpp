@@ -261,6 +261,7 @@ bool linux_backend_set_curve_fan_percent(LinuxGpuState*, unsigned int) { return 
 bool linux_backend_set_fan_auto(LinuxGpuState*) { ++fixture.fanAutoCalls; return !fixture.failFanAuto; }
 bool linux_backend_emergency_fan_handback(LinuxGpuState*, FanEmergencyHandbackReport* reportOut) {
     ++fixture.emergencyHandbackCalls;
+    ++fixture.fanAutoCalls;  // the handback offers every fan to the driver first
     FanEmergencyHandbackReport r = {};
     if (fixture.partialEmergencyHandback) {
         r.outcome = FAN_HANDBACK_OUTCOME_PARTIAL;
@@ -271,7 +272,7 @@ bool linux_backend_emergency_fan_handback(LinuxGpuState*, FanEmergencyHandbackRe
         r.perFan[1] = FAN_HANDBACK_FAN_FAILED;
         gc_strlcpy(r.summary, sizeof(r.summary),
                    "auto=1/2 emg=0/2 fail=1 unk=0 [f2:auto+emg-fail]");
-    } else if (fixture.failEmergencyHandback) {
+    } else if (fixture.failEmergencyHandback || fixture.failFanAuto) {
         r.outcome = FAN_HANDBACK_OUTCOME_FAILED;
         r.fanCount = 1;
         r.failedCount = 1;

@@ -142,5 +142,41 @@ int run_scoped_apply_tests() {
     if (!service_build_scoped_apply_plan(&old, request, curve, floor, false,
             &plan, why, sizeof(why), true) || plan.graphicsOffsetViaVf ||
         plan.hardware.hasGpuOffset || !plan.owned.hasGpuOffset) return 8141;
+    // A new offset of 0 covers nothing: every point goes back to stock, whether
+    // or not the old offset can still be recognised on the curve.
+    old = {}; old.hasGpuOffset = 1; old.gpuOffsetMHz = 24;
+    old.hasCurvePoint[4] = 1; old.curvePointMHz[4] = 1500;
+    request = {}; request.applicationScope = DESIRED_SCOPE_REPLACE_PROFILE;
+    request.hasGpuOffset = 1; request.gpuOffsetExcludeLowCount = 2;
+    if (!service_build_scoped_apply_plan(&old, request, curve, floor, true,
+            &plan, why, sizeof(why)) || plan.cleanupPoints != 8 || !plan.hardware.curvePointCaptured[7] ||
+        plan.hardware.curvePointCapturedOffsetHz[7]) return 8161;
+    // A point only the new offset covers takes exactly that offset.
+    request.gpuOffsetMHz = -20;
+    if (!service_build_scoped_apply_plan(&old, request, curve, floor, true,
+            &plan, why, sizeof(why)) || !plan.hardware.curvePointCaptured[4] ||
+        plan.hardware.curvePointCapturedOffsetHz[4] != -20000000) return 8162;
+    // An unscoped request releases the points it leaves out.  After a failed
+    // Apply everything found counts.
+    offsets[6] = -2500000;
+    DesiredSettings dropped = request; dropped.applicationScope = DESIRED_SCOPE_LEGACY; dropped.gpuOffsetMHz = 0;
+    DesiredSettings hardware = dropped;
+    if (service_release_dropped_points(&old, dropped, true, curve, floor, true, &hardware) != 1 ||
+        !hardware.curvePointCaptured[4] || hardware.curvePointCaptured[6]) return 8163;
+    hardware = request;
+    if (service_release_dropped_points(nullptr, request, false, curve, floor, true, &hardware, offsets) != 1 ||
+        !hardware.curvePointCaptured[6] || hardware.curvePointCapturedOffsetHz[6] != -20000000) return 8164;
+    dropped.applicationScope = DESIRED_SCOPE_UPDATE_INCLUDED;
+    // A partial change that names no GPU offset says nothing about other points;
+    // one that names it settles what every point it does not list carries.
+    dropped.hasGpuOffset = false;
+    if (service_release_dropped_points(&old, dropped, true, curve, floor, true, &hardware, offsets)) return 8165;
+    dropped.hasGpuOffset = true;
+    dropped.gpuOffsetMHz = -20;
+    hardware = dropped;
+    if (service_release_dropped_points(&old, dropped, true, curve, floor, true, &hardware, offsets) != 1 ||
+        !hardware.curvePointCaptured[6] || hardware.curvePointCapturedOffsetHz[6] != -20000000) return 8166;
+    if (service_release_dropped_points(&old, dropped, true, curve, floor, true, &hardware)) return 8166;
+    offsets[6] = 0;
     return 0;
 }
