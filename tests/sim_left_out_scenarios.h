@@ -270,7 +270,11 @@ private:
     // Offset, then a hard lock without one, then another offset: no sum of the two.
     int offset_after_hard_lock(const SimGpuProfile& profile) {
         if (!profile.supportsClientLockTable) return 0;  // no hard lock on this card
-        for (const int first : {-50, 0}) {
+        // Third and fourth case: a lock below the flat tail it follows, whose points
+        // already sit at the lowest offset; the earlier offset goes, or stays.
+        for (const int step : {0, 1, 2, 3}) {
+            const int first = step == 1 ? 0 : -50;
+            const bool below = step != 0;
             if (!begin(profile)) return code;
             ServiceResponse r = ops.apply(host, first ? flattened(offset(first, 0, DESIRED_SCOPE_UPDATE_INCLUDED))
                                                       : offset(0, 0, DESIRED_SCOPE_REPLACE_PROFILE));
@@ -287,16 +291,19 @@ private:
             // Without an earlier offset the lock is set below stock, and the points
             // under it come down with it; the card says where they are right now.
             const VFCurvePoint* live = r.snapshot.curve;
-            DesiredSettings pinned = first ? with_points(base, 0) : base;
-            for (int ci = 50; !first && ci < 55; ++ci) {
+            DesiredSettings pinned = below ? base : with_points(base, 0);
+            for (int ci = 50; below && ci < 55; ++ci) {
                 pinned.hasCurvePoint[ci] = true;
-                pinned.curvePointMHz[ci] = std::max(live[ci].freq_kHz / 1000u - 30u, live[49].freq_kHz / 1000u + 15u);
+                // The earlier offset goes, so the points it lowered count from stock.
+                const unsigned int* stock = host.world.gpus[0].profile.stockBaseKHz;
+                pinned.curvePointMHz[ci] = step == 2 ? std::max(stock[ci] / 1000u - 80u, stock[49] / 1000u + 15u)
+                                                 : std::max(live[ci].freq_kHz / 1000u - 30u, live[49].freq_kHz / 1000u + 15u);
             }
             pinned.hasLock = true;
             pinned.lockMode = LOCK_MODE_HARD;
             pinned.lockCi = 55;
-            pinned.lockMHz = first ? host.world.gpus[0].profile.stockBaseKHz[55] / 1000u - 15u : live[55].freq_kHz / 1000u - 30u;
-            pinned.applicationScope = DESIRED_SCOPE_REPLACE_PROFILE;
+            pinned.lockMHz = below ? live[55].freq_kHz / 1000u - 30u : host.world.gpus[0].profile.stockBaseKHz[55] / 1000u - 15u;
+            pinned.applicationScope = step == 3 ? DESIRED_SCOPE_UPDATE_INCLUDED : DESIRED_SCOPE_REPLACE_PROFILE;
             r = ops.apply(host, pinned);
             // Coarser cards may refuse this very lock.  Where the offset lives in the
             // VF table, which is what this is about, it has to work.

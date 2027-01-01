@@ -276,7 +276,7 @@ or half-apply a VF write as modelled is unverified.
 - Cross-platform differential tests (`tests/sim_differential_tests.cpp`,
   `20850-20882`), automated 9-scenario end-to-end `DIFF_SUMMARY` comparison
   (`tools/sim_differential_compare.py`, 9/9 matched with documented
-  `INTENTIONAL_DIFFS` incl. Linux `HARD` pin tail offsets vs Windows stock
+  `PLATFORM_EXPECTATIONS` incl. Linux `HARD` pin tail offsets vs Windows stock
   tail), the `stateful_sim` libFuzzer target (`tests/stateful_sim_fuzz.h`), and
   the integrated production-path fuzzer (`tests/integrated_sim_fuzz.cpp`) cover
   `F-APPLY-CEILING`, Pascal absent-clamp rules, Ampere `memoryMayDropFlatten`

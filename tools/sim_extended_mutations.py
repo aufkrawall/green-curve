@@ -73,7 +73,7 @@ EXTENDED_MUTATIONS = (
      "old": "(leftOut ? 0 : currentGlobalkHz)",
      "new": "(false && leftOut ? 0 : currentGlobalkHz)",
      "desc": "Points a selective offset left out are briefly raised when the offset changes"},
-    {"id": "M91_lnx_rollback_adds_both_settings", "suite": "linux_fuzz", "expect": ("20516",),
+    {"id": "M91_lnx_rollback_adds_both_settings", "suite": "linux_sim", "expect": ("22135", "22705"),
      "file": "source/linux_backend_rollback.h",
      "old": "        !linux_rollback_lower_vf_first(g, snapshot)) {",
      "new": "        false) {",
