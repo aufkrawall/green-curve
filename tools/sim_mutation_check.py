@@ -751,7 +751,9 @@ def run_suite_win(suite, work_root, clang, ver, out_exe, expect, timeout_s, part
         probe = os.path.join(work_root, "sim_world_probe.cpp")
         with open(probe, "w", encoding="utf-8") as fh:
             fh.write('#include <cstdio>\nint run_sim_virtual_world_tests();\nint run_scoped_apply_tests();\n'
+                     'int run_fan_stall_tests();\nint run_gui_auto_restore_notice_tests();\n'
                      'int main(){ int rc = run_scoped_apply_tests(); if (!rc) rc = run_sim_virtual_world_tests(); '
+                     'if (!rc) rc = run_gui_auto_restore_notice_tests(); if (!rc) rc = run_fan_stall_tests(); '
                      'if(rc) std::fprintf(stderr,"rc=%d\\n",rc); return rc; }\n')
         cmd = [
             clang, "-std=c++17", "-O1", "-DNDEBUG",
@@ -761,6 +763,8 @@ def run_suite_win(suite, work_root, clang, ver, out_exe, expect, timeout_s, part
             "-o", out_exe, probe,
             os.path.join(tst, "sim_virtual_world_tests.cpp"),
             os.path.join(tst, "scoped_apply_tests.cpp"),
+            os.path.join(tst, "fan_stall_tests.cpp"),
+            os.path.join(tst, "gui_auto_restore_notice_tests.cpp"),
             os.path.join(src, "fan_curve.cpp"),
             os.path.join(src, "config_text_utils.cpp"),
             os.path.join(src, "vf_backends.cpp"),

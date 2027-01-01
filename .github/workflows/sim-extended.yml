@@ -120,7 +120,7 @@ jobs:
           - {name: changes, only: "M110,M112,M113,M115,M117,M118,M119,M120,M121"}
           - {name: recovery, only: "M49,M50,M51,M52,M60,M61,M62,M63,M64,M65,M66"}
           - {name: handback, only: "M122,M123,M124,M125,M126,M127"}
-          - {name: rises, only: "M142,M143,M144,M145,M146,M147,M148,M149"}
+          - {name: rises, only: "M142,M143,M144,M145,M146,M147,M148,M149,M151,M152"}
     runs-on: windows-2025-vs2026
     timeout-minutes: 180
     steps:

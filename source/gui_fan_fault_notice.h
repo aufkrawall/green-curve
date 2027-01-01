@@ -16,12 +16,17 @@
 // it, like the automatic-restore balloon.
 static GcFanFaultObserver g_guiFanFaultObserver = {};
 static GcFanHeatObserver g_guiFanHeatObserver = {};
-static bool g_guiFanFaultBalloonPending = false;
-static char g_guiFanFaultBalloonTitle[64] = {};
-static char g_guiFanFaultBalloonBody[256] = {};
+// One each: neither may drop or replace the other while it waits.
+struct GuiFanBalloon {
+    bool pending;
+    char title[64];
+    char body[256];
+};
+static GuiFanBalloon g_guiFanFaultBalloon = {};
+static GuiFanBalloon g_guiFanHeatBalloon = {};
 
-static void gui_fan_fault_flush_balloon() {
-    if (!g_guiFanFaultBalloonPending || !g_app.trayIconAdded) return;
+static void gui_fan_flush_balloon(GuiFanBalloon* balloon, const char* what) {
+    if (!balloon->pending || !g_app.trayIconAdded) return;
     NOTIFYICONDATAA nid = {};
     nid.cbSize = sizeof(nid);
     nid.hWnd = g_app.hMainWnd;
@@ -29,14 +34,14 @@ static void gui_fan_fault_flush_balloon() {
     nid.uFlags = NIF_INFO;
     // Audible on purpose: unlike a paused automation, this is about cooling.
     nid.dwInfoFlags = NIIF_WARNING;
-    StringCchCopyA(nid.szInfoTitle, ARRAY_COUNT(nid.szInfoTitle), g_guiFanFaultBalloonTitle);
-    StringCchCopyA(nid.szInfo, ARRAY_COUNT(nid.szInfo), g_guiFanFaultBalloonBody);
+    StringCchCopyA(nid.szInfoTitle, ARRAY_COUNT(nid.szInfoTitle), balloon->title);
+    StringCchCopyA(nid.szInfo, ARRAY_COUNT(nid.szInfo), balloon->body);
     if (Shell_NotifyIconA(NIM_MODIFY, &nid)) {
-        g_guiFanFaultBalloonPending = false;
-        debug_log("GUI: fan fault tray notice shown\n");
+        balloon->pending = false;
+        debug_log("GUI: %s tray notice shown\n", what);
     } else {
-        debug_log_on_change("GUI: fan fault tray notice refused by the shell (error %lu); will retry\n",
-                            GetLastError());
+        debug_log_on_change("GUI: %s tray notice refused by the shell (error %lu); will retry\n",
+                            what, GetLastError());
     }
 }
 
@@ -45,42 +50,48 @@ static void gui_announce_fan_fault() {
     if (gc_fan_fault_observe(&g_guiFanFaultObserver, fault)) {
         char status[256] = {};
         if (gc_fan_fault_compose(fault, status, sizeof(status),
-                g_guiFanFaultBalloonTitle, sizeof(g_guiFanFaultBalloonTitle),
-                g_guiFanFaultBalloonBody, sizeof(g_guiFanFaultBalloonBody))) {
+                g_guiFanFaultBalloon.title, sizeof(g_guiFanFaultBalloon.title),
+                g_guiFanFaultBalloon.body, sizeof(g_guiFanFaultBalloon.body))) {
             debug_log("GUI: fan fault notice (kind=%s serial=%u fan=%u pct=%u handback=%s tray=%d): %s\n",
                 gc_fan_fault_kind_name(fault->kind), (unsigned int)fault->serial,
                 (unsigned int)fault->fanIndex, (unsigned int)fault->commandedPercent,
                 gc_fan_fault_handback_name(fault->handback),
                 g_app.trayIconAdded ? 1 : 0, status);
             set_profile_status_text("%s", status);
-            g_guiFanFaultBalloonPending = true;
+            g_guiFanFaultBalloon.pending = true;
         }
     } else if (fault->kind == SERVICE_FAN_FAULT_NONE) {
         // Cleared by an Apply or Reset: a balloon still waiting is no longer true.
-        g_guiFanFaultBalloonPending = false;
+        g_guiFanFaultBalloon.pending = false;
     }
     // Critically hot while the user's own setting holds the fan down.  The
     // setting stays; saying so is the point (fan_heat_notice_policy.h).
     GcFanHeatInput heat = {};
+    heat.gpu = gc_fan_heat_gpu_key(g_app.selectedGpu);
     heat.temperatureValid = g_app.gpuTemperatureValid;
     heat.temperatureC = g_app.gpuTemperatureC;
     heat.fanMode = g_app.activeFanMode;
     heat.faultPublished = fault->kind != SERVICE_FAN_FAULT_NONE;
     heat.fanCount = g_app.fanCount;
+    heat.fanMinPct = g_app.fanMinPct;
     heat.fanMaxPct = g_app.fanMaxPct;
-    heat.targetPercent = g_app.fanTargetPercent;
+    heat.fixedPercent = g_app.activeFanFixedPercent;
+    heat.curve = &g_app.activeFanCurve;
     if (gc_fan_heat_observe(&g_guiFanHeatObserver, heat)) {
         char status[256] = {};
         gc_fan_heat_compose(heat, status, sizeof(status),
-            g_guiFanFaultBalloonTitle, sizeof(g_guiFanFaultBalloonTitle),
-            g_guiFanFaultBalloonBody, sizeof(g_guiFanFaultBalloonBody));
-        debug_log("GUI: fan heat notice (temp=%d mode=%d lowest=%d%% tray=%d)\n",
+            g_guiFanHeatBalloon.title, sizeof(g_guiFanHeatBalloon.title),
+            g_guiFanHeatBalloon.body, sizeof(g_guiFanHeatBalloon.body));
+        debug_log("GUI: fan heat notice (temp=%d mode=%d setting=%d%% tray=%d)\n",
             heat.temperatureC, heat.fanMode, gc_fan_heat_limited_percent(heat),
             g_app.trayIconAdded ? 1 : 0);
         set_profile_status_text("%s", status);
-        g_guiFanFaultBalloonPending = true;
+        g_guiFanHeatBalloon.pending = true;
+    } else if (!g_guiFanHeatObserver.active) {
+        g_guiFanHeatBalloon.pending = false;  // cooled down, or a new setting
     }
-    gui_fan_fault_flush_balloon();
+    gui_fan_flush_balloon(&g_guiFanHeatBalloon, "fan heat");
+    gui_fan_flush_balloon(&g_guiFanFaultBalloon, "fan fault");  // the last word
 }
 
 #endif // GREEN_CURVE_GUI_FAN_FAULT_NOTICE_H

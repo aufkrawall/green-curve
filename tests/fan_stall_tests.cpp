@@ -393,16 +393,36 @@ static int run() {
     s.gpuTemperatureC = 95;
     s.fanCount = 2;
     s.fanMaxPct = 100;
-    s.fanTargetPercent[0] = 100;
-    s.fanTargetPercent[1] = 40;
+    // No driver reading of the target: that must not look like a fan at 0%.
+    s.activeFanFixedPercent = 40;
+    fan_curve_set_default(&s.activeFanCurve);
     // Only a user's own setting is worth a word, and only with room left.
     s.activeFanMode = FAN_MODE_AUTO;
     if (gc_fan_heat_active(false, gc_fan_heat_input(s))) return 22200;
-    s.activeFanMode = FAN_MODE_CURVE;
+    s.activeFanMode = FAN_MODE_FIXED;
     if (!gc_fan_heat_active(false, gc_fan_heat_input(s)) || gc_fan_heat_limited_percent(gc_fan_heat_input(s)) != 40) return 22201;
-    s.fanTargetPercent[1] = 100;
+    s.activeFanFixedPercent = 100;
     if (gc_fan_heat_active(true, gc_fan_heat_input(s))) return 22202;
-    s.fanTargetPercent[1] = 40;
+    // The range the driver gives bounds what a setting can ask for.
+    s.activeFanFixedPercent = 0;
+    s.fanMinPct = 30;
+    if (gc_fan_heat_limited_percent(gc_fan_heat_input(s)) != 30) return 22213;
+    s.fanMaxPct = 80;
+    s.activeFanFixedPercent = 90;
+    if (gc_fan_heat_active(false, gc_fan_heat_input(s))) return 22213;
+    s.fanMaxPct = 100;
+    // A curve counts with what it asks for at this temperature.
+    s.activeFanMode = FAN_MODE_CURVE;
+    for (int i = 0; i < FAN_CURVE_MAX_POINTS; ++i) {
+        s.activeFanCurve.points[i].enabled = i < 2;
+        s.activeFanCurve.points[i].temperatureC = i ? 95 : 40;
+        s.activeFanCurve.points[i].fanPercent = i ? 100 : 30;
+    }
+    if (gc_fan_heat_active(false, gc_fan_heat_input(s))) return 22214;
+    s.activeFanCurve.points[1].fanPercent = 60;
+    if (!gc_fan_heat_active(false, gc_fan_heat_input(s)) || gc_fan_heat_limited_percent(gc_fan_heat_input(s)) != 60) return 22214;
+    s.activeFanMode = FAN_MODE_FIXED;
+    s.activeFanFixedPercent = 40;
     s.fanFault.kind = SERVICE_FAN_FAULT_STALL;
     if (gc_fan_heat_active(true, gc_fan_heat_input(s))) return 22203;
     s.fanFault = ServiceFanFault{};
@@ -417,6 +437,12 @@ static int run() {
         s.gpuTemperatureC = step.c;
         if (gc_fan_heat_observe(&seen, gc_fan_heat_input(s)) != step.fresh || seen.active != step.active) return 22204;
     }
+    // The other card of a pair starts its own episode.
+    s.adapterCount = 2;
+    s.selectedAdapterIndex = 1;
+    s.adapters[1].valid = true;
+    s.adapters[1].pciBus = 7;
+    if (!gc_fan_heat_observe(&seen, gc_fan_heat_input(s)) || gc_fan_heat_observe(&seen, gc_fan_heat_input(s))) return 22215;
     char status[256] = {}, title[64] = {}, body[256] = {};
     gc_fan_heat_compose(gc_fan_heat_input(s), status, sizeof(status), title, sizeof(title), body, sizeof(body));
     if (!std::strstr(status, "90 C") || !std::strstr(status, "40%") || !std::strstr(body, "40%")) return 22205;

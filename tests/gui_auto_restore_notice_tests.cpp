@@ -13,6 +13,8 @@
 #define ARRAY_COUNT(a) (sizeof(a) / sizeof((a)[0]))
 #endif
 
+#include "fan_curve_api.h"
+
 namespace gui_notice_fixture {
 
 struct NOTIFYICONDATAA {
@@ -30,7 +32,10 @@ static struct {
     ServiceFanFault serviceFanFault;
     bool gpuTemperatureValid;
     int gpuTemperatureC, activeFanMode;
-    unsigned int fanCount, fanMaxPct, fanTargetPercent[MAX_GPU_FANS];
+    unsigned int fanCount, fanMinPct, fanMaxPct;
+    int activeFanFixedPercent;
+    FanCurveConfig activeFanCurve;
+    GpuAdapterInfo selectedGpu;
 } g_app = {};
 static char status[256] = {};
 static int statusWrites = 0, balloonAttempts = 0, balloonsShown = 0;
@@ -83,7 +88,7 @@ static int run_fan_fault_cases() {
     int shown = balloonsShown;
     gui_announce_fan_fault();
     if (!strstr(status, "Fan 2 stopped turning at 45%") || balloonsShown != shown + 1 ||
-        strcmp(g_guiFanFaultBalloonTitle, "GPU fan stopped turning") != 0) return 12880;
+        strcmp(g_guiFanFaultBalloon.title, "GPU fan stopped turning") != 0) return 12880;
     // Announced once per fault.
     int writes = statusWrites;
     gui_announce_fan_fault();
@@ -92,10 +97,10 @@ static int run_fan_fault_cases() {
     fault.serial = 2;
     g_app.trayIconAdded = false;
     gui_announce_fan_fault();
-    if (!g_guiFanFaultBalloonPending || balloonsShown != shown + 1) return 12882;
+    if (!g_guiFanFaultBalloon.pending || balloonsShown != shown + 1) return 12882;
     g_app.trayIconAdded = true;
     gui_announce_fan_fault();
-    if (g_guiFanFaultBalloonPending || balloonsShown != shown + 2) return 12883;
+    if (g_guiFanFaultBalloon.pending || balloonsShown != shown + 2) return 12883;
     // Cleared by an Apply or Reset, then the same producer serial again (a
     // restarted service numbers from 1): news again.  Announced after the
     // automatic-restore notice, the fan has the last word on the status line.
@@ -116,15 +121,42 @@ static int run_fan_fault_cases() {
     g_app.activeFanMode = FAN_MODE_FIXED;
     g_app.fanCount = 2;
     g_app.fanMaxPct = 100;
-    g_app.fanTargetPercent[0] = g_app.fanTargetPercent[1] = 30;
+    g_app.activeFanFixedPercent = 30;
+    g_app.selectedGpu.valid = true;
+    g_app.selectedGpu.pciBus = 1;
     gui_announce_fan_fault();
     if (balloonsShown != shown + 3) return 22206;
     fault = ServiceFanFault{};
     gui_announce_fan_fault();
     if (!strstr(status, "GPU critically hot: 93 C") || !strstr(status, "30%") || balloonsShown != shown + 4 ||
-        strcmp(g_guiFanFaultBalloonTitle, "GPU critically hot") != 0) return 22207;
+        strcmp(g_guiFanHeatBalloon.title, "GPU critically hot") != 0) return 22207;
     gui_announce_fan_fault();
     if (balloonsShown != shown + 4) return 22208;
+    // Another card in the same state is news of its own.
+    g_app.selectedGpu.pciBus = 2;
+    gui_announce_fan_fault();
+    if (balloonsShown != shown + 5) return 22209;
+    // Without a tray icon, or while the shell refuses, the notice waits; the
+    // absence of a fan failure says nothing about it.
+    g_app.selectedGpu.pciBus = 3;
+    g_app.trayIconAdded = false;
+    for (int tick = 0; tick < 3; ++tick) gui_announce_fan_fault();
+    g_app.trayIconAdded = true;
+    shellAccepts = false;
+    for (int tick = 0; tick < 3; ++tick) gui_announce_fan_fault();
+    if (!g_guiFanHeatBalloon.pending || balloonsShown != shown + 5) return 22210;
+    shellAccepts = true;
+    gui_announce_fan_fault();
+    if (g_guiFanHeatBalloon.pending || balloonsShown != shown + 6) return 22211;
+    // One that is no longer true is not shown late.
+    g_app.selectedGpu.pciBus = 4;
+    g_app.trayIconAdded = false;
+    gui_announce_fan_fault();
+    g_app.gpuTemperatureC = 60;
+    gui_announce_fan_fault();
+    g_app.trayIconAdded = true;
+    gui_announce_fan_fault();
+    if (g_guiFanHeatBalloon.pending || balloonsShown != shown + 6) return 22212;
     expectSound = false;
     return 0;
 }
