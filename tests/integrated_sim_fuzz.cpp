@@ -143,7 +143,9 @@ static int run_integrated_input(const uint8_t* data, size_t size,
     RetiredNonFanGuard retiredGuard{};
     fuzz_model::Unverified unverified{};
     fuzz_model::ExactScalars exact{};
-#if !defined(_WIN32)
+#if defined(_WIN32)
+    bool heldByFailure = false;  // the model's fan is the emergency duty, nobody's choice
+#else
     bool linuxFanEmergencyHoldExpected = false;
     bool intentForgotten = false;  // a restart kept settings only on disk
     int linuxHoldDutyBaseline = 0;
@@ -153,11 +155,28 @@ static int run_integrated_input(const uint8_t* data, size_t size,
         if (statsOut) { ++statsOut->appliesAttempted; statsOut->note_request(d); }
         int preOffMHz[VF_NUM_POINTS] = {};
         gc_sim::ref_capture_offsets_mhz(host.world.gpus[0], preOffMHz);
+#if defined(_WIN32)
+        // The hold ends by itself once the driver has every fan, as after a suspend.
+        if (heldByFailure && !fan_recovery_hold_published(g_serviceFanFault)) {
+            if (!host.world.gpus[0].all_fans_auto()) {
+                std::fprintf(stderr, "INTEGRATED_FUZZ FAN-HOLD FORGOTTEN [%s]: a fan is still held\n", tag);
+                if (!printTrace) dump_trace_log(traceBuf);
+                return 20501;
+            }
+            heldByFailure = model.hasFan = false;
+        }
+#endif
         const int writesBefore = host.world.gpus[0].totalHardwareWrites;
         const gc_sim::RefDomainState prevModel = model;
         [[maybe_unused]] const bool curveDisturbed = unverified.curve;
 #if defined(_WIN32)
-        constexpr bool fanDormant = false;  // Windows drops the intent itself
+        // A held fan is no part of a request that names none (service_intent_without_held_fan()).
+        const bool fanDormant = fan_recovery_hold_published(g_serviceFanFault);
+        unsigned int heldDuty[MAX_GPU_FANS] = {};
+        for (unsigned int f = 0; fanDormant && !d.hasFan && f < host.world.gpus[0].profile.fanCount && f < MAX_GPU_FANS; ++f) {
+            const auto& fn = host.world.gpus[0].fans[f];
+            if (fn.policy == NVML_FAN_POLICY_MANUAL) heldDuty[f] = fn.targetDutyPct;
+        }
 #else
         const bool fanDormant = host.ctl.stateUncertain && unverified.fan;
 #endif
@@ -232,6 +251,9 @@ static int run_integrated_input(const uint8_t* data, size_t size,
         }
         if (r.status == SERVICE_STATUS_OK) {
             if (statsOut) ++statsOut->appliesSucceeded;
+#if defined(_WIN32)
+            if (d.hasFan) heldByFailure = false;
+#endif
             retiredGuard.clear_replaced_by(d, rst);
             const DesiredSettings e = exact.as_understood(d, rst, prevModel, kLegacyGpuReplacesLock, fanDormant);
             exact.applied(e);
@@ -272,7 +294,17 @@ static int run_integrated_input(const uint8_t* data, size_t size,
                 if (!printTrace) dump_trace_log(traceBuf);
                 return rv.code;
             }
-#if !defined(_WIN32)
+#if defined(_WIN32)
+            // The same for Windows, fan by fan: after a partial handback the driver has the others.
+            for (unsigned int f = 0; f < MAX_GPU_FANS; ++f) {
+                const auto& fn = host.world.gpus[0].fans[f];
+                if (!heldDuty[f] || (fn.policy == NVML_FAN_POLICY_MANUAL && fn.targetDutyPct >= heldDuty[f])) continue;
+                std::fprintf(stderr, "INTEGRATED_FUZZ FAN-HOLD REGRESSION [%s]: fan%u policy=%u duty=%u%% (held at %u%%)\n",
+                             tag, f, fn.policy, fn.targetDutyPct, heldDuty[f]);
+                if (!printTrace) dump_trace_log(traceBuf);
+                return 20501;
+            }
+#else
             // Finding 1 independent check: an unrelated Apply must never drop
             // emergency cooling back to a dormant manual fan duty!
             if (linuxFanEmergencyHoldExpected && !d.hasFan) {
@@ -313,6 +345,7 @@ static int run_integrated_input(const uint8_t* data, size_t size,
             } else if (g_serviceActiveDesired.hasFan && !g_serviceActiveDesired.hasPowerLimit &&
                        !g_serviceActiveDesired.hasGpuOffset && !g_serviceActiveDesired.hasLock) {
                 gc_sim::ref_model_record_failure(model, true, true, true, true);
+                heldByFailure = true;
             }
 #endif
         }
@@ -420,6 +453,7 @@ static int run_integrated_input(const uint8_t* data, size_t size,
                     retiredGuard.gpu = retiredGuard.mem = retiredGuard.pwr = retiredGuard.lock = true;
                 }
                 gc_sim::ref_model_record_failure(model, true, true, keptEmg, true);
+                heldByFailure = keptEmg;
                 exact = {};
                 if (keptEmg) {
                     gc_sim::SimViolation rv{};
@@ -1204,6 +1238,9 @@ int main(int argc, char** argv) {
         // The rest use every operation: saved settings that are gone after a
         // suspend, and a leftover offset in the re-measured low end of the curve.
         {0x77777777u, 44}, {0x12345678u, 20400}, {0x12345678u, 21348},
+        // A clock out of reach while an offset is set, 6 MHz lost in a suspend, a fan that
+        // is held at full speed while the driver has the others, and a hold a suspend ended.
+        {0xC0FFEE42u, 90}, {4711u, 108}, {90210u, 33}, {13u, 11},
     };
     constexpr size_t kPinnedExtendedFrom = 11;
     for (size_t i = 0; i < sizeof(pinnedSeqs) / sizeof(pinnedSeqs[0]); ++i) {
