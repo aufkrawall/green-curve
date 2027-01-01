@@ -302,7 +302,7 @@ static int run_integrated_input(const uint8_t* data, size_t size,
                                  "INTEGRATED_FUZZ PREWRITE UNCERTAIN [%s]: msg=%s\n",
                                  tag, r.message);
                     if (!printTrace) dump_trace_log(traceBuf);
-                    return 20568;
+                    return 22804;
                 }
 #endif
             }
@@ -495,7 +495,7 @@ static int run_integrated_input(const uint8_t* data, size_t size,
                                  host.world.gpus[0].scalarMemOffsetP0EffMHz,
                                  host.world.gpus[0].powerLimitMw);
                     if (!printTrace) dump_trace_log(traceBuf);
-                    return 20565;
+                    return 22805;
                 }
             }
 #endif
@@ -548,7 +548,7 @@ static int run_integrated_input(const uint8_t* data, size_t size,
                                  g.active_scalar_gpu_offset_mhz(), g.scalarMemOffsetP0EffMHz,
                                  g.powerLimitMw, g.pinActive ? 1 : 0, anyVf ? 1 : 0);
                     if (!printTrace) dump_trace_log(traceBuf);
-                    return 20565;
+                    return 22806;
                 }
             }
             if (!g_serviceHasActiveDesired) {
@@ -585,7 +585,7 @@ static int run_integrated_input(const uint8_t* data, size_t size,
                              "INTEGRATED_FUZZ UNCERTAIN RESUME RESURRECTED: dw=%d active=%d msg=%s\n",
                              resDw, host.ctl.hasActiveDesired ? 1 : 0, rres.message);
                 if (!printTrace) dump_trace_log(traceBuf);
-                return 20565;
+                return 22807;
             }
             if (!host.ctl.hasActiveDesired) {
                 exact = {};
@@ -714,7 +714,7 @@ static int run_integrated_input(const uint8_t* data, size_t size,
             if (r.status == SERVICE_STATUS_OK || !honest) {
                 std::fprintf(stderr, "INTEGRATED_FUZZ INVALID REQUEST: %s\n", line);
                 if (!printTrace) dump_trace_log(traceBuf);
-                return 20570;
+                return 22808;
             }
             if (wrote) {
                 unverified.disturbed();
@@ -775,7 +775,7 @@ static int run_integrated_input(const uint8_t* data, size_t size,
 #if !defined(_WIN32)
             // Known limit: low points left by a crash in the middle of a failed
             // write have no owner any more until a Reset.
-            if (rc == 20569 && intentForgotten && std::strstr(truth, "is reported, VF point")) {
+            if (rc == 22801 && intentForgotten && std::strstr(truth, "is reported, VF point")) {
                 if (statsOut) ++statsOut->forgivenCurve;
                 model.uncertain = true;
                 continue;

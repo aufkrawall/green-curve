@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 aufkrawall
 // SPDX-License-Identifier: MIT
 //
-// End-to-end Linux headless simulation scenarios (assertion codes 20600-15699)
+// End-to-end Linux headless simulation scenarios (assertion codes 20600-20699)
 // driving the real linux_daemon.cpp + linux_backend.cpp + linux_fan_runtime.h
 // across all GPU generations, thermal/fan safety, hot/cold boots, standby,
 // crash handback, multi-GPU isolation, multi-user fairness, and seeded

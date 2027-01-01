@@ -78,7 +78,7 @@ EXTENDED_MUTATIONS = (
      "old": "        !linux_rollback_lower_vf_first(g, snapshot)) {",
      "new": "        false) {",
      "desc": "A rollback restores the old offset while the failed curve is still set"},
-    {"id": "M92_lnx_lost_settings_claimed", "suite": "linux_fuzz", "expect": ("20569",),
+    {"id": "M92_lnx_lost_settings_claimed", "suite": "linux_fuzz", "expect": ("22801",),
      "file": "source/linux_daemon.cpp",
      "old": "            if (!hadPrevious) unverifiedBefore |=",
      "new": "            if (false) unverifiedBefore |=",

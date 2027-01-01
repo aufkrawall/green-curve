@@ -2,14 +2,14 @@
 // SPDX-License-Identifier: MIT
 //
 // Integrated Windows service simulation suites 5-8:
-//   Suite 5 (20765-15779): Fresh driver install, driver upgrade install
+//   Suite 5 (20765-20779): Fresh driver install, driver upgrade install
 //                          (mapped vs on-disk detection, mature vs immature &
 //                          standby-frozen unbiased proof, non-demand SCM start
 //                          rejection, restart-loop spam ledger), and PnP disable
-//   Suite 6 (20780-15789): Multi-GPU isolation (Blackwell+Pascal with swapped
+//   Suite 6 (20780-20789): Multi-GPU isolation (Blackwell+Pascal with swapped
 //                          NVML/NvAPI order, dual identical Ampere PCI BDF)
-//   Suite 7 (20790-15809): Multi-user & privilege-escalation security suite
-//   Suite 8 (20810-15819): Seeded deterministic Windows stateful random-walk
+//   Suite 7 (20790-20809): Multi-user & privilege-escalation security suite
+//   Suite 8 (20810-20819): Seeded deterministic Windows stateful random-walk
 
 #ifndef GREEN_CURVE_TESTS_WINDOWS_FULL_SIM_SCENARIOS_SYS_H
 #define GREEN_CURVE_TESTS_WINDOWS_FULL_SIM_SCENARIOS_SYS_H
@@ -841,11 +841,11 @@ inline int run_suite_8_random_walk(SimServiceHost& host) {
         char accCtx[64] = {};
         std::snprintf(accCtx, sizeof(accCtx), "win-rw-accept-s%u", seed);
         if (!gc_sim::ref_stats_check_acceptance_rate(walkStats, accCtx, accV)) {
-            std::fprintf(stderr, "WIN_FULL_SIM [20567] gpu=%s %s\n",
+            std::fprintf(stderr, "WIN_FULL_SIM [22813] gpu=%s %s\n",
                          profiles[gi].name, accV.detail);
         }
         WIN_SIM_CHECK(gc_sim::ref_stats_check_acceptance_rate(walkStats, accCtx, accV),
-                      20567, "random-walk silently rejected too many valid Apply requests");
+                      22813, "random-walk silently rejected too many valid Apply requests");
     }
     return 0;
 }

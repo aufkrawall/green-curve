@@ -2,16 +2,16 @@
 // SPDX-License-Identifier: MIT
 //
 // Integrated Windows service simulation suites 1-4:
-//   Suite 1 (20700-15719): All 6 GPU generations + Blackwell -1005 MHz
+//   Suite 1 (20700-20719): All 6 GPU generations + Blackwell -1005 MHz
 //                          flatten-tail saturation learning/persistence +
 //                          Unsupported/Future R/W + Fanless Notebook + LockOrderOracle
-//   Suite 2 (20720-15739): Closed-loop thermal & fan overheating prevention
+//   Suite 2 (20720-20739): Closed-loop thermal & fan overheating prevention
 //                          (zero-RPM, 15s re-verify hysteresis hold, external
 //                          override re-assert, profile switch chains, 3-fan
 //                          stall -> AUTO, refused AUTO -> emergency 100%,
 //                          no-policy-v2 & tach-less GPUs)
-//   Suite 3 (20740-15749): Hot boot (82 C) & Very Cold boot (15 C) logon restore
-//   Suite 4 (20750-15764): Standby/resume, wake-window fan stash vs stall
+//   Suite 3 (20740-20749): Hot boot (82 C) & Very Cold boot (15 C) logon restore
+//   Suite 4 (20750-20764): Standby/resume, wake-window fan stash vs stall
 //                          exclusion, Fast Startup, and crash ownership handback
 
 #ifndef GREEN_CURVE_TESTS_WINDOWS_FULL_SIM_SCENARIOS_CORE_H

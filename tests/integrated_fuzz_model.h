@@ -134,7 +134,7 @@ inline int check_reported_state(const gc_sim::VirtualGpuDevice& gpu, const gc_si
     if (const gc_u32 doubted = reported.notInForce & ~unverified.domains()) {
         std::snprintf(why, size, "the service doubts settings 0x%x, but nothing happened to 0x%x of them",
                       (unsigned)reported.notInForce, (unsigned)doubted);
-        return 20568;
+        return 22800;
     }
     if (!reported.active || gpu.gpuLost) return 0;
     const DesiredSettings& d = reported.intent;
@@ -143,7 +143,7 @@ inline int check_reported_state(const gc_sim::VirtualGpuDevice& gpu, const gc_si
     if (d.hasMemOffset && vouched(SERVICE_MUTATION_DOMAIN_MEM_OFFSET) && gpu.profile.modernClockOffsetsApi && gpu.scalarMemOffsetP0EffMHz != d.memOffsetMHz * 2) {
         std::snprintf(why, size, "memory offset %d MHz is reported, the GPU has %d effective", d.memOffsetMHz,
                       gpu.scalarMemOffsetP0EffMHz);
-        return 20569;
+        return 22801;
     }
     if (d.hasPowerLimit && vouched(SERVICE_MUTATION_DOMAIN_POWER) && gpu.profile.powerSupported) {
         long long want = (long long)gpu.profile.powerDefaultMw * d.powerLimitPct / 100;
@@ -152,7 +152,7 @@ inline int check_reported_state(const gc_sim::VirtualGpuDevice& gpu, const gc_si
         const long long delta = (long long)gpu.powerLimitMw - want;
         if (delta > 1500 || delta < -1500) {
             std::snprintf(why, size, "power limit %d%% is reported, the GPU has %u mW", d.powerLimitPct, gpu.powerLimitMw);
-            return 20569;
+            return 22801;
         }
     }
     const bool hardLock = d.hasLock && d.lockMode == LOCK_MODE_HARD;
@@ -161,7 +161,7 @@ inline int check_reported_state(const gc_sim::VirtualGpuDevice& gpu, const gc_si
         if (!gpu.pinActive || std::abs((int)gpu.pinMaxMHz - (int)d.lockMHz) > bin) {
             std::snprintf(why, size, "a hard lock at %u MHz is reported, the GPU is %s at %u MHz", d.lockMHz,
                           gpu.pinActive ? "pinned" : "not pinned", gpu.pinMaxMHz);
-            return 20569;
+            return 22801;
         }
     }
     bool explicitPoint = false;
@@ -175,7 +175,7 @@ inline int check_reported_state(const gc_sim::VirtualGpuDevice& gpu, const gc_si
             if (offset < d.gpuOffsetMHz - bin || offset > d.gpuOffsetMHz + bin) {
                 std::snprintf(why, size, "GPU offset %d MHz (exclude %d) is reported, VF point %d has %d", d.gpuOffsetMHz,
                               d.gpuOffsetExcludeLowCount, ci, offset);
-                return 20569;
+                return 22801;
             }
         }
     }
@@ -187,7 +187,7 @@ inline int check_reported_state(const gc_sim::VirtualGpuDevice& gpu, const gc_si
         std::snprintf(why, size, "reported offset %d/%d memory %d/%d, requested %d/%d memory %d/%d", (int)d.hasGpuOffset,
                       d.gpuOffsetMHz, (int)d.hasMemOffset, d.memOffsetMHz, model.hasGpuOffset ? 1 : 0, model.gpuOffsetMHz,
                       model.hasMemOffset ? 1 : 0, model.memDisplayMHz);
-        return 20571;
+        return 22803;
     }
     return 0;
 }

@@ -98,18 +98,18 @@ def check_all(ctx, require_text, forbid_text):
                      f"{fx} normalizes failure exit statuses via gc_test_exit_code()")
     require_text(os.path.join(tests_dir, "linux_full_sim_harness.h"), "pl_mutex_destroy(&g_lock);",
                  "Linux simulator destroys g_lock cleanly across restarts")
-    require_text(os.path.join(tests_dir, "windows_full_sim_win32_shim.h"), "check_disk_io(",
+    require_text(os.path.join(tests_dir, "windows_win32_shim_threads.h"), "check_disk_io(",
                  "Windows simulation shim wires LockOrderOracle::check_disk_io()")
     require_text(os.path.join(tests_dir, "linux_full_sim_harness.h"), "check_disk_io(",
                  "Linux simulation harness wires LockOrderOracle::check_disk_io()")
     for name, calls in (("linux_full_sim_harness.h", ("lockOracle.acquire(", "lockOracle.release(")),
-                        ("windows_full_sim_win32_shim.h", ("lockOracle.acquire(", "lockOracle.release("))):
+                        ("windows_win32_shim_threads.h", ("lockOracle.acquire(", "lockOracle.release("))):
         for call in calls:
             require_text(os.path.join(tests_dir, name), call,
                          f"{name} tells the lock oracle which locks a thread holds")
     require_text(os.path.join(tests_dir, "sim_fault_scheduler.h"), "SimFaultScheduler",
                  "deterministic transaction-level fault scheduler header exists")
-    require_text(os.path.join(tests_dir, "sim_reference_model.h"), "ref_verify_successful_apply(",
+    require_text(os.path.join(tests_dir, "sim_reference_verify.h"), "ref_verify_successful_apply(",
                  "independent reference model header exists")
     require_text(os.path.join(tests_dir, "stateful_sim_fuzz.h"), "fan_emergency_handback_execute(",
                  "stateful fuzzer executes production emergency fan handback policy")

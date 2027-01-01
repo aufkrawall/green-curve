@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 aufkrawall
 // SPDX-License-Identifier: MIT
 //
-// Second-review production defect regression suite (assertion codes 20950-15979):
+// Second-review production defect regression suite (assertion codes 20950-20979):
 //   Suite 10A (Finding C): Failed Apply with combined OC, power, and manual fan
 //     must retire rolled-back tuning intent while keeping emergency fan
 //     ownership, so a later fan-only Auto Apply + standby/resume never

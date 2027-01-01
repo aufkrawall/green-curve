@@ -344,9 +344,10 @@ def run_linux_diff(ver):
     os.makedirs(os.path.dirname(helper), exist_ok=True)
     with open(helper, "w", encoding="utf-8") as fh:
         fh.write(
-            "import os, subprocess, sys\n"
+            "import os, subprocess, sys, tempfile\n"
             f"ver = {ver!r}\n"
-            "out = '/tmp/gc_diff_linux_sim'\n"
+            "work = tempfile.TemporaryDirectory(prefix='gc_diff_')\n"
+            "out = os.path.join(work.name, 'linux_sim')\n"
             "cmd = ['clang++', '-std=c++17', '-O1', '-fno-exceptions', '-fno-rtti',\n"
             "       f'-DAPP_VERSION=\"{ver}\"', '-DAPP_BUILD_NUMBER=1',\n"
             "       '-Isource', '-Itests', '-o', out,\n"

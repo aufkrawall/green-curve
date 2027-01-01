@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 aufkrawall
 // SPDX-License-Identifier: MIT
 //
-// Cross-platform differential simulation tests (assertion codes 20850-15899).
+// Cross-platform differential simulation tests (assertion codes 20850-20899).
 // Drives Windows and Linux pure policies side-by-side over the identical
 // VirtualOsWorld hardware profiles so any divergence in curve planning,
 // Blackwell tail-floor learning, closed-loop fan/zero-RPM/stall behavior,

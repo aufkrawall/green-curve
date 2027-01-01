@@ -56,7 +56,15 @@ start_daemon() {
     timeout 20 sh -c "until [ -S $SOCK ] || ! kill -0 $DAEMON; do sleep 0.1; done"
     test -S $SOCK
 }
-stop_daemon() { kill $DAEMON && wait $DAEMON && ! test -e $SOCK; }
+# A daemon that ignores the request is killed, and its exit code then says so.
+stop_daemon() {
+    kill $DAEMON || return 1
+    (sleep 20; kill -9 $DAEMON) >/dev/null 2>&1 &
+    GUARD=$!
+    wait $DAEMON; rc=$?
+    kill $GUARD 2>/dev/null
+    test $rc = 0 && ! test -e $SOCK
+}
 socket_protected() { test "$(stat -c '%U:%G:%a' $SOCK)" = root:greencurve:660; }
 member_served() {
     as_user $TEST_USER /usr/bin/greencurve --startup-profile none </dev/null &&

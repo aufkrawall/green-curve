@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 aufkrawall
 // SPDX-License-Identifier: MIT
 //
-// Extended integrated Linux daemon simulation scenarios (assertion codes 20695-15699, 20900-15925):
+// Extended integrated Linux daemon simulation scenarios (assertion codes 20695-20699, 20900-20925):
 //   - Repeated start/stop/crash/restart mutex-lifetime verification (Finding 4)
 //   - Emergency fan-handback permutations (Finding 1 exact 3-fan Lovelace repros)
 //   - True failed hardware rollback vs successful rollback (Finding 10)

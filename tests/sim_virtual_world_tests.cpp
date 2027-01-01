@@ -3,7 +3,7 @@
 //
 // Self-tests for the unified virtual GPU/OS world, closed-loop thermal physics,
 // binary NVML/NvAPI ABI dispatcher, overdrive watchdog, and safety oracles
-// (assertion codes 20520-15545).
+// (assertion codes 20520-20545).
 
 #include "sim_driver_dispatch.h"
 #include "sim_invariants.h"

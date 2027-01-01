@@ -24,6 +24,7 @@
 #include "client_settings_model.h"
 #include "linux_tui_internal.h"
 
+#include <algorithm>
 #include <dirent.h>
 #include <functional>
 #include <memory>
@@ -224,9 +225,11 @@ public:
     // The characters inside a drawn control.
     std::string text_of(const ClickAction& a) const {
         std::string text;
-        for (int y = a.y1; y <= a.y2; ++y)
-            for (int x = a.x1; x <= a.x2; ++x)
-                text += state->layout.cells[(size_t)(y - 1) * state->layout.width + (x - 1)].glyph;
+        for (int y = std::max(a.y1, 1); y <= std::min(a.y2, state->layout.height); ++y)
+            for (int x = std::max(a.x1, 1); x <= std::min(a.x2, state->layout.width); ++x) {
+                const size_t cell = (size_t)(y - 1) * state->layout.width + (x - 1);
+                if (cell < state->layout.cells.size()) text += state->layout.cells[cell].glyph;
+            }
         return text;
     }
     void wheel(bool down) {
@@ -315,6 +318,8 @@ public:
         // Widen first: a point may not cross its enabled neighbours.
         for (int i = FAN_CURVE_MAX_POINTS - 1; i >= 0; --i)
             if (!c.points[i].enabled && state->desired.fanCurve.points[i].enabled && !toggle_fan_point(i)) return false;
+        for (int i = 0; i < FAN_CURVE_MAX_POINTS; ++i)
+            if (c.points[i].enabled && !state->desired.fanCurve.points[i].enabled && !toggle_fan_point(i)) return false;
         for (int pass = 0; pass < FAN_CURVE_MAX_POINTS; ++pass) {
             bool done = true;
             for (int i = 0; i < FAN_CURVE_MAX_POINTS; ++i) {

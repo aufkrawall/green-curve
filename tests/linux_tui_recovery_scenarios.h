@@ -127,7 +127,9 @@ inline int fan_choice_for_an_earlier_failure(Bench& b) {
         if (int rc = break_fan(b, other, choice == CURVE)) return rc;
         e.refresh_tick();
         const gc_u32 first = b.host.ctl.fanFault.serial;
-        TUI_CHECK(choice == FIXED ? e.set_fan_fixed(39) : choice == CURVE ? e.set_fan_curve(client_sessions::test_curve(4)) : e.load(3), "choice");
+        FanCurveConfig fewer = client_sessions::test_curve(4);  // and the point comes back
+        fewer.points[1].enabled = 0;
+        TUI_CHECK(choice == FIXED ? e.set_fan_fixed(39) : choice == CURVE ? e.set_fan_curve(fewer) && e.set_fan_curve(client_sessions::test_curve(4)) : e.load(3), "choice");
         b.gpu().fans[last_fan(b)].autoRefused = true;
         if (restarted) {
             if (!b.restart_daemon(false)) return __LINE__;

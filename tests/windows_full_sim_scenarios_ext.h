@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 aufkrawall
 // SPDX-License-Identifier: MIT
 //
-// Extended integrated Windows service simulation suites (assertion codes 20820-15849):
+// Extended integrated Windows service simulation suites (assertion codes 20820-20849):
 //   Suite 9A: Finding 1 exact 3-fan Lovelace emergency-handback reproductions
 //             (fan 0 refuses manual + fan 2 refuses Auto; fan 2 refuses both;
 //             all-fail; 1/2/3-fan permutations; partial readback)

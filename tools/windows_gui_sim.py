@@ -39,6 +39,7 @@ LOW_SCREEN = "1024x660"
 LOW_SCREEN_PARTS = (2,)
 LARGE_SCREEN_PARTS = (0, 1, 2, 3, 5)
 PART_TIMEOUT_SECONDS = 900
+BUILD_TIMEOUT_SECONDS = 300
 
 
 def part_count(tests_dir):
@@ -78,14 +79,15 @@ def build(clang, source_dir, tests_dir, out_dir, version="0", build_number=1,
     with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 2)) as pool:
         results = list(pool.map(
             lambda cmd: subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
-                                       errors="replace"), jobs))
+                                       errors="replace", timeout=BUILD_TIMEOUT_SECONDS), jobs))
     for result in results:
         if result.returncode != 0:
             raise RuntimeError((result.stdout + result.stderr)[-4000:])
     for name in programs:
         exe = os.path.join(out_dir, name + ".exe")
         linked = subprocess.run([clang, *extra_flags, "-o", exe, *objects[name], *LIBRARIES],
-                                cwd=cwd, capture_output=True, text=True, errors="replace")
+                                cwd=cwd, capture_output=True, text=True, errors="replace",
+                                timeout=BUILD_TIMEOUT_SECONDS)
         if linked.returncode != 0:
             raise RuntimeError((linked.stdout + linked.stderr)[-4000:])
     return os.path.join(out_dir, FIXTURE + ".exe")
@@ -109,8 +111,8 @@ def run_parts(fixture, env, parts, cwd=None, timeout=PART_TIMEOUT_SECONDS):
                                   capture_output=True, text=True, errors="replace")
             return entry, done.returncode, done.stdout + done.stderr
         except subprocess.TimeoutExpired as exc:
-            out = exc.stdout or b""
-            text = out.decode("utf-8", "replace") if isinstance(out, bytes) else out
+            text = "".join(out.decode("utf-8", "replace") if isinstance(out, bytes) else out
+                           for out in (exc.stdout, exc.stderr) if out)
             return entry, -1, text + f"\npart {part}: no result after {timeout} s"
     with ThreadPoolExecutor(max_workers=PARALLEL_PARTS) as pool:
         return list(pool.map(one, parts))
