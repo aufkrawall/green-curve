@@ -43,6 +43,8 @@ public:
         }
         for (const SimGpuProfile& profile : {make_turing_tu102_profile(1), make_lovelace_ad102_profile(1)})
             if (const int rc = rollback_without_a_clock_limit(profile)) return rc;
+        for (const SimGpuProfile& profile : {make_turing_tu102_profile(1), make_lovelace_ad102_profile(1), make_blackwell_gb205_profile(1)})
+            if (const int rc = leftover_limit_is_named(profile)) return rc;
         return 0;
     }
 
@@ -309,6 +311,40 @@ private:
             if (!ref_verify_reset_to_stock(gpu(), r.snapshot, "impossible flat tail", v)) return fail(22710, v.detail, r);
         }
         if (r.state.unverifiedDomains) return fail(22710, "a refusal without a write leaves settings unconfirmed", r);
+        return 0;
+    }
+
+    // A failed change whose undo fails, too, leaves its clock limit as protection.
+    // Nobody asked for it: as long as it stays, the answers call the lock unconfirmed.
+    int leftover_limit_is_named(const SimGpuProfile& profile) {
+        bool seen = false;
+        for (const bool locked : {true, false})
+        for (const char* api : {"nvmlDeviceSetClockOffsets(MEM)", "vfSetControl", "nvmlDeviceResetGpuLockedClocks"}) {
+            if (!begin(profile)) return 22700;
+            // With a flat tail of its own, or with lowered points a memory change may drop.
+            ServiceResponse r = ops.apply(host, locked ? flattened(0, DESIRED_SCOPE_REPLACE_PROFILE) : offset(-40, 1, DESIRED_SCOPE_REPLACE_PROFILE), false);
+            if (r.status != SERVICE_STATUS_OK) return fail(22700, "setup", r);
+            DesiredSettings d = locked ? offset(30, 0, DESIRED_SCOPE_REPLACE_PROFILE) : base;
+            d.hasMemOffset = true;
+            d.memOffsetMHz = 200;
+            host.world.faultScheduler.add_api_fault(api, SIM_FAULT_FAIL_AFTER_MUTATION, 1, 80, -1, -1, SIM_FAULT_OP_WRITE);
+            r = ops.apply(host, d, false);
+            host.world.faultScheduler.clear_rules();
+            if (gpu().pinActive) {
+                seen |= !locked;
+                if (!(r.state.unverifiedDomains & SERVICE_MUTATION_DOMAIN_LOCK)) return fail(22713, "a clock limit stayed and the answer does not name it", r);
+            }
+            // Something else does not make it go away, so it does not end the doubt.
+            DesiredSettings power = base;
+            power.applicationScope = DESIRED_SCOPE_UPDATE_INCLUDED;
+            power.hasPowerLimit = true;
+            power.powerLimitPct = 95;
+            r = ops.apply(host, power, false);
+            if (gpu().pinActive && !(r.state.unverifiedDomains & SERVICE_MUTATION_DOMAIN_LOCK)) return fail(22713, "a clock limit is forgotten after an unrelated change", r);
+            r = ops.reset(host);
+            if (r.status != SERVICE_STATUS_OK || gpu().pinActive || r.state.unverifiedDomains) return fail(22714, "Reset left the clock limit", r);
+        }
+        if (!seen && !Ops::kCurveOffsetsNeedBaseline) return fail(22713, "no clock limit stayed, the case tests nothing", ServiceResponse{});
         return 0;
     }
 

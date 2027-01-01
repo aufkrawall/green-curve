@@ -354,8 +354,18 @@ static void daemon_enter_uncertain_state(LinuxGpuController& ctl, const char* re
     if (!ctl.stateUncertain)
         dlog("daemon state: entering uncertain state (%s)\n",
              reason && reason[0] ? reason : "unspecified");
-    ctl.uncertainDomains |= (domains != 0 ? domains : linux_daemon_owned_domains_mask(ctl));
-    ctl.uncertainDomains |= ctl.lifecycleLostDomains;
+    const gc_u32 lock = (gc_u32)SERVICE_MUTATION_DOMAIN_LOCK;
+    if (ctl.lockOpenByLimitOnly) ctl.uncertainDomains &= ~lock;  // judged anew below
+    linux_daemon_add_uncertain(ctl, ctl.lifecycleLostDomains |
+        (domains != 0 ? domains : linux_daemon_owned_domains_mask(ctl)));
+    // The clock limit that protected the failed change stays on the card until
+    // settings cover it.  Nobody asked for it, so it is named.
+    ctl.lockOpenByLimitOnly = ctl.gpu.retainedTransitionCeilingMHz && !(ctl.uncertainDomains & lock);
+    if (ctl.lockOpenByLimitOnly) {
+        ctl.uncertainDomains |= lock;
+        dlog("daemon state: the transition clock limit of %u MHz stays on the GPU; clock lock unconfirmed\n",
+             ctl.gpu.retainedTransitionCeilingMHz);
+    }
     ctl.lifecycleLostDomains = 0;
     ctl.stateUncertain = true;
     ++ctl.uncertainSerial;
@@ -379,7 +389,7 @@ static void daemon_enter_uncertain_after_fan_lockout(LinuxGpuController& ctl, co
     const gc_u32 before = ctl.uncertainDomains;
     // The lockout wrote the fan and nothing else: clocks and power are as
     // confirmed as they were before it, unless the caller knows better.
-    ctl.uncertainDomains |= (gc_u32)SERVICE_MUTATION_DOMAIN_FAN | ctl.lifecycleLostDomains | alsoUnconfirmed;
+    linux_daemon_add_uncertain(ctl, (gc_u32)SERVICE_MUTATION_DOMAIN_FAN | ctl.lifecycleLostDomains | alsoUnconfirmed);
     dlog("daemon state: %s uncertain state (%s); unconfirmed 0x%x -> 0x%x\n",
          ctl.stateUncertain ? "extending the" : "entering", why, (unsigned)before,
          (unsigned)ctl.uncertainDomains);

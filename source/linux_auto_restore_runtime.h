@@ -721,8 +721,8 @@ static LinuxAutoRestoreOutcome daemon_automatic_restore_write(LinuxGpuController
     if (mutation.memoryReleased) ctl.gpu.memoryControlSurfaces = 0;
     if (!hasOwned) { ctl.activeTarget = {}; ctl.activeTargetUuid = {}; ctl.activeTargetRole = GPU_LOCATION_ROLE_REQUIRED; }
     ctl.stateUncertain = false;
-    ctl.uncertainDomains = 0;
-    ctl.lifecycleLostDomains = 0;
+    ctl.uncertainDomains = ctl.lifecycleLostDomains = 0;
+    ctl.lockOpenByLimitOnly = false;
     ctl.fanFailureCount = 0;
     daemon_settle_committed_fan(ctl, hardware, committed, "automatic restore", false);
     if (!hasOwned && keepRecovery)

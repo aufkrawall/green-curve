@@ -170,7 +170,9 @@ inline int deliberate_choices_end_hold(SimDaemonHost& h) {
         if (h.apply(single_edit(h, S_FAN)).status != SERVICE_STATUS_OK || !gpu(h).all_fans_auto() ||
             h.ctl.fanOwnershipMarkerCommitted || linux_daemon_fan_in_emergency_hold(h.ctl)) return 21323;
         // The old manual fan must not come back once everything is confirmed.
-        if (h.apply(single_edit(h, S_MEM)).status != SERVICE_STATUS_OK || h.ctl.stateUncertain) return 21324;
+        if (h.apply(single_edit(h, S_MEM)).status != SERVICE_STATUS_OK) return 21324;
+        // The limit of the failed change went with it, so nothing stays open.
+        if (h.ctl.stateUncertain || linux_daemon_unverified_domains(h.ctl) || gpu(h).pinActive) return 21324;
         h.step_time(8000);
         if (!gpu(h).all_fans_auto()) return 21325;
         h.stop_daemon(true);
@@ -244,7 +246,7 @@ inline bool at_stock(const SimDaemonHost& h) {
 inline int unverified_settings_matrix(SimDaemonHost& h) {
     static const unsigned int failures[] = {S_GPU, S_MEM, S_POWER, S_LOCK};
     static const unsigned int repairs[] = {S_GPU, S_MEM, S_POWER, S_LOCK, S_FAN};
-    int cases = 0, repaired = 0;
+    int cases = 0, repaired = 0, limits = 0;
     for (unsigned int failure : failures)
     for (int event = EVENT_NONE; event <= EVENT_RESTART; ++event)
     for (unsigned int repair : repairs)
@@ -286,7 +288,9 @@ inline int unverified_settings_matrix(SimDaemonHost& h) {
             unconfirmed = uncertain = S_ALL;
             owned = 0;
         }
-        if (published(h.get_snapshot().state.unverifiedDomains) != unconfirmed) return where + 5;
+        // The clock limit a failed change leaves behind is named for as long as it stays.
+        const bool limit = !(unconfirmed & S_LOCK) && gpu(h).pinActive;
+        if (published(h.get_snapshot().state.unverifiedDomains) != (unconfirmed | (limit ? S_LOCK : 0u))) return where + 5;
 
         DesiredSettings fix = single_edit(h, repair);
         set_scope(&fix, (Scope)scope);
@@ -308,6 +312,7 @@ inline int unverified_settings_matrix(SimDaemonHost& h) {
             return where + 6;
         }
         unconfirmed &= ~model_written(repair, (Scope)scope, resetBaseline, owned, uncertain);
+        if (limit && gpu(h).pinActive) { unconfirmed |= S_LOCK; ++limits; }
         const unsigned int now = published(fixedUp.state.unverifiedDomains);
         if (now != unconfirmed || (h.ctl.stateUncertain != (unconfirmed != 0))) {
             std::fprintf(stderr, "recovery matrix: failure=%u event=%d repair=%u scope=%d: "
@@ -341,7 +346,7 @@ inline int unverified_settings_matrix(SimDaemonHost& h) {
         ++cases;
     }
     // Both branches must have run, or the matrix proves nothing.
-    return cases == 180 && repaired >= 15 && repaired <= 150 ? 0 : 21415;
+    return cases == 180 && repaired >= 15 && repaired <= 150 && limits > 0 ? 0 : 21415;
 }
 
 // A resume that could not reach the GPU loses the settings without a failed

@@ -61,6 +61,10 @@ which they change decides whether a point runs above both settings for a moment.
   rounded to a clock step, so the base behind it is known to one step only; aiming again at
   a point verification accepts moves it by that error, and with many points one was off
   after every pass until the Apply failed.
+- **A clock limit that a failed change left behind is named** as an unconfirmed lock for as
+  long as it stays on the card (Linux: `lockOpenByLimitOnly`), and no longer once an Apply
+  released it. It does not keep a manual fan from starting. Open: after a daemon restart
+  nobody knows about it, NVML has no readback for it.
 - **Points nobody can move are not missing** from a GPU-wide offset
   (`apply_note_uniform_offset_shortfall()`): not editable, or a placeholder below the
   operating range.
@@ -70,8 +74,8 @@ which they change decides whether a point runs above both settings for a moment.
 - **A batch in which nothing moved was dropped, not refused**
   (`vf_zero_readbacks_prove_refusal()`), and is repeated; single failed points once more.
 
-Tests `22120-22143`, `22700-22712`, `8161-8168`, `6547-6548`; mutations `M90-M121`,
-`M135-M150`, `M163-M164`. Open: whether real drivers ever drop
+Tests `22120-22143`, `22700-22714`, `8161-8168`, `6547-6548`; mutations `M90-M121`,
+`M135-M150`, `M163-M166`. Open: whether real drivers ever drop
 or half-apply a VF write as modelled is unverified.
 
 ## Headless multi-generation overdrive verification (2026-12-29)

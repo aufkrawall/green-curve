@@ -203,9 +203,9 @@ CLIENT_MUTATIONS = (
      "desc": "The daemon keeps reporting a held fan although the driver controls it again"},
     {"id": "M76_lnx_repair_refused", "suite": "linux_tui", "parts": FAILED_RESUME, "expect": _part(FAILED_RESUME),
      "file": "source/linux_daemon.cpp",
-     "old": "            const gc_u32 unverifiedAfter = linux_daemon_remaining_unverified_after_apply(",
+     "old": "            gc_u32 unverifiedAfter = linux_daemon_remaining_unverified_after_apply(",
      "new": "            if (unverifiedBefore) { resp->status = SERVICE_STATUS_ERROR; break; }\n"
-            "            const gc_u32 unverifiedAfter = linux_daemon_remaining_unverified_after_apply(",
+            "            gc_u32 unverifiedAfter = linux_daemon_remaining_unverified_after_apply(",
      "desc": "Applying lost settings again is refused; only Reset works"},
     {"id": "M57_lnx_unmarked_fan_accepted", "suite": "linux_sim", "expect": ("21303",),
      "file": FAN_POLICY, "old": UNMARKED_FAN_ACCEPTED[0], "new": UNMARKED_FAN_ACCEPTED[1],

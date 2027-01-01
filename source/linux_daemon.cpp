@@ -289,7 +289,7 @@ static void handle_request(LinuxGpuController& ctl, const ServiceRequest* wireRe
                 resp->status = SERVICE_STATUS_ERROR;
                 break;
             }
-            const gc_u32 unverifiedAfter = linux_daemon_remaining_unverified_after_apply(
+            gc_u32 unverifiedAfter = linux_daemon_remaining_unverified_after_apply(
                 unverifiedBefore, ctl.uncertainDomains, hardware, fanHoldBefore);
             char stateErr[256] = {};
             GraphicsScalarOperation graphicsOperation(ctl.gpu.graphicsRecovery);
@@ -317,6 +317,7 @@ static void handle_request(LinuxGpuController& ctl, const ServiceRequest* wireRe
             LinuxMutationResult mutation = linux_backend_apply(&ctl.gpu, ceiling, &d,
                 effectivePrevious, &committedDesired, resp->message, sizeof(resp->message), &before);
             ctl.gpu.curveInDoubt = false;  // for this request only; the record says what is unconfirmed now
+            unverifiedAfter = linux_daemon_open_after_write(ctl, unverifiedAfter);
             const bool hasOwned = service_scoped_has_owned_intent(committedDesired);
             const bool keepRecovery = (!mutation.memoryReleased && ctl.gpu.memoryControlSurfaces != 0u) ||
                 ctl.gpu.graphicsRecovery.covered != 0u;
@@ -506,6 +507,7 @@ static void handle_request(LinuxGpuController& ctl, const ServiceRequest* wireRe
                 ctl.gpu.memoryControlSurfaces = 0;
                 ctl.stateUncertain = false;
                 ctl.uncertainDomains = ctl.lifecycleLostDomains = 0;
+                ctl.lockOpenByLimitOnly = false;
                 ctl.fanRecoveryHold = false;
                 linux_daemon_clear_stale_handback_fault(ctl);
                 daemon_fan_runtime_note_commit(ctl, "a committed Reset");

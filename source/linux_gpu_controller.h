@@ -56,6 +56,9 @@ struct LinuxGpuController {
     // Partial Applies clear only the domains they explicitly wrote and verified;
     // stateUncertain stays true while any domain remains uncertain.
     gc_u32 uncertainDomains = 0;
+    // The clock lock is in that mask only because the clock limit that protected
+    // a failed change still sits on the GPU.
+    bool lockOpenByLimitOnly = false;
     // Domains whose retained intent a suspend took off the GPU and no restore
     // put back (linux_apply_settlement.h).  Not an uncertain state by itself.
     gc_u32 lifecycleLostDomains = 0;
@@ -169,6 +172,18 @@ static inline bool linux_daemon_fan_dormant(const LinuxGpuController& ctl) {
 
 static inline gc_u32 linux_daemon_unverified_domains(const LinuxGpuController& ctl) {
     return ctl.uncertainDomains | ctl.lifecycleLostDomains;
+}
+
+static inline void linux_daemon_add_uncertain(LinuxGpuController& ctl, gc_u32 domains) {
+    if (domains & SERVICE_MUTATION_DOMAIN_LOCK) ctl.lockOpenByLimitOnly = false;  // open for its own sake
+    ctl.uncertainDomains |= domains;
+}
+
+// What an Apply leaves open once it has written: the lock no longer, if all that
+// kept it open was a limit this Apply has released.
+static inline gc_u32 linux_daemon_open_after_write(const LinuxGpuController& ctl, gc_u32 remaining) {
+    return ctl.lockOpenByLimitOnly && !ctl.gpu.retainedTransitionCeilingMHz
+        ? remaining & ~(gc_u32)SERVICE_MUTATION_DOMAIN_LOCK : remaining;
 }
 
 static inline gc_u32 linux_daemon_request_domains(const DesiredSettings& d) {

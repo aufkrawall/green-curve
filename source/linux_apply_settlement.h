@@ -74,8 +74,10 @@ static bool daemon_fan_request_allowed(const LinuxGpuController& ctl, const Desi
         return false;
     }
     if (!fan_request_is_manual(hardware)) return true;
-    const gc_u32 remaining = linux_daemon_remaining_unverified_after_apply(
+    gc_u32 remaining = linux_daemon_remaining_unverified_after_apply(
         unverifiedBefore, ctl.uncertainDomains, hardware, fanHold);
+    // A leftover clock limit only keeps the GPU cooler.
+    if (ctl.lockOpenByLimitOnly) remaining &= ~(gc_u32)SERVICE_MUTATION_DOMAIN_LOCK;
     if (!remaining) return true;
     char names[96] = {};
     intent_readback_domain_list(remaining, names, sizeof(names));
@@ -132,6 +134,7 @@ static void daemon_settle_committed_domains(LinuxGpuController& ctl, gc_u32 rema
     const gc_u32 before = linux_daemon_unverified_domains(ctl);
     ctl.lifecycleLostDomains = 0;
     ctl.uncertainDomains = remaining;
+    if (!(remaining & SERVICE_MUTATION_DOMAIN_LOCK)) ctl.lockOpenByLimitOnly = false;
     ctl.stateUncertain = remaining != 0;
     if (before || remaining) {
         char names[96] = {};
@@ -150,7 +153,7 @@ static void daemon_note_settings_lost(LinuxGpuController& ctl, const char* why) 
     // The fan worker reasserts and verifies an owned fan by itself.
     const gc_u32 retained = linux_daemon_owned_domains_mask(ctl) &
         ~(gc_u32)(ctl.stateUncertain ? 0 : SERVICE_MUTATION_DOMAIN_FAN);
-    if (ctl.stateUncertain) ctl.uncertainDomains |= retained;
+    if (ctl.stateUncertain) linux_daemon_add_uncertain(ctl, retained);
     else ctl.lifecycleLostDomains |= retained;
     dlog("daemon state: settings not restored (%s); uncertain=0x%x lost=0x%x\n",
          why && why[0] ? why : "unspecified", (unsigned)ctl.uncertainDomains,
