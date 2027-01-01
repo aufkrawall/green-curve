@@ -219,7 +219,7 @@ EXTENDED_MUTATIONS = (
      "old": "const bool ownTail = active && active->hasLock &&",
      "new": "const bool ownTail = false && active->hasLock &&",
      "desc": "Points without a lock end it in the settings but leave its flat tail on the card"},
-    {"id": "M121_win_own_offset_misread", "suite": "win_sim", "parts": SETTINGS_CHANGES, "expect": ("22141",),
+    {"id": "M121_win_own_offset_misread", "suite": "win_sim", "parts": SETTINGS_CHANGES, "expect": ("22133", "22141"),
      "file": "source/main_gpu_state.cpp",
      "old": "        service_own_offset_is_on_curve(g_serviceActiveDesired,",
      "new": "        false && service_own_offset_is_on_curve(g_serviceActiveDesired,",
