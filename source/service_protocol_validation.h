@@ -413,6 +413,8 @@ static inline bool validate_service_state_envelope_for_ipc(
         !service_control_bool_fields_valid(controlState)) return false;
     for (unsigned int i = 0; i < sizeof(state->reservedBool); ++i)
         if (state->reservedBool[i] != 0) return false;
+    if (state->reservedEnvelope != 0 ||
+        (state->unverifiedDomains & ~(gc_u32)SERVICE_MUTATION_DOMAIN_ALL) != 0) return false;
     if (snapshot->adapterCount > MAX_GPU_ADAPTERS ||
         snapshot->numPopulated < 0 || snapshot->numPopulated > VF_NUM_POINTS ||
         snapshot->fanCount > MAX_GPU_FANS ||
@@ -708,7 +710,8 @@ static inline bool service_state_envelope_is_zero(
         state.gpuGeneration == 0 && state.topologySignature == 0 &&
         state.gpuPhase == 0 && state.validSections == 0 &&
         state.startupPolicyMode == 0 && state.startupPolicySlot == 0 &&
-        state.activeDesiredValid == 0 &&
+        state.activeDesiredValid == 0 && state.controlRevision == 0 &&
+        state.unverifiedDomains == 0 && state.reservedEnvelope == 0 &&
         service_scalar_array_is_zero(state.reservedBool);
 }
 

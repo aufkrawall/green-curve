@@ -102,6 +102,21 @@ int run_service_adapter_summary_tests() {
                        SERVICE_ADAPTER_UNCERTAIN | SERVICE_ADAPTER_FAN_OWNED) ||
         s[1].activeProfileSlot != 3 || s[1].gpuPhase != SERVICE_GPU_PHASE_DEGRADED) return 15707;
     if (!summary_test_envelope_valid(r)) return 15708;
+    {
+        // What nobody confirmed is a mask of known settings, and the rest is reserved.
+        ServiceResponse open = r;
+        open.state.unverifiedDomains = SERVICE_MUTATION_DOMAIN_ALL;
+        if (!summary_test_envelope_valid(open)) return 15740;
+        open.state.unverifiedDomains = ~(gc_u32)SERVICE_MUTATION_DOMAIN_ALL;
+        if (summary_test_envelope_valid(open)) return 15741;
+        open.state.unverifiedDomains = 0;
+        open.state.reservedEnvelope = 1;
+        if (summary_test_envelope_valid(open)) return 15742;
+        ServiceStateEnvelope none = {};
+        if (!service_state_envelope_is_zero(none)) return 15743;
+        none.unverifiedDomains = SERVICE_MUTATION_DOMAIN_FAN;
+        if (service_state_envelope_is_zero(none)) return 15743;
+    }
     ServiceGpuUuid twins[3] = {uuids[0], uuids[0], uuids[1]};
     in.uuids = twins;
     ServiceAdapterSummary shared[MAX_GPU_ADAPTERS] = {};
