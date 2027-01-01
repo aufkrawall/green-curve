@@ -12291,6 +12291,19 @@ static int run_all_tests_middle([[maybe_unused]] char** argv) {
         if (gui_mutation_queue_decide(true, true, GUI_MUTATION_RESET,
                 GUI_MUTATION_APPLY) != GUI_MUTATION_QUEUE_KEEP_PENDING_RESET)
             return 1024;
+        // Only an Apply of the same editor on the same state is known to the draft
+        // queued behind it.
+        if (!gui_mutation_queued_knows_result(GUI_MUTATION_APPLY,
+                GUI_MUTATION_CONTEXT_MANUAL_APPLY, 7, 8, 7, 7)) return 22216;
+        if (gui_mutation_queued_knows_result(GUI_MUTATION_RESET, GUI_MUTATION_CONTEXT_MANUAL_RESET, 7, 8, 7, 7) ||
+            gui_mutation_queued_knows_result(GUI_MUTATION_APPLY, GUI_MUTATION_CONTEXT_AUTO_PROFILE, 7, 8, 7, 7) ||
+            gui_mutation_queued_knows_result(GUI_MUTATION_APPLY, GUI_MUTATION_CONTEXT_APP_LAUNCH, 7, 8, 7, 7))
+            return 22217;
+        // Failed, built on another state, or not based on any.
+        if (gui_mutation_queued_knows_result(GUI_MUTATION_APPLY, GUI_MUTATION_CONTEXT_MANUAL_APPLY, 7, 0, 7, 7) ||
+            gui_mutation_queued_knows_result(GUI_MUTATION_APPLY, GUI_MUTATION_CONTEXT_MANUAL_APPLY, 7, 8, 6, 6) ||
+            gui_mutation_queued_knows_result(GUI_MUTATION_APPLY, GUI_MUTATION_CONTEXT_MANUAL_APPLY, 7, 8, 7, 0))
+            return 22218;
     }
 
     // Read scheduling is deterministic: full-sync requests coalesce and
@@ -17921,6 +17934,15 @@ static int run_all_tests_final() {
                         outcomeCosts[i].outcome) !=
                     outcomeCosts[i].costTokens) return 4641;
             }
+
+            // Unless the peer stays connected after its answer; everybody else
+            // keeps the cost of what they did.
+            if (service_ipc_outcome_after_response(SERVICE_IPC_CONNECTION_ADMISSION_REFUSED, true) !=
+                    SERVICE_IPC_CONNECTION_ADMISSION_REFUSED ||
+                service_ipc_outcome_after_response(SERVICE_IPC_CONNECTION_ADMISSION_REFUSED, false) !=
+                    SERVICE_IPC_CONNECTION_TRANSPORT_FAULT ||
+                service_ipc_outcome_after_response(SERVICE_IPC_CONNECTION_UNKNOWN_COMMAND, false) !=
+                    SERVICE_IPC_CONNECTION_UNKNOWN_COMMAND) return 22219;
 
             // A refused connection leaves its bucket untouched: charging the
             // zero refusal cost is a strict no-op, not a hidden refill.

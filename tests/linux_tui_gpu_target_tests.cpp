@@ -109,6 +109,7 @@ void format_linux_gpu_bdf(const GpuAdapterInfo* target, char* text,
     snprintf(text, textSize, "bus%u", target && target->valid
                                           ? target->pciBus : 0u);
 }
+gc_u32 tui_domains_not_in_force(const ServiceResponse& response) { return response.state.unverifiedDomains; }
 void desired_from_live_response(const ServiceResponse& response,
                                 DesiredSettings* desired) {
     *desired = response.state.activeDesiredValid ? response.desired

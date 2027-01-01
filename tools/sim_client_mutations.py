@@ -33,8 +33,14 @@ EARLIER_FAILURE = ("fan choice for an earlier failure",)
 TWO_WINDOWS = ("concurrent windows",)
 ON_SCREEN = ("controls on the screen",)
 FAILED_RESTORE = ("failed restore after a suspend",)
-FAILED_RESUME = ("retry after a failed resume",)
+FAILED_RESUME = ("settings lost in a resume",)
 DRIVER_AUTO = ("driver takes the fan back",)
+HELD_DUTY = ("choosing the held duty",)
+FAILED_APPLY = ("what a failed Apply says",)
+NO_BASELINE = ("unconfirmed without a baseline reset",)
+WINDOW_CHOICE = ("fan choice survives the window",)
+FAN_ROW = ("fan row after a merge",)
+DETACHED = ("draft stays with its GPU",)
 
 
 def _part(names):
@@ -191,7 +197,7 @@ CLIENT_MUTATIONS = (
      "new": "    if (true || !req->expectedControlRevision) return true;",
      "desc": "The daemon writes a draft that was built on settings which changed since"},
     {"id": "M75_lnx_hold_outlives_driver_auto", "suite": "linux_sim", "expect": ("21447", "21448"),
-     "file": "source/linux_fan_ownership.h",
+     "file": "source/linux_fan_driver_return.h",
      "old": "    if (!linux_daemon_fan_in_emergency_hold(ctl) || !ctl.gpuReady ||",
      "new": "    if (true || !linux_daemon_fan_in_emergency_hold(ctl) || !ctl.gpuReady ||",
      "desc": "The daemon keeps reporting a held fan although the driver controls it again"},
@@ -212,6 +218,57 @@ CLIENT_MUTATIONS = (
     {"id": "M59_lnx_partial_apply_vouches_for_all", "suite": "linux_sim", "expect": ("21037",),
      "file": DOMAINS, "old": EVERYTHING_CONFIRMED[0], "new": EVERYTHING_CONFIRMED[1],
      "desc": "A partial Apply declares settings verified that it never wrote"},
+    {"id": "M153_lnx_lost_settings_shown_as_active", "suite": "linux_tui", "parts": FAILED_RESUME, "expect": _part(FAILED_RESUME),
+     "file": "source/linux_tui_desired_runtime.cpp",
+     "old": "    if (response.state.gpuPhase == SERVICE_GPU_PHASE_READY) return response.state.unverifiedDomains;",
+     "new": "    if (response.state.gpuPhase == SERVICE_GPU_PHASE_READY) return 0u;",
+     "desc": "The editor shows settings a failed resume lost, and the next edit writes them unseen"},
+    {"id": "M154_lnx_refresh_drops_a_held_choice", "suite": "linux_tui", "parts": HELD_DUTY, "expect": _part(HELD_DUTY),
+     "file": TUI_ACTIONS,
+     "old": "    if (!state->dirty && state->fanChoice.chosen && fan_recovery_hold_published",
+     "new": "    if (false && !state->dirty && state->fanChoice.chosen && fan_recovery_hold_published",
+     "desc": "Choosing the duty a held fan runs at is forgotten a second later"},
+    {"id": "M155_lnx_failed_apply_called_unwritten", "suite": "linux_tui", "parts": FAILED_APPLY, "expect": _part(FAILED_APPLY),
+     "file": "source/linux_tui_mutation_actions.cpp",
+     "old": "    if (response.status == SERVICE_STATUS_STALE_STATE && (rebase.moved",
+     "new": "    if ((rebase.moved",
+     "desc": "A half-written Apply is reported as 'nothing was written'"},
+    {"id": "M156_lnx_missing_reset_blocks_the_apply", "suite": "linux_tui", "parts": NO_BASELINE, "expect": _part(NO_BASELINE),
+     "file": "source/linux_tui_mutation_actions.cpp",
+     "old": "        normalized.resetOcBeforeApply = canReset;",
+     "new": "        normalized.resetOcBeforeApply = true;",
+     "desc": "The editor asks for a baseline reset the GPU does not offer"},
+    {"id": "M157_lnx_hold_survives_a_resume", "suite": "linux_sim", "parts": ("--suites=9-9",), "expect": ("22521",),
+     "file": "source/linux_auto_restore_runtime.h",
+     "old": "        // A fan held since before the suspend is the driver's again all the same.\n"
+            "        daemon_fan_reconcile_driver_auto(ctl, \"after the resume\");\n",
+     "new": "",
+     "desc": "Without saved settings a held fan stays reported as held after a suspend"},
+    {"id": "M158_lnx_returned_fan_not_on_record", "suite": "linux_sim", "parts": ("--suites=9-9",), "expect": ("22522",),
+     "file": "source/linux_fan_driver_return.h",
+     "old": "    if (ctl.stateUncertain && !daemon_record_fan_returned(",
+     "new": "    if (false && !daemon_record_fan_returned(",
+     "desc": "The saved record keeps claiming a fan the driver took back"},
+    {"id": "M159_win_save_takes_the_choice_back", "suite": "win_gui", "parts": WINDOW_CHOICE, "expect": _part(WINDOW_CHOICE),
+     "file": "source/main_gpu_state.cpp",
+     "old": "    if (!dirty && !programmatic_edit_update_active()) fan_recovery_choice_clear",
+     "new": "    if (!dirty) fan_recovery_choice_clear",
+     "desc": "Saving or releasing a lock takes back how the user answered a fan failure"},
+    {"id": "M160_win_merge_takes_the_choice_back", "suite": "win_gui", "parts": WINDOW_CHOICE, "expect": _part(WINDOW_CHOICE),
+     "file": "source/gui_draft_rebase.h",
+     "old": "    if (g_guiDraftRebase.draft.fanChoice.chosen && g_guiDraftRebase.draft.fanChoice.holdSerial)",
+     "new": "    if (false && g_guiDraftRebase.draft.fanChoice.chosen)",
+     "desc": "Another window's Apply takes back how the user answered a fan failure"},
+    {"id": "M161_win_every_fan_field_enabled", "suite": "win_gui", "parts": FAN_ROW, "expect": _part(FAN_ROW),
+     "file": "source/gui_service_state.cpp",
+     "old": "        begin_programmatic_edit_update();\n        update_fan_controls_enabled_state();\n        end_programmatic_edit_update();\n",
+     "new": "        for (HWND control : {g_app.hFanModeCombo, g_app.hFanEdit, g_app.hFanCurveBtn}) EnableWindow(control, TRUE);\n",
+     "desc": "After a merge the fan row shows the other mode and takes input for both"},
+    {"id": "M162_win_draft_on_another_gpu", "suite": "win_gui", "parts": DETACHED, "expect": _part(DETACHED),
+     "file": "source/gui_service_state.cpp",
+     "old": "            if (gui_state_dirty() && g_app.guiDraft.attached) gui_project_attached",
+     "new": "            if (gui_state_dirty()) gui_project_attached",
+     "desc": "The curve drafted for one GPU stands in the fields of another"},
 )
 
 

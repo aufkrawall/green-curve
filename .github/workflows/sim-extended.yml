@@ -114,6 +114,7 @@ jobs:
           - {name: part3, only: "M40,M41,M42,M43"}
           - {name: gui, only: "M44,M45,M46,M47,M48"}
           - {name: gui2, only: "M67,M68,M69,M77,M78"}
+          - {name: gui3, only: "M159,M160,M161,M162"}
           - {name: loops, only: "M79,M80,M81,M82,M83,M84,M85,M88"}
           - {name: transitions, only: "M90,M93,M94,M95,M96"}
           - {name: leftovers, only: "M100,M101,M102,M104,M109"}

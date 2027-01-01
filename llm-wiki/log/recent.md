@@ -5,6 +5,23 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2027-01-01: Notices, drafts and refused connections (PR #25 review)
+
+- **Heat warning:** derived from the setting instead of the driver's target readback, one
+  episode per GPU, and no longer lost while the tray icon is missing.
+- **Linux TUI:** settings the GPU does not run are left out and named, like in the Windows
+  window. "Nothing was written" is only said for a request refused as outdated.
+- **Rejected:** treating everything unconfirmed as missing in the TUI. After a failed Apply
+  the previous settings are normally back, so there only what the readback contradicts is
+  left out (`tui_domains_not_in_force()`); otherwise the next edit dropped them.
+- **Linux record of a returned fan:** see `fan-control.md`, "Emergency hold".
+- **Found on the way (Windows):** after a switch of the GPU the curve rows were first drawn
+  from the draft of the card shown before.
+- **Refused pipe connections:** `ReadFile()` on the unread rest of a request returned at once
+  and the answer was thrown away. The rest is now discarded and the wait for the client is
+  short; whoever stays connected pays for it.
+- Not run on hardware.
+
 ## 2027-01-01: Offsets that rise, and conflicts seen too late (PR #25 review)
 
 - Every path that raises the driver's offset lowers raised points first and stops when it

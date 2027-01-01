@@ -195,6 +195,63 @@ inline int hold_and_report_agree(SimDaemonHost& h) {
     return held && ended ? 0 : fail(h, 22519, "the scenario did not reach both outcomes");
 }
 
+// The driver takes a held fan back by itself, in a suspend or a reset.  The hold ends
+// whatever else is set, and the saved record says so too: the next start must neither
+// hold the fan again nor distrust settings that are confirmed.
+inline int hold_ends_on_record_too(SimDaemonHost& h) {
+    enum { FAN_ONLY, SUSPEND_WITH_POWER, APPLY_REFUSED, STORE_FAILS, CASES };
+    static const char* const names[] = {"fan only, suspend", "with power, suspend", "with power, refused Apply", "record not writable"};
+    for (int c = 0; c < CASES; ++c) {
+        DesiredSettings d = fixed_fan(35);
+        if (c != FAN_ONLY) { d.hasPowerLimit = true; d.powerLimitPct = 90; }
+        if (!begin(h, gc_sim::make_blackwell_gb205_profile(1), d)) return fail(h, 22520, "setup", names[c]);
+        const unsigned int last = gpu(h).profile.fanCount - 1u;
+        h.world.gpus[0].fans[last].autoRefused = true;
+        pl_mutex_lock(&g_lock);
+        daemon_fan_runtime_lockout(h.ctl, SERVICE_FAN_FAULT_REPEATED_FAILURES, "test", 0, 35, 0);
+        // What a failed Apply leaves on a GPU nobody set anything else on.
+        if (c == FAN_ONLY) { h.ctl.hasActiveDesired = false; h.ctl.activeDesired = {}; h.ctl.activeTarget = {}; }
+        h.ctl.standbyFanStash = LinuxStandbyFanStash{};
+        pl_mutex_unlock(&g_lock);
+        auto& disk = linux_sim_rt::disk();
+        if (!linux_daemon_fan_in_emergency_hold(h.ctl) || !disk.hasState || disk.state.state != LINUX_DAEMON_RECORD_UNCERTAIN)
+            return fail(h, 22520, "the fan is not held", names[c]);
+        h.world.gpus[0].fans[last].autoRefused = false;
+        for (auto& f : h.world.gpus[0].fans) f.policy = NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW;
+        DesiredSettings memory = make_base_desired();
+        memory.hasMemOffset = true; memory.memOffsetMHz = 200;
+        if (c <= SUSPEND_WITH_POWER) {
+            h.world.suspend_for(30000ull, 44, false);
+            (void)h.resume_restore();
+        } else {
+            // Stopped before its first write, so only the returned fan is on record.
+            disk.failPreparedStore = true;
+            disk.failActiveStore = c == STORE_FAILS;
+            if (h.apply(memory).status == SERVICE_STATUS_OK) return fail(h, 22520, "the Apply was not stopped", names[c]);
+            if (c == STORE_FAILS) {
+                // Not on record, so not over: the next request tries again.
+                if (!linux_daemon_fan_in_emergency_hold(h.ctl) || !(linux_daemon_unverified_domains(h.ctl) & SERVICE_MUTATION_DOMAIN_FAN))
+                    return fail(h, 22523, "a hold ended that the saved record still claims", names[c]);
+                disk.failActiveStore = false;
+                (void)h.apply(memory);
+            }
+            disk.failPreparedStore = false;
+        }
+        if (linux_daemon_fan_in_emergency_hold(h.ctl) || fan_recovery_hold_published(h.get_snapshot().snapshot.fanFault))
+            return fail(h, 22521, "the driver has the fan, but the daemon reports it as held", names[c]);
+        // A resume cannot vouch for the power limit it did not restore.
+        const gc_u32 left = c == SUSPEND_WITH_POWER ? (gc_u32)SERVICE_MUTATION_DOMAIN_POWER : 0u;
+        if ((linux_daemon_unverified_domains(h.ctl) & (SERVICE_MUTATION_DOMAIN_FAN | SERVICE_MUTATION_DOMAIN_POWER)) != left)
+            return fail(h, 22521, "the wrong settings stay in doubt", names[c]);
+        if (disk.hasState != (c != FAN_ONLY)) return fail(h, 22522, "a record without any setting stays, or the settings lost theirs", names[c]);
+        if (disk.hasState && (disk.state.state != (left ? LINUX_DAEMON_RECORD_UNCERTAIN : LINUX_DAEMON_RECORD_ACTIVE) ||
+                              daemon_desired_takes_manual_fan(&disk.state.desired) || !disk.state.desired.hasPowerLimit))
+            return fail(h, 22522, "the saved record still claims the fan, or not the power limit", names[c]);
+        h.stop_daemon(true);
+    }
+    return 0;
+}
+
 }  // namespace handback
 
 inline int run_suite_fan_handback(SimDaemonHost& host) {
@@ -203,6 +260,7 @@ inline int run_suite_fan_handback(SimDaemonHost& host) {
     if (int rc = handback::fan_count_is_remembered(host)) return rc;
     if (int rc = handback::fan_failure_is_about_the_fan(host)) return rc;
     if (int rc = handback::hold_without_a_marker(host)) return rc;
+    if (int rc = handback::hold_ends_on_record_too(host)) return rc;
     return handback::hold_and_report_agree(host);
 }
 

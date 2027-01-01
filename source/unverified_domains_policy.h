@@ -70,6 +70,7 @@ static inline DesiredSettings intent_in_force(const DesiredSettings& retained, g
     }
     if (unverified & SERVICE_MUTATION_DOMAIN_POWER) {
         d.hasPowerLimit = 0;
+        d.powerLimitPct = 100;
         d.powerLimitRatio = 0;
         d.powerRatioNumerator = 0;
         d.powerRatioDenominator = 0;

@@ -232,11 +232,20 @@ static void gui_set_editor_enabled(bool ready) {
     }
     HWND liveControls[] = {
         g_app.hGpuOffsetEdit, g_app.hGpuOffsetExcludeLowEdit,
-        g_app.hMemOffsetEdit, g_app.hPowerLimitEdit, g_app.hFanEdit,
-        g_app.hFanModeCombo, g_app.hFanCurveBtn, g_app.hXbarAdvancedBtn,
+        g_app.hMemOffsetEdit, g_app.hPowerLimitEdit, g_app.hXbarAdvancedBtn,
     };
     for (HWND control : liveControls) {
         if (control) EnableWindow(control, allowDraft ? TRUE : FALSE);
+    }
+    // Which fan field takes input depends on the mode the draft has.
+    if (allowDraft) {
+        begin_programmatic_edit_update();
+        update_fan_controls_enabled_state();
+        end_programmatic_edit_update();
+    } else {
+        HWND fanControls[] = {g_app.hFanModeCombo, g_app.hFanEdit, g_app.hFanCurveBtn};
+        for (HWND control : fanControls)
+            if (control) EnableWindow(control, FALSE);
     }
     if (g_app.hResetBtn) EnableWindow(g_app.hResetBtn, allowLive ? TRUE : FALSE);
     // Apply additionally needs something to apply (F-PENDING).  Reset stays
@@ -260,39 +269,6 @@ static void gui_set_editor_enabled(bool ready) {
     // transport failure and READY adoption passes through. It reads only cached
     // state, so running on the non-READY retry cadence costs nothing.
     update_profile_action_buttons();
-}
-
-static void gui_project_attached_draft_to_controls() {
-    begin_programmatic_edit_update();
-    for (int vi = 0; vi < g_app.numVisible; ++vi) {
-        int ci = g_app.visibleMap[vi];
-        if (ci < 0 || ci >= VF_NUM_POINTS) continue;
-        const char* curveText = g_app.guiDraft.curveText[ci];
-        if (g_app.hEditsMhz[vi]) SetWindowTextA(g_app.hEditsMhz[vi],
-            curveText && curveText[0] ? curveText : "");
-        if (g_app.hEditsMv[vi])
-            set_edit_value(g_app.hEditsMv[vi],
-                g_app.curve[ci].volt_uV / 1000);
-        // No lock-checkbox update here on purpose: draw_lock_checkbox() derives
-        // the tick from g_app.lockedVi/lockMode, which this snapshot projection
-        // does not change.  The paths that DO change them repaint themselves,
-        // and invalidating every lock checkbox on each service tick would be the
-        // background-probe flicker this projection exists to avoid.
-    }
-    if (g_app.hGpuOffsetEdit)
-        SetWindowTextA(g_app.hGpuOffsetEdit, g_app.guiDraft.gpuOffsetText);
-    if (g_app.hGpuOffsetExcludeLowEdit)
-        SetWindowTextA(g_app.hGpuOffsetExcludeLowEdit,
-            g_app.guiDraft.gpuOffsetExcludeLowText);
-    if (g_app.hMemOffsetEdit)
-        SetWindowTextA(g_app.hMemOffsetEdit, g_app.guiDraft.memOffsetText);
-    if (g_app.hPowerLimitEdit)
-        SetWindowTextA(g_app.hPowerLimitEdit,
-            g_app.guiDraft.powerLimitText);
-    if (g_app.hFanEdit)
-        SetWindowTextA(g_app.hFanEdit, g_app.guiDraft.fanFixedText);
-    end_programmatic_edit_update();
-    gui_set_editor_enabled(true);
 }
 
 // Defined in gui_service_stale_read.cpp, which is included after this file
@@ -591,12 +567,16 @@ static void gui_apply_ready_envelope(const ServiceResponse* response,
             if (activeDesiredChanged) gui_draft_follow_unset_points();
             gui_project_attached_draft_to_controls();
         } else {
+            // First, too: populate_edits() draws the boxes from the draft, which can
+            // still be the one for the GPU shown before.
+            if (!wasDirty) gui_draft_capture_clean_projection();
             populate_edits();
             if (!wasDirty) gui_draft_capture_clean_projection();
         }
         if (rebasing) {
             gui_draft_rebase_finish(sameGpu && sameTopology);
-            if (gui_state_dirty()) gui_project_attached_draft_to_controls();
+            // A detached draft belongs to another GPU: its values stay out of these fields.
+            if (gui_state_dirty() && g_app.guiDraft.attached) gui_project_attached_draft_to_controls();
         }
         sync_applied_profile_from_service_metadata();
         update_background_service_controls();

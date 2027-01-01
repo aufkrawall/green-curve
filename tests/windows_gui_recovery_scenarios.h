@@ -250,6 +250,88 @@ inline int failed_restore(Bench& b) {
     return 0;
 }
 
+// The user answers a hold with the very duty the held fan runs at.  Nothing the
+// window does to its own fields afterwards takes that answer back.
+inline int fan_choice_survives_the_window(Bench& b) {
+    enum { STRAIGHT, SAVE, UNLOCK, OTHER_WINDOW, TIMER, CASES };
+    static const char* const names[] = {"straight away", "after Save", "after releasing a lock", "after another window's Apply", "after telemetry"};
+    for (int c = 0; c < CASES; ++c) {
+        if (!b.power_on(gc_sim::make_blackwell_gb205_profile(1), 54)) return __LINE__;
+        Editor e(b, "a"), other(b, "b");
+        if (!e.open()) return __LINE__;
+        if (int rc = break_fan(b, other, false)) return rc;
+        b.gpu().fans[last_fan(b)].autoRefused = false;
+        e.refresh();
+        GUI_CHECK(!e.dirty() && e.shown().fanPercent == 100, names[c]);
+        if (c == UNLOCK) GUI_CHECK(e.set_lock(LOCK_MODE_FLATTEN, 60, b.gpu().profile.stockBaseKHz[60] / 1000u + 45u), "lock");
+        GUI_CHECK(e.set_fan_fixed(100) && e.dirty(), "the choice");
+        if (c == SAVE) GUI_CHECK(e.save(4), "Save");
+        if (c == UNLOCK) GUI_CHECK(e.act(CMD_LOCK, 60, LOCK_MODE_NONE), "releasing the lock");
+        if (c == OTHER_WINDOW) {
+            other.refresh();
+            GUI_CHECK(other.set_power(93) && other.apply().applied && hold_owned(b), "the other window");
+            e.refresh();
+            GUI_CHECK(e.shown().powerLimitPct == 93, "the other window's setting is not shown");
+        }
+        for (int i = 0; c == TIMER && i < 3; ++i) e.refresh_tick();
+        GUI_CHECK(e.dirty(), "the window forgot the choice");
+        const Outcome o = e.apply();
+        GUI_CHECK(o.applied && e.last_request().hasFan && (e.last_mutation().flags & SERVICE_REQUEST_FLAG_FAN_RECOVERY), names[c]);
+        b.step(4000);
+        GUI_CHECK(b.gpu().fans[last_fan(b)].targetDutyPct == 100u && !fan_recovery_hold_published(g_serviceFanFault), "the hold did not end");
+    }
+    return 0;
+}
+
+// Another window changes something while this one has a fan edit of its own: the
+// fan row keeps showing the edit, and only the field that mode uses takes input.
+inline int rebased_fan_controls(Bench& b) {
+    for (const bool curve : {true, false}) {
+        if (!b.power_on(gc_sim::make_blackwell_gb205_profile(1), 48)) return __LINE__;
+        Editor e(b, "a"), other(b, "b");
+        if (!e.open()) return __LINE__;
+        const FanCurveConfig points = client_sessions::test_curve(4);
+        GUI_CHECK((curve ? e.set_fan_fixed(40) : e.set_fan_curve(points)) && e.apply().applied, "setup");
+        GUI_CHECK(other.open(), "the other window");
+        GUI_CHECK(curve ? e.set_fan_curve(points) : e.set_fan_fixed(44), "the fan edit");
+        GUI_CHECK(other.set_power(91) && other.apply().applied, "the other window's Apply");
+        e.refresh();
+        GUI_CHECK(e.dirty() && e.shown().powerLimitPct == 91 && e.shown().fanMode == (curve ? FAN_MODE_CURVE : FAN_MODE_FIXED), "the merged draft");
+        GUI_CHECK(e.link->fanModeShown == (curve ? FAN_MODE_CURVE : FAN_MODE_FIXED), "the list shows the other fan mode");
+        GUI_CHECK((e.link->fanCurveEnabled != 0) == curve && (e.link->fieldEnabled[FIELD_FAN] != 0) == !curve, "a fan field of the other mode takes input");
+        GUI_CHECK(e.apply().applied, "Apply of the merged draft");
+    }
+    return 0;
+}
+
+// The window follows to another GPU while it has a draft for the first.  The draft
+// waits, and the curve on the screen is the one of the GPU that is shown.
+inline int draft_stays_with_its_gpu(Bench& b) {
+    const gc_sim::SimGpuProfile second = gc_sim::make_pascal_gp102_profile(2);
+    if (!b.power_on(gc_sim::make_blackwell_gb205_profile(1), 45, &second)) return __LINE__;
+    Editor e(b, "a"), other(b, "b");
+    if (!e.open()) return __LINE__;
+    GUI_CHECK(e.choose_gpu(0) && e.set_memory(140) && e.apply().applied && e.reset().applied, "setup");
+    const int ci = 60;
+    const unsigned drafted = b.gpu(0).profile.stockBaseKHz[ci] / 1000u + 75u;
+    GUI_CHECK(e.set_point(ci, drafted) && e.set_power(91) && e.dirty() && e.link->pointShown[ci] == (LONG)drafted, "the draft");
+    GUI_CHECK(other.open() && other.choose_gpu(1) && other.link->shownBus == 2, "the other window");
+    GUI_CHECK(other.set_memory(120) && other.apply().applied, "the other window's Apply");
+    const int writes = b.gpu(1).totalHardwareWrites;
+    e.refresh_tick();
+    GUI_CHECK(e.link->shownBus == 2 && e.link->detached && e.dirty(), "the draft is lost or not marked");
+    int differ = 0;
+    char what[160] = {};
+    for (int p = 0; p < 128; ++p) {
+        if (e.link->pointShown[p] == other.link->pointShown[p]) continue;
+        if (!differ++) std::snprintf(what, sizeof(what), "point %d shows %d MHz, the GPU runs %d", p, (int)e.link->pointShown[p], (int)other.link->pointShown[p]);
+    }
+    GUI_CHECK(!differ, what);
+    GUI_CHECK(!e.link->foreignPoints, "points drafted for the first GPU stood in the fields of the second");
+    GUI_CHECK(!e.apply().sent && b.gpu(1).totalHardwareWrites == writes, "the draft was sent to the other GPU");
+    return 0;
+}
+
 }  // namespace win_gui_sim
 
 #endif  // _WIN32

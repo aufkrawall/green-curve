@@ -610,6 +610,21 @@ static void report() {
     WCHAR wide[256] = {};
     GetWindowTextW(g_app.hProfileStatusLabel, wide, ARRAYSIZE(wide));
     WideCharToMultiByte(CP_UTF8, 0, wide, -1, k.status, sizeof(k.status), nullptr, nullptr);
+    HWND const fields[5] = {g_app.hGpuOffsetEdit, g_app.hGpuOffsetExcludeLowEdit, g_app.hMemOffsetEdit, g_app.hPowerLimitEdit, g_app.hFanEdit};
+    for (int i = 0; i < 5; ++i) {
+        k.fields[i][0] = 0;
+        if (fields[i]) GetWindowTextA(fields[i], k.fields[i], sizeof(k.fields[i]));
+        k.fieldEnabled[i] = fields[i] && IsWindowEnabled(fields[i]);
+    }
+    std::memset(k.pointShown, 0, sizeof(k.pointShown));
+    for (int vi = 0; vi < g_app.numVisible; ++vi) {
+        char text[24] = {};
+        const int ci = g_app.visibleMap[vi];
+        if (ci >= 0 && ci < 128 && g_app.hEditsMhz[vi] && GetWindowTextA(g_app.hEditsMhz[vi], text, sizeof(text)))
+            k.pointShown[ci] = std::atol(text);
+    }
+    k.fanModeShown = (LONG)SendMessageA(g_app.hFanModeCombo, CB_GETCURSEL, 0, 0);
+    k.fanCurveEnabled = g_app.hFanCurveBtn && IsWindowEnabled(g_app.hFanCurveBtn);
     k.captureError[0] = 0;
     StringCchCopyA(k.serviceError, ARRAYSIZE(k.serviceError), g_app.backgroundServiceError);
     k.shown = DesiredSettings{};
@@ -622,10 +637,24 @@ static void report() {
     ::SetEvent(g_done);
 }
 
+// Between two messages, so a value that only stands there for a moment counts too.
+static void look_for_foreign_points() {
+    if (!g_app.guiDraft.detached || !gui_state_dirty()) return;
+    for (int vi = 0; vi < g_app.numVisible; ++vi) {
+        const int ci = g_app.visibleMap[vi];
+        char text[24] = {};
+        if (ci < 0 || ci >= VF_NUM_POINTS || !g_app.hEditsMhz[vi] || !g_app.guiDraft.curveText[ci][0]) continue;
+        GetWindowTextA(g_app.hEditsMhz[vi], text, sizeof(text));
+        if (!std::strcmp(text, g_app.guiDraft.curveText[ci]) &&
+            (unsigned)std::atol(text) != displayed_curve_mhz(g_app.curve[ci].freq_kHz)) ++g_link->foreignPoints;
+    }
+}
+
 // The production message loops block here.  A command runs between messages,
 // and its report waits until the window has nothing left to do.
 static BOOL sim_GetMessageA(MSG* msg, HWND hwnd, UINT first, UINT last) {
     for (;;) {
+        look_for_foreign_points();
         BoxSearch box = {};
         ::EnumThreadWindows(::GetCurrentThreadId(), find_box, reinterpret_cast<LPARAM>(&box));
         if (box.hwnd && IsWindowVisible(box.hwnd)) {

@@ -66,6 +66,11 @@ struct Link {
     char status[256];
     char captureError[256];
     char serviceError[256];     // why the window considers the service broken
+    char fields[5][24];         // what stands in the Field edit boxes
+    LONG fieldEnabled[5];
+    LONG fanModeShown, fanCurveEnabled;
+    LONG pointShown[128];       // MHz in the box of each curve point, 0 without one
+    LONG foreignPoints;         // boxes seen so far with a point drafted for another GPU
     LONG shownValid;
     DesiredSettings shown;      // everything the editor would save
     LONG activeValid;

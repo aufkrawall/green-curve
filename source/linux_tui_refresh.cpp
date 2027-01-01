@@ -467,6 +467,17 @@ static bool tui_refresh_from_daemon(TuiState* state, bool userRequested,
         snprintf(state->status, sizeof(state->status),
             "Hardware readback now matches configured intent");
     }
+    // Named once: the editor shows the GPU without them (desired_from_live_response()).
+    const gc_u32 lostBefore = wasOnline ? tui_domains_not_in_force(previous) : 0u;
+    const gc_u32 lostNow = tui_domains_not_in_force(next);
+    if (lostNow && lostNow != lostBefore) {
+        char names[96] = {};
+        intent_readback_domain_list(lostNow, names, sizeof(names));
+        snprintf(state->status, sizeof(state->status),
+            "Not in force on the GPU: %s. The editor shows what it runs; apply your settings again or Reset", names);
+        linux_debug_logf("tui: settings not in force 0x%x -> 0x%x [%s] unconfirmed=0x%x", (unsigned)lostBefore,
+                         (unsigned)lostNow, names, (unsigned)next.state.unverifiedDomains);
+    }
     // Replaces the older line that still says the fan is held.
     if (wasOnline && fan_recovery_hold_published(previous.snapshot.fanFault) &&
         !fan_recovery_hold_published(next.snapshot.fanFault)) {

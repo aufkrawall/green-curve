@@ -544,7 +544,10 @@ inline int run_all(int only = -1) {
         {"controls on the screen", [&] { return controls_on_screen(bench); }},
         {"driver takes the fan back", [&] { return driver_auto_ends_the_hold(bench); }},
         {"fan choice for an earlier failure", [&] { return fan_choice_for_an_earlier_failure(bench); }},
-        {"retry after a failed resume", [&] { return retry_after_a_failed_resume(bench); }},
+        {"settings lost in a resume", [&] { return settings_lost_in_a_resume(bench); }},
+        {"choosing the held duty", [&] { return choosing_the_held_duty(bench); }},
+        {"what a failed Apply says", [&] { return failed_apply_says_what_happened(bench); }},
+        {"unconfirmed without a baseline reset", [&] { return unconfirmed_without_a_baseline_reset(bench); }},
         {"failed draft", failed_drafts},
         {"recovery sequences", recovery_sequences},
     };

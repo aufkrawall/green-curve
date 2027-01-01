@@ -181,7 +181,7 @@ Source anchors: `tests/sim_gpu_profiles.h`, `tests/sim_virtual_world.h`,
     talk through `tests/windows_gui_link.h` (shared memory; the driver is
     `windows_gui_client_driver.h`). `tools/windows_gui_sim.py` builds both with
     separate objects, because the service sources depend on
-    `GREEN_CURVE_SERVICE_BINARY`, and runs the 23 parts two at a time. A part number that does not exist fails.
+    `GREEN_CURVE_SERVICE_BINARY`, and runs the 26 parts two at a time. A part number that does not exist fails.
   - *Linux:* `tests/linux_tui_session_sim_fixture.cpp` links the production TUI
     units and talks to the production daemon accept loop over a real `AF_UNIX`
     socket (`linux_sim_transport.h`, `linux_tui_client_driver.h`). The driver only
@@ -196,8 +196,9 @@ Source anchors: `tests/sim_gpu_profiles.h`, `tests/sim_virtual_world.h`,
     expected GPU state is what the screen showed before the click. Own cases:
     `windows_gui_recovery_scenarios.h` (two windows, one change each, every setting
     compared; fan choice for an earlier failure; failed restore) and
-    `linux_tui_recovery_scenarios.h` (valid retry, infeasible retry and Reset after a
-    failed resume are three separate outcomes; driver takes the fan back).
+    `linux_tui_recovery_scenarios.h` (settings lost in a resume are named, not shown as
+    active and not written back by another edit; driver takes the fan back; the wording
+    after a half-written Apply; a GPU without a baseline reset).
   - *Shared:* `tests/client_session_scenarios.h` asserts, after EVERY edit and
     Apply, the staged value, the request on the wire, the accepted intent and the
     GPU against `tests/client_settings_model.h`; then compares chained with fresh
@@ -244,7 +245,7 @@ Source anchors: `tests/sim_gpu_profiles.h`, `tests/sim_virtual_world.h`,
   was not reached often enough. Pinned: nine exact sequences of `0xC0FFEE42`,
   `0x5EEDCAFE` and `0x0D15EA5E`, plus the minimized `r6_turing_lock_keeps_offset`, `r7_ampere_cold_hard_lock` and
   `r7_ampere_cold_selective`.
-- **Client mutations (`tools/sim_client_mutations.py`, `M44`-`M78`):** small errors
+- **Client mutations (`tools/sim_client_mutations.py`, `M44`-`M78`, `M153`-`M162`):** small errors
   in the production clients (one offset value, a moved lock, one hysteresis value,
   a dormant fan in the request, a lost newer draft, an answer to an older failure,
   an ignored revision, a control that is not drawn) must fail the named session
@@ -329,6 +330,10 @@ Source anchors: `tests/sim_gpu_profiles.h`, `tests/sim_virtual_world.h`,
 
 - **Config transaction lock (`tests/config_lock_scope_tests.cpp`, `15100-15113` Windows only, `15114-15118` both harnesses):** an ordinary transaction and a peer handle reach the account lock (`15100`); its DACL is protected and names only the account and LocalSystem, with a medium label (`15101`); a held account lock makes a transaction fail at its bound and leaves `g_configLock` free (`15102`); the service's account path waits before `g_configLock`, so a thread inside an ordinary transaction does not block it (`15103`), its cancel event ends the wait (`15104`), it is refused inside a transaction (`15105`), and a token whose user SID is deny-only gets nothing (`15106`); take/nest/release twice (`15107`); an unelevated account cannot create the machine lock's namespace (`15108`, skipped elevated); null arguments (`15109`); the machine lock's descriptor grants exactly Administrators and LocalSystem (named itself, not only through Administrators) behind a protected DACL with a high label, and a LocalSystem-owned object with it passes the trust check (`15110`); a timed-out account wait hands out a waiter on the busy lock, which is signalled only once the lock is free and can be released and closed (`15111-15113`); a multi-read record is one version of its file, read again when it was replaced, given up when it keeps changing, and a refused read stays refused (`15114-15116`); where each process keeps its GPU records and when the service reads the one in the user's file (`15117-15118`). Accepting a mixed read fails `15114`, a service that keeps its record in the user's file `15117`. Mutation-checked: waiting under `g_configLock` fails `15103`, ignoring the cancel event `15104`, dropping the in-transaction refusal `15105`, dropping the explicit LocalSystem grant `15110`. Gates: `build.py` (no shared config lock name, both boundaries, medium label, refusal-before-wait, no `INFINITE` in `config_utils.cpp`) and `_check_service_private_locks()` (logon transaction order, stop-interruptible wait, startup preparation).
 
+- **End of a refused connection (`tests/windows_pipe_refusal_cases.h`, Case 9 of
+  `tests/windows_pipe_regression.cpp`, `760-766`; cost `22219`):** the client whose request was
+  never read still receives the refusal, and a peer that does not close gives the worker
+  free after the short refusal budget.
 - **Pipe ACL (`tests/windows_pipe_regression.cpp`, exit codes `740-746`):** a pipe made with the production `SERVICE_PIPE_SDDL` carries exactly the client grant for Authenticated Users and no instance right outside SYSTEM/Administrators (`741`); an ordinary account can neither add a server instance (`742`) nor open with `GENERIC_WRITE` (`743`), both skipped when the run is elevated or SYSTEM; `SERVICE_PIPE_CLIENT_ACCESS` connects, sets message mode and round-trips a message (`744-746`). With the previous `GRGW` ACL the case fails `741`, and the account could add an instance.
 
 - **`tests/service_private_lock_tests.cpp` (`15010-15020`, Windows only):** a namespace bound to LocalSystem is refused to the test account (`15010`, the premise of the design); the trust policy over synthesized descriptors: owner and every allow ACE must be the boundary SID, LocalSystem or Administrators, a deny ACE is accepted, a null DACL, Users, Everyone or Authenticated Users is not (`15011`). Against a namespace bound to the test account's own SID: the first acquisition creates namespace and lock with a protected single-ACE DACL (`15012`); a second view of the same boundary opens the namespace and names the same lock (`15013`); same-thread re-entry (`15014`); an abandoned lock is held and reported (`15015`); an object naming another trustee is refused before any wait (`15016`); a same-named `Global\` object, held, does not block it (`15017`); `INFINITE`, path-shaped or empty names and a null out-handle are refused (`15018`); status names (`15019`); a set cancel event ends a wait on a held lock and `INFINITE` is refused by the wait (`15020`). Waits meant to fail use a zero bound; holder threads report through events. Mutation-checked: skipping the trust check fails `15016`, accepting `INFINITE` fails `15018`.

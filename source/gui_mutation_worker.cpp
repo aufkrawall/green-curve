@@ -709,7 +709,9 @@ static bool gui_mutation_queue_reset(char* status, size_t statusSize) {
 
 // `resultRevision`: the state the finished operation left, 0 when it failed.
 static void gui_mutation_acknowledge_and_dispatch_next(gc_u64 resultRevision) {
-    const gc_u64 previousBase = g_guiMutationActiveWork.baseRevision;
+    const gc_u64 doneBase = g_guiMutationActiveWork.baseRevision;
+    const GuiMutationKind doneKind = g_guiMutationActiveWork.kind;
+    const GuiMutationUiContext doneContext = g_guiMutationActiveWork.context;
     bool idle = true;
     EnterCriticalSection(&g_guiMutationLock);
     g_guiMutationActive = false;
@@ -722,11 +724,14 @@ static void gui_mutation_acknowledge_and_dispatch_next(gc_u64 resultRevision) {
         // Queued before the user could see that failure: no choice about its fan.
         if (g_guiMutationActiveWork.fanHoldSerial != g_app.guiFanChoice.holdSerial)
             fan_recovery_unmark_request(&g_guiMutationActiveWork.request);
-        // Built on the same state as its predecessor, whose own change is known.
-        // Any other change since then still refuses it.
-        if (resultRevision && g_guiMutationActiveWork.request.expectedControlRevision &&
-            g_guiMutationActiveWork.baseRevision == previousBase)
+        if (gui_mutation_queued_knows_result(doneKind, doneContext, doneBase, resultRevision,
+                g_guiMutationActiveWork.baseRevision, g_guiMutationActiveWork.request.expectedControlRevision))
             g_guiMutationActiveWork.request.expectedControlRevision = resultRevision;
+        else if (g_guiMutationActiveWork.request.expectedControlRevision && resultRevision)
+            debug_log("GUI service I/O: queued operation=%llu keeps its base revision=%llu (previous kind=%d context=%d left %llu)\n",
+                (unsigned long long)g_guiMutationActiveWork.request.operationId,
+                (unsigned long long)g_guiMutationActiveWork.request.expectedControlRevision,
+                (int)doneKind, (int)doneContext, (unsigned long long)resultRevision);
     }
     // A mutation result is followed by one full snapshot even when the result
     // itself was an error; this reconciles service-owned recovery/profile state.

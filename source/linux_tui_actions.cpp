@@ -367,6 +367,12 @@ void tui_recompute_dirty(TuiState* state) {
     state->dirty = tui_draft_dirty(state->desired, state->acceptedDesired,
         state->loadedProfile, state->serviceOnline, state->service,
         &slotRuns, detail, sizeof(detail));
+    // Choosing the duty a held fan already runs at looks like no change, but it is
+    // the answer the daemon waits for.
+    if (!state->dirty && state->fanChoice.chosen && fan_recovery_hold_published(state->service.snapshot.fanFault)) {
+        state->dirty = true;
+        snprintf(detail, sizeof(detail), "fan chosen while it is held");
+    }
     // Change-gated: the refresh tick recomputes this once a second.
     if (wasDirty != state->dirty)
         linux_debug_logf("tui-draft: dirty %d->%d loaded=%d slot=%d slotRuns=%d detail=%s",

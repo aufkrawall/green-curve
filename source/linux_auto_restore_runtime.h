@@ -751,6 +751,8 @@ static void daemon_handle_resume_restore(LinuxGpuController& ctl, ServiceRespons
         gc_strlcpy(resp->message, sizeof(resp->message),
             "no active Green Curve intent; nothing to restore after resume");
         dlog("daemon resume: no active intent; nothing to restore\n");
+        // A fan held since before the suspend is the driver's again all the same.
+        daemon_fan_reconcile_driver_auto(ctl, "after the resume");
         populate_snapshot(ctl, &resp->snapshot, &resp->controlState);
         return;
     }

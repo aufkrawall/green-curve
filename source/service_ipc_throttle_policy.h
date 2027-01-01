@@ -432,6 +432,14 @@ enum ServiceIpcConnectionOutcome {
     SERVICE_IPC_CONNECTION_TRANSPORT_FAULT = 5,
 };
 
+// A refused peer gets its answer, but no worker to itself: one that does not close
+// after reading it pays like any other connection that wasted a deadline.
+inline ServiceIpcConnectionOutcome service_ipc_outcome_after_response(
+        ServiceIpcConnectionOutcome outcome, bool closedInTime) {
+    return outcome == SERVICE_IPC_CONNECTION_ADMISSION_REFUSED && !closedInTime
+        ? SERVICE_IPC_CONNECTION_TRANSPORT_FAULT : outcome;
+}
+
 inline unsigned int service_ipc_connection_cost_tokens(
         ServiceIpcConnectionOutcome outcome) {
     switch (outcome) {

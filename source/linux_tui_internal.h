@@ -19,6 +19,7 @@
 #include "linux_tui_draft_origin.h"
 #include "linux_tui_draft_rebase.h"
 #include "fan_recovery_policy.h"
+#include "unverified_domains_policy.h"
 
 #include <string>
 #include <vector>

@@ -7,12 +7,18 @@
   time and temperature do not move it. A window Apply sends the revision it is based
   on; a mismatch is refused before any write with `SERVICE_STATUS_STALE_STATE` and the
   current state. Tray, rule and CLI Applies are not based on an editor and send none.
-  A request queued behind the window's own write is re-based on that write's result.
+  A request queued behind an Apply of the same window on the same state is re-based on
+  that Apply's result; behind a Reset, a rule or the start profile it is not, because the
+  draft does not know their change (`gui_mutation_queued_knows_result()`, `22216-22218`).
 - **Draft rebase** (`source/gui_draft_rebase.h`): when the settings moved under a draft,
   the window adopts the new state and puts only the edited settings back on top. GPU
   offset, excluded points, curve and lock are one setting. A conflict is named and
   needs another click. A loaded profile is a complete replacement: it is not merged,
-  but it is refused once when the settings changed.
+  but it is refused once when the settings changed. The fan fields are enabled by the mode
+  the merged draft has (`M161`).
+- **A draft of another GPU** stays detached: its global values remain visible, Apply is
+  blocked, and the curve rows show the GPU that is on screen. A clean projection is taken
+  before the rows are drawn, since they are drawn from the draft (`M162`).
 - **Settings not in force** (`source/unverified_domains_policy.h`, shared with Linux):
   marked per domain when a resume starts, cleared by the restore, by an Apply that
   writes that domain, or with the intent. They are published, named in the Apply
@@ -310,7 +316,8 @@ now pins:
   `service_ipc_connection_cost_tokens()` maps how an exchange ended to its
   cost (exchanged=1; mismatch/unknown=5; identity-unknown=10 into the
   metering-only anonymous bucket; admission-refused=0, because refusing must
-  not refund tokens to a flooder; any transport fault=10). A failed response
+  not refund tokens to a flooder, or 10 when the refused peer does not close after
+  its answer; any transport fault=10). A failed response
   write supersedes the branch outcome. Pure tests cover the mapping and the
   zero-cost-refusal-is-a-no-op property.
 

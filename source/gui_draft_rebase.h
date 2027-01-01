@@ -194,6 +194,9 @@ static bool gui_draft_rebase_begin(bool settingsMoved) {
     g_guiDraftRebase.before = g_guiEditorCleanImage;
     gui_editor_image_capture(&g_guiDraftRebase.draft);
     g_guiDraftRebase.edited = gui_editor_image_diff(g_guiDraftRebase.before, g_guiDraftRebase.draft);
+    // Choosing the duty a held fan already runs at changes no value but is an edit.
+    if (g_guiDraftRebase.draft.fanChoice.chosen && g_guiDraftRebase.draft.fanChoice.holdSerial)
+        g_guiDraftRebase.edited |= GUI_DRAFT_FAN;
     g_guiDraftRebase.active = true;
     set_gui_state_dirty(false);
     return true;

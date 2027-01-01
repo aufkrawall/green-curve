@@ -43,6 +43,11 @@
 #ifndef SERVICE_PIPE_SERVER_DRAIN_TIMEOUT_MS
 #define SERVICE_PIPE_SERVER_DRAIN_TIMEOUT_MS 1500
 #endif
+// How long a refused peer may take to read its answer and close.  Its request is
+// never waited for, so this is all of a worker's time it can use up.
+#ifndef SERVICE_PIPE_SERVER_REFUSAL_CLOSE_TIMEOUT_MS
+#define SERVICE_PIPE_SERVER_REFUSAL_CLOSE_TIMEOUT_MS 250
+#endif
 
 namespace gc_pipe_dispatch {
 
@@ -351,23 +356,14 @@ static void service_execute_checked_request(ServiceRequest* request,
     }
 }
 
-// A written response sits in the pipe until the client reads it, and
-// DisconnectNamedPipe() throws unread data away: a client that was scheduled a
-// moment later saw a broken connection and had to call an Apply that had
-// succeeded unknown. The client closes its end once it has the response, so
-// wait for that, but no longer than any other step may take: a peer that never
-// reads must not keep the worker.
-static void service_pipe_await_response_read(HANDLE pipe) {
-    unsigned char unexpected = 0;
-    char waitErr[256] = {};
-    const ULONGLONG started = GetTickCount64();
-    (void)service_pipe_read_exact(pipe, &unexpected, sizeof(unexpected),
-        SERVICE_PIPE_SERVER_IO_TIMEOUT_MS, "waiting for the client to read its response",
-        waitErr, sizeof(waitErr));
-    const ULONGLONG waitedMs = GetTickCount64() - started;
-    if (waitedMs >= SERVICE_PIPE_SERVER_IO_TIMEOUT_MS)
-        debug_log("service_pipe_server: client kept its connection open for %llu ms after the response\n",
-            (unsigned long long)waitedMs);
+// False when the client did not close its connection in time (or kept sending).
+static bool service_pipe_await_response_read(HANDLE pipe, DWORD timeoutMs, const char* what) {
+    const ServicePipeCloseWait wait = service_pipe_wait_for_client_close(pipe, timeoutMs);
+    if (wait != SERVICE_PIPE_CLIENT_CLOSED)
+        debug_log("service_pipe_server: client %s after the %s (budget %lu ms)\n",
+            wait == SERVICE_PIPE_CLIENT_LINGERED ? "kept its connection open" : "kept sending",
+            what, timeoutMs);
+    return wait == SERVICE_PIPE_CLIENT_CLOSED;
 }
 
 // ---------------------------------------------------------------------------
@@ -418,7 +414,7 @@ static bool service_finish_admitted_connection(HANDLE pipe,
             pipeErr[0] ? pipeErr : "unknown");
         outcome = SERVICE_IPC_CONNECTION_TRANSPORT_FAULT;
     } else {
-        service_pipe_await_response_read(pipe);
+        (void)service_pipe_await_response_read(pipe, SERVICE_PIPE_SERVER_IO_TIMEOUT_MS, "response");
     }
     service_admission_charge(caller->throttleKey, requestClass,
         service_ipc_connection_cost_tokens(outcome));
@@ -542,7 +538,7 @@ static bool service_serve_pipe_connection(HANDLE pipe) {
         ServiceIpcAdmissionDecision decision =
             service_admission_decide(caller.throttleKey, requestClass);
         if (decision != SERVICE_IPC_ADMITTED) {
-            // Reply without consuming an untrusted body: refusal must not buy
+            // Reply without waiting for an untrusted body: refusal must not buy
             // another body-read deadline for a peer already over budget.
             response.status = SERVICE_STATUS_ERROR;
             StringCchCopyA(response.message, ARRAY_COUNT(response.message),
@@ -573,7 +569,8 @@ static bool service_serve_pipe_connection(HANDLE pipe) {
             pipeErr[0] ? pipeErr : "unknown");
         connectionOutcome = SERVICE_IPC_CONNECTION_TRANSPORT_FAULT;
     } else {
-        service_pipe_await_response_read(pipe);
+        connectionOutcome = service_ipc_outcome_after_response(connectionOutcome,
+            service_pipe_await_response_read(pipe, SERVICE_PIPE_SERVER_REFUSAL_CLOSE_TIMEOUT_MS, "refusal"));
     }
     service_admission_charge(caller.throttleKey, requestClass,
         service_ipc_connection_cost_tokens(connectionOutcome));

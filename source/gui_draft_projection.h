@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 //
 // gui_draft_projection.h -- what the draft holds for values the user did not
-// edit.  Window thread only; included by gui_service_state.cpp.
+// edit, and how an attached draft gets back into the fields.  Window thread only; included by gui_service_state.cpp.
 
 #ifndef GREEN_CURVE_GUI_DRAFT_PROJECTION_H
 #define GREEN_CURVE_GUI_DRAFT_PROJECTION_H
@@ -75,6 +75,41 @@ static void gui_draft_follow_unset_points() {
     }
     if (followed)
         debug_log("GUI draft: %d curve points without an edit follow the newly applied settings\n", followed);
+}
+
+static void gui_set_editor_enabled(bool ready);
+
+static void gui_project_attached_draft_to_controls() {
+    begin_programmatic_edit_update();
+    for (int vi = 0; vi < g_app.numVisible; ++vi) {
+        int ci = g_app.visibleMap[vi];
+        if (ci < 0 || ci >= VF_NUM_POINTS) continue;
+        const char* curveText = g_app.guiDraft.curveText[ci];
+        if (g_app.hEditsMhz[vi]) SetWindowTextA(g_app.hEditsMhz[vi],
+            curveText && curveText[0] ? curveText : "");
+        if (g_app.hEditsMv[vi])
+            set_edit_value(g_app.hEditsMv[vi],
+                g_app.curve[ci].volt_uV / 1000);
+        // No lock-checkbox update here on purpose: draw_lock_checkbox() derives
+        // the tick from g_app.lockedVi/lockMode, which this snapshot projection
+        // does not change.  The paths that DO change them repaint themselves,
+        // and invalidating every lock checkbox on each service tick would be the
+        // background-probe flicker this projection exists to avoid.
+    }
+    if (g_app.hGpuOffsetEdit)
+        SetWindowTextA(g_app.hGpuOffsetEdit, g_app.guiDraft.gpuOffsetText);
+    if (g_app.hGpuOffsetExcludeLowEdit)
+        SetWindowTextA(g_app.hGpuOffsetExcludeLowEdit,
+            g_app.guiDraft.gpuOffsetExcludeLowText);
+    if (g_app.hMemOffsetEdit)
+        SetWindowTextA(g_app.hMemOffsetEdit, g_app.guiDraft.memOffsetText);
+    if (g_app.hPowerLimitEdit)
+        SetWindowTextA(g_app.hPowerLimitEdit,
+            g_app.guiDraft.powerLimitText);
+    if (g_app.hFanEdit)
+        SetWindowTextA(g_app.hFanEdit, g_app.guiDraft.fanFixedText);
+    end_programmatic_edit_update();
+    gui_set_editor_enabled(true);
 }
 
 #endif  // GREEN_CURVE_GUI_DRAFT_PROJECTION_H

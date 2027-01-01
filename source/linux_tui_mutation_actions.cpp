@@ -16,7 +16,8 @@
 
 // A refused or failed mutation: show the state it left first, then say why.  A
 // fan failure that this refresh announced is about cooling and stays visible.
-static void tui_report_mutation_failure(TuiState* state, const char* fallback, const char* detail) {
+static void tui_report_mutation_failure(TuiState* state, const char* fallback, const char* detail,
+                                       const ServiceResponse& response) {
     const gc_u32 faultBefore = state->service.snapshot.fanFault.serial;
     const bool refreshed = tui_refresh_service(state, false);
     const TuiDraftRebase rebase = state->lastRebase;
@@ -25,7 +26,9 @@ static void tui_report_mutation_failure(TuiState* state, const char* fallback, c
         linux_debug_logf("tui-apply: %s: %s", fallback, detail ? detail : "");
         return;
     }
-    if (rebase.moved || rebase.conflicts) {
+    // Only a request the daemon refused as outdated is known to have written nothing.
+    // The settings can also have moved because this very one failed half-way.
+    if (response.status == SERVICE_STATUS_STALE_STATE && (rebase.moved || rebase.conflicts)) {
         const std::string merged = state->status;
         snprintf(state->status, sizeof(state->status), "%s: nothing was written. %s",
                  fallback, merged.c_str());
@@ -65,9 +68,13 @@ void apply_to_gpu(TuiState* state) {
     if (normalized.applicationScope == DESIRED_SCOPE_LEGACY && !normalized.resetOcBeforeApply &&
         (state->service.state.unverifiedDomains & graphics) != 0 &&
         (service_desired_mutation_domains(&normalized) & graphics) != 0) {
-        normalized.resetOcBeforeApply = true;
-        linux_debug_logf("tui-apply: unconfirmed graphics settings (0x%x); rebuilding from stock",
-                         (unsigned)state->service.state.unverifiedDomains);
+        // Asking for what this GPU cannot do would only block the Apply here.
+        const bool canReset = (state->service.snapshot.health.availableMutationDomains &
+            SERVICE_MUTATION_DOMAIN_RESET_BASELINE) != 0;
+        normalized.resetOcBeforeApply = canReset;
+        linux_debug_logf("tui-apply: unconfirmed graphics settings (0x%x); %s",
+                         (unsigned)state->service.state.unverifiedDomains,
+                         canReset ? "rebuilding from stock" : "no baseline reset on this GPU, applying over them");
     }
     const bool fanHeld = fan_recovery_prepare_request(state->fanChoice,
         state->service.snapshot.fanFault, &normalized);
@@ -127,7 +134,7 @@ void apply_to_gpu(TuiState* state) {
         }
         // Even a refused or rolled-back Apply can have changed what the daemon
         // vouches for, so the next one must be based on a fresh answer.
-        tui_report_mutation_failure(state, "Apply failed", result);
+        tui_report_mutation_failure(state, "Apply failed", result, response);
         return;
     }
     state->service = response;
@@ -187,7 +194,7 @@ void reset_gpu(TuiState* state) {
             set_daemon_failure(state, "Reset outcome unknown", result);
             return;
         }
-        tui_report_mutation_failure(state, "GPU reset failed", result);
+        tui_report_mutation_failure(state, "GPU reset failed", result, response);
         return;
     }
     state->service = response;

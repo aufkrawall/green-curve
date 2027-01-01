@@ -156,10 +156,10 @@ inline int fan_choice_for_an_earlier_failure(Bench& b) {
     return 0;
 }
 
-// A resume that restored nothing.  What helps depends on why: a GPU that was
-// late takes the same settings again, a lock the cold curve cannot hold does
-// not -- and the editor has to tell the two apart.
-inline int retry_after_a_failed_resume(Bench& b) {
+// A resume without a GPU loses the settings.  The editor then shows what the GPU
+// runs and names what is missing; an edit of something else does not bring the lost
+// settings back unseen, and applying them again is the user's own step.
+inline int settings_lost_in_a_resume(Bench& b) {
     enum { VALID_RETRY, INFEASIBLE_RETRY, RESET_FIRST, CASES };
     for (int c = 0; c < CASES; ++c) {
         const bool cold = c == INFEASIBLE_RETRY;
@@ -168,18 +168,19 @@ inline int retry_after_a_failed_resume(Bench& b) {
         e.open();
         b.gpu().holdTemperatureMilliC = cold ? 65000 : 44000;
         client_sessions::Session<Editor> s(e, "resume");
-        Settings want;
+        Settings before;
         char why[256] = {};
         if (cold) {
             TUI_CHECK(e.set_offset(66) && e.set_exclude(34) && e.apply().applied, "offset");
             TUI_CHECK(e.set_power(105) && e.set_offset(0) && e.set_lock(LOCK_MODE_FLATTEN, 55, s.stock(54)) && e.apply().applied, "tight lock");
-            want.lockCi = 55; want.lockMHz = s.stock(54); want.lockMode = LOCK_MODE_FLATTEN; want.powerPct = 105;
+            before.lockCi = 55; before.lockMHz = s.stock(54); before.lockMode = LOCK_MODE_FLATTEN; before.powerPct = 105;
         } else {
-            want.lockCi = s.anchor(43, 100); want.lockMHz = s.stock(want.lockCi) + 45u; want.lockMode = LOCK_MODE_FLATTEN;
-            want.powerPct = 90; want.fanMode = FAN_MODE_FIXED; want.fanPct = 45;
-            TUI_CHECK(e.set_lock(want.lockMode, want.lockCi, want.lockMHz) && e.set_power(90) && e.set_fan_fixed(45) && e.apply().applied, "setup");
+            before.lockCi = s.anchor(43, 100); before.lockMHz = s.stock(before.lockCi) + 45u; before.lockMode = LOCK_MODE_FLATTEN;
+            before.powerPct = 90; before.fanMode = FAN_MODE_FIXED; before.fanPct = 45;
+            TUI_CHECK(e.set_lock(before.lockMode, before.lockCi, before.lockMHz) && e.set_power(90) && e.set_fan_fixed(45) && e.apply().applied, "setup");
         }
-        TUI_CHECK(client_model::gpu_matches(b.gpu(), want, why, sizeof(why)), why);
+        TUI_CHECK(e.save(2), "save the profile");
+        TUI_CHECK(client_model::gpu_matches(b.gpu(), before, why, sizeof(why)), why);
         b.host.world.suspend_for(30000ull, cold ? 20 : 44, true);
         b.gpu().holdTemperatureMilliC = cold ? 20000 : 44000;
         b.gpu().gpuLost = true;
@@ -188,32 +189,111 @@ inline int retry_after_a_failed_resume(Bench& b) {
         e.refresh_tick();
         const unsigned lost = e.unverified();
         TUI_CHECK((lost & SERVICE_MUTATION_DOMAIN_LOCK) && (lost & SERVICE_MUTATION_DOMAIN_POWER), "lost settings are not reported");
+        TUI_CHECK(!e.dirty() && (!e.shown().hasLock || e.shown().lockMode == LOCK_MODE_NONE) && e.shown().powerLimitPct == 100,
+                  "the editor shows lost settings as active");
+        TUI_CHECK(std::strstr(e.status(), "Not in force") && std::strstr(e.status(), "power"), "nobody says what is missing");
         if (c == RESET_FIRST) {
             TUI_CHECK(e.reset().applied && !e.unverified(), "Reset");
             TUI_CHECK(client_model::gpu_matches(b.gpu(), Settings{}, why, sizeof(why)), why);
-            want = Settings{};
         }
+        // Something else: only that, and what is missing stays missing.
+        Settings want;
         want.memoryMHz = 150;
+        if (c == VALID_RETRY) { want.fanMode = before.fanMode; want.fanPct = before.fanPct; }
+        TUI_CHECK(e.set_memory(150) && e.apply().applied, "edit");
+        TUI_CHECK(client_model::gpu_matches(b.gpu(), want, why, sizeof(why)), why);
+        e.refresh_tick();
+        TUI_CHECK(!e.unverified() && !e.dirty() && client_model::record_matches(e.shown(), want, "the editor", why, sizeof(why)), why);
+        // The lost settings again, on purpose, from the profile they were saved in.
         const int writes = b.gpu().totalHardwareWrites;
-        TUI_CHECK(e.set_memory(150), "edit");
+        TUI_CHECK(e.load(2) && e.shown().hasLock && e.shown().lockCi == before.lockCi, "load the profile");
         const Outcome o = e.apply();
         if (c == INFEASIBLE_RETRY) {
             TUI_CHECK(o.sent && !o.applied && b.gpu().totalHardwareWrites == writes, "a lock the curve cannot hold was written");
-            TUI_CHECK(std::strstr(e.status(), "MHz") && e.dirty() && e.shown().memOffsetMHz == 150, "no reason, or the draft is gone");
+            TUI_CHECK(std::strstr(e.status(), "MHz") && e.dirty() && e.shown().powerLimitPct == 105, "no reason, or the draft is gone");
             e.refresh_tick();
-            TUI_CHECK(e.unverified() == lost, "a refused Apply confirmed something");
+            TUI_CHECK(!e.unverified(), "a refused Apply put settings in doubt");
             // Without the lock the rest is possible.
             TUI_CHECK(e.set_lock(LOCK_MODE_NONE, -1, 0) && e.apply().applied, "Apply without the impossible lock");
             want = Settings{};
-            want.powerPct = 105;
-            want.memoryMHz = 150;
+            want.powerPct = before.powerPct;
         } else {
             TUI_CHECK(o.applied, "the settings fit the GPU but were not applied");
+            want = before;
         }
         TUI_CHECK(client_model::gpu_matches(b.gpu(), want, why, sizeof(why)), why);
         e.refresh_tick();
         TUI_CHECK(!e.unverified() && !e.dirty() && client_model::record_matches(e.shown(), want, "the editor", why, sizeof(why)), why);
     }
+    return 0;
+}
+
+// The duty a held fan already runs at is a choice like any other: it waits for
+// Apply across the refreshes, reaches the daemon marked as one, and ends the hold.
+inline int choosing_the_held_duty(Bench& b) {
+    for (const bool later : {false, true}) {
+        if (!b.power_on(gc_sim::make_blackwell_gb205_profile(1), 54)) return __LINE__;
+        Editor e(b, "a"), other(b, "b");
+        e.open();
+        if (int rc = break_fan(b, other, false)) return rc;
+        e.refresh_tick();
+        TUI_CHECK(e.shown().fanMode == FAN_MODE_FIXED && e.shown().fanPercent == 100 && !e.dirty(), "the emergency duty is not shown");
+        TUI_CHECK(e.set_fan_mode(FAN_MODE_FIXED) && e.dirty(), "the choice is not pending");
+        for (int tick = 0; later && tick < 3; ++tick) e.refresh_tick();
+        TUI_CHECK(e.dirty(), "a refresh dropped the choice");
+        const Outcome o = e.apply();
+        TUI_CHECK(o.applied && (e.last_mutation().flags & SERVICE_REQUEST_FLAG_FAN_RECOVERY), "the choice did not reach the daemon");
+        TUI_CHECK(!linux_daemon_fan_in_emergency_hold(b.host.ctl) && b.gpu().fans[last_fan(b)].targetDutyPct == 100u, "the hold did not end");
+        e.refresh_tick();
+        TUI_CHECK(!e.dirty() && !fan_recovery_hold_published(e.state->service.snapshot.fanFault), "the choice stays pending");
+    }
+    return 0;
+}
+
+// "Nothing was written" is a promise.  Only a request refused as outdated keeps it.
+inline int failed_apply_says_what_happened(Bench& b) {
+    if (!b.power_on(gc_sim::make_blackwell_gb205_profile(1), 46)) return __LINE__;
+    Editor e(b, "a"), other(b, "b");
+    e.open();
+    TUI_CHECK(e.set_power(90) && e.set_memory(100) && e.set_fan_fixed(45) && e.apply().applied, "setup");
+    TUI_CHECK(e.set_power(95) && e.set_memory(300), "edit");
+    e.refuse_memory(0);
+    const Outcome failed = e.apply();
+    e.accept_memory();
+    TUI_CHECK(failed.sent && !failed.applied && failed.writes > 0 && e.unverified(), "the Apply did not fail half-way");
+    TUI_CHECK(!std::strstr(e.status(), "nothing was written") && std::strstr(e.status(), "Apply failed"), "a half-written Apply is called unwritten");
+    e.discard();
+    TUI_CHECK(e.reset().applied, "Reset");
+    // Outdated: another client applied something first.
+    other.open();
+    TUI_CHECK(e.set_power(95) && other.set_memory(200) && other.apply().applied, "the other client");
+    const int writes = b.gpu().totalHardwareWrites;
+    const Outcome stale = e.apply();
+    TUI_CHECK(stale.sent && !stale.applied && b.gpu().totalHardwareWrites == writes, "an outdated request was written");
+    TUI_CHECK(std::strstr(e.status(), "nothing was written") && e.dirty(), "an outdated request is not explained");
+    return 0;
+}
+
+// Rebuilding from stock needs a control some GPUs lack.  There the Apply goes ahead
+// without it instead of being refused for something nobody asked for.
+inline int unconfirmed_without_a_baseline_reset(Bench& b) {
+    if (!b.power_on(gc_sim::make_blackwell_gb205_profile(1), 46)) return __LINE__;
+    Editor e(b, "a");
+    e.open();
+    TUI_CHECK(e.set_offset(45) && e.set_power(90) && e.apply().applied, "setup");
+    b.host.world.suspend_for(30000ull, 40, true);
+    b.gpu().gpuLost = true;
+    TUI_CHECK(b.host.resume_restore().status != SERVICE_STATUS_OK, "a resume without a GPU reported success");
+    b.gpu().gpuLost = false;
+    g_driver.nvml.resetGpuLockedClocks = b.host.ctl.gpu.nvml.resetGpuLockedClocks = nullptr;
+    e.refresh_tick();
+    const gc_u32 available = e.state->service.snapshot.health.availableMutationDomains;
+    TUI_CHECK(!(available & SERVICE_MUTATION_DOMAIN_RESET_BASELINE) && (available & SERVICE_MUTATION_DOMAIN_GPU_OFFSET), "the GPU still offers the reset");
+    TUI_CHECK(e.unverified() & SERVICE_MUTATION_DOMAIN_GPU_OFFSET, "the offset is not in doubt");
+    TUI_CHECK(e.set_memory(150), "edit");
+    const Outcome o = e.apply();
+    TUI_CHECK(o.sent && !e.last_request().resetOcBeforeApply, "the Apply was refused for a control this GPU lacks");
+    TUI_CHECK(o.applied && b.gpu().scalarMemOffsetP0EffMHz == 300, "the edit was not applied");
     return 0;
 }
 

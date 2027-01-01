@@ -29,6 +29,14 @@
   unconfirmed fan and the stopped manual setting together. Only a policy readback of
   Auto on every fan counts; without that getter the hold stays. A Windows standby
   restore that may still replay the older setting goes first.
+- **On Linux the hold ends on record first** (`daemon_record_fan_returned()`,
+  `source/linux_fan_driver_return.h`): the saved record loses the fan and, when nothing
+  else is in doubt, becomes active again or is removed. If that write fails the hold
+  stays and the next Apply or resume tries again. A resume without any saved settings
+  does this too (`22520-22523`, `M157`, `M158`).
+- **Choosing the duty a held fan already runs at is a choice.** It changes no value, so
+  both editors keep it apart from the values: the TUI across its refresh, the window across
+  Save, releasing a lock and another window's Apply (`M154`, `M159`, `M160`).
 - **Windows publishes a hold found at start**, when the handback after an unexpected
   stop is refused, like the Linux daemon. When the Reset that follows returns the fan, the
   first refusal is history (`22616`, `M126`).
@@ -54,6 +62,12 @@
   sensor reaches 90 °C while that setting holds a fan below its maximum, and withdraw it
   below 85 °C (`source/fan_heat_notice_policy.h`). Taking the fan away instead was decided
   against: it would change what the user configured.
+- The duty compared is the one the setting asks for at this temperature, not the driver's
+  target readback: that one is missing on some GPUs and 0 while fans start (`22200-22205`).
+- One episode belongs to one GPU; another card starts its own (`22215`, `M152`).
+- On Windows the heat warning and the fan-failure notice wait for the tray icon apart from
+  each other. Neither replaces the other, and a waiting heat warning is only dropped when
+  its episode ends (`22206-22212`, `M151`).
 
 ## What an emergency handback may count as safe (2026-12-31)
 

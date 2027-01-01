@@ -117,6 +117,7 @@ static pl_mutex g_lock;
 // The fan ownership marker and once-per-crash startup handback.  Before the
 // unattended-write path below, which records ownership through it.
 #include "linux_fan_ownership.h"
+#include "linux_fan_driver_return.h"
 #include "linux_control_revision.h"
 // Whether a boot ended with settings applied; the pre-write hook below and in
 // the unattended-write path, the start check and the clean-stop mark.

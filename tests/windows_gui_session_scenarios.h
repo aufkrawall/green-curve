@@ -507,7 +507,7 @@ namespace win_gui_sim {
 
 #undef GUI_CHECK
 
-inline constexpr int kPartCount = 23;
+inline constexpr int kPartCount = 26;
 
 inline int run_all(int only = -1, uint32_t seed = 0) {
     if (only >= kPartCount) return __LINE__;  // a part that does not exist has not passed
@@ -565,6 +565,9 @@ inline int run_all(int only = -1, uint32_t seed = 0) {
         {"driver recovery", [&] { return driver_recovery(bench); }},
         {"fan choice for an earlier failure", [&] { return fan_choice_for_an_earlier_failure(bench); }},
         {"failed restore after a suspend", [&] { return failed_restore(bench); }},
+        {"fan choice survives the window", [&] { return fan_choice_survives_the_window(bench); }},
+        {"fan row after a merge", [&] { return rebased_fan_controls(bench); }},
+        {"draft stays with its GPU", [&] { return draft_stays_with_its_gpu(bench); }},
         {"failed draft", failed_drafts},
         {"recovery sequences", recovery_sequences},
     };

@@ -332,7 +332,9 @@ static void set_gui_state_dirty(bool dirty) {
     if (dirty && !g_app.guiStateDirty) gui_draft_begin_user_edit();
     if (dirty && !programmatic_edit_update_active()) ++g_app.guiDraftRevision;
 #endif
-    if (!dirty) fan_recovery_choice_clear(&g_app.guiFanChoice);
+    // A discarded draft takes the fan choice with it.  Rewriting the fields of a kept
+    // one (Save, releasing the lock) goes through "clean" too and is no answer.
+    if (!dirty && !programmatic_edit_update_active()) fan_recovery_choice_clear(&g_app.guiFanChoice);
     g_app.guiStateDirty = dirty;
 }
 

@@ -25,7 +25,9 @@
 //      client verifies the answer it received rather than ignoring it;
 //   8. the production listener refuses a name somebody else already serves
 //      without starting a second worker, keeps serving through a restart that
-//      is called off, and ends on the stop event (windows_pipe_listener_cases.h).
+//      is called off, and ends on the stop event (windows_pipe_listener_cases.h);
+//   9. a refusal reaches a client whose request was never read, and a peer that
+//      does not close afterwards releases the worker (windows_pipe_refusal_cases.h).
 //
 // Sequencing between server and client threads is event-driven (the server
 // signals instance-ready and client-connected), so there are no blind sleeps;
@@ -119,6 +121,7 @@ static bool fixture_io_exact(HANDLE pipe, bool write, void* data,
 }
 
 #include "windows_pipe_listener_cases.h"
+#include "windows_pipe_refusal_cases.h"
 
 // Client half of one exchange.
 static DWORD WINAPI client_thread_proc(void* parameter) {
@@ -696,6 +699,7 @@ int main() {
     }
 
     // ---- Case 8: the production listener's startup claim and its end.
+    if (int failure = run_pipe_refusal_cases()) return failure;
     if (int failure = run_pipe_listener_cases()) return failure;
 
     printf("windows pipe regression passed\n");
