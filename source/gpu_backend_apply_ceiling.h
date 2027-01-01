@@ -83,6 +83,9 @@ struct ApplyClockCeilingGuard {
     // a hardware write attempt, so automatic restoration must latch off and
     // the stability proof stays invalidated.
     bool writeAttempted = false;
+    // A refused clamp could not be undone either.  The GPU may be held down by a
+    // limit nobody asked for, so "nothing was changed" is no longer true.
+    bool limitMayRemain = false;
     ApplyClockCeilingArmResult armResult = APPLY_CEILING_ARM_NOT_NEEDED;
     bool installedGuardRequired = false;
     unsigned int outgoingCeilingMHz = 0;
@@ -232,15 +235,37 @@ struct ApplyClockCeilingGuard {
 
     // A driver can set the clamp and still report an error.  The transition then
     // stops with "nothing was changed", so write back what was there before: the
+    // limit this or an earlier Apply still holds over an unverified curve, the
     // hard lock this service owns, or no limit.
     void undo_refused_arm() {
+        limitMayRemain = false;
+        if (g_app.transitionClockCapActive) {
+            // Never released here: it may be all that holds a half-written curve
+            // down.  It stays on record whether or not this write succeeds.
+            char keepDetail[128] = {};
+            const unsigned int keepMHz = g_app.transitionClockCapMHz;
+            const bool kept = keepMHz > 0 &&
+                nvml_set_gpu_locked_clocks(0, keepMHz, keepDetail, sizeof(keepDetail));
+            debug_log("apply ceiling: refused clamp; the limit already in force stays mhz=%u rewritten=%d detail=%s\n",
+                keepMHz, kept ? 1 : 0, keepDetail[0] ? keepDetail : "none");
+            return;
+        }
         const bool ownsPin = g_app.appliedLockMode == LOCK_MODE_HARD && g_app.appliedLockFreq > 0;
         char detail[128] = {};
+        bool noSuchControl = false;
         const bool ok = ownsPin
             ? nvml_set_gpu_locked_clocks(g_app.appliedLockFreq, g_app.appliedLockFreq, detail, sizeof(detail))
-            : nvml_reset_gpu_locked_clocks(detail, sizeof(detail));
-        debug_log("apply ceiling: refused clamp undone ok=%d restored=%s mhz=%u detail=%s\n", ok ? 1 : 0,
-            ownsPin ? "hard lock" : "no limit", ownsPin ? g_app.appliedLockFreq : 0u, detail[0] ? detail : "none");
+            : nvml_reset_gpu_locked_clocks(detail, sizeof(detail), &noSuchControl);
+        limitMayRemain = !ok && !noSuchControl;
+        // On record, so that the next Apply or Reset releases it.  A hard lock is
+        // on record already, and releasing that one is not for any Apply to do.
+        if (limitMayRemain && !ownsPin) {
+            g_app.transitionClockCapActive = true;
+            g_app.transitionClockCapMHz = plan.ceilingMHz;
+        }
+        debug_log("apply ceiling: refused clamp undone ok=%d restored=%s mhz=%u mayRemain=%d detail=%s\n", ok ? 1 : 0,
+            ownsPin ? "hard lock" : "no limit", ownsPin ? g_app.appliedLockFreq : 0u, limitMayRemain ? 1 : 0,
+            detail[0] ? detail : "none");
     }
 
     // One line, at the only two places it can be true, so an unprotected
@@ -291,9 +316,11 @@ struct ApplyClockCeilingGuard {
                 : "this driver exposes no usable locked-clock control";
         set_message(out, outSize,
             "This profile switch needs a temporary %u MHz clock cap while the VF"
-            " curve is rewritten (%s), but %s. No clock settings were changed."
+            " curve is rewritten (%s), but %s. %s"
             " Fan, memory and power settings are unaffected.",
-            plan.ceilingMHz, apply_clock_ceiling_reason_name(plan.reason), why);
+            plan.ceilingMHz, apply_clock_ceiling_reason_name(plan.reason), why,
+            limitMayRemain ? "It could not be taken back and may still hold the clocks down; run Reset."
+                           : "No clock settings were changed.");
     }
 
     // The final lock step took ownership of the locked-clock domain, so the

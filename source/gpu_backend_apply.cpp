@@ -180,6 +180,7 @@ static bool apply_desired_settings_service(const DesiredSettings* desired,
                       " required transition clamp at %u MHz not installed"
                       " (armResult=%d)\n",
                 clockCeiling.plan.ceilingMHz, (int)clockCeiling.armResult);
+            if (clockCeiling.limitMayRemain && hardwareWriteAttemptedOut) *hardwareWriteAttemptedOut = true;
             set_last_apply_phase("apply: refused (transition clamp unavailable)");
             return false;
         }
@@ -522,6 +523,7 @@ static bool apply_desired_settings_service(const DesiredSettings* desired,
                   " required transition clamp at %u MHz not installed"
                   " (armResult=%d)\n",
             clockCeiling.plan.ceilingMHz, (int)clockCeiling.armResult);
+        if (clockCeiling.limitMayRemain && hardwareWriteAttemptedOut) *hardwareWriteAttemptedOut = true;
         set_last_apply_phase("apply: refused (transition clamp unavailable)");
         return false;
     }

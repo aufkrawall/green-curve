@@ -346,6 +346,38 @@ GC_NOINLINE inline int win_restore_after_temperature_change(SimServiceHost& host
     return 0;
 }
 
+// The driver sets the temporary clock limit but reports an error, and refuses to
+// take it back.  The user must hear about it, and the next Apply has to release it.
+GC_NOINLINE inline int win_leftover_clock_limit_is_released(SimServiceHost& host) {
+    host.reset_all();
+    host.world.add_gpu(gc_sim::make_ampere_ga102_profile(1), 40, 25);
+    WIN_SIM_CHECK(host.start_service(), 17478, "start failed");
+    gc_sim::VirtualGpuDevice& gpu = host.world.gpus[0];
+    gpu.holdTemperatureMilliC = 40000;
+    static VFCurvePoint live[VF_NUM_POINTS];
+    gpu.evaluate_live_curve(live, nullptr, nullptr);
+    DesiredSettings flat = make_base_desired();
+    flat.hasLock = true; flat.lockMode = LOCK_MODE_FLATTEN; flat.lockCi = 55;
+    flat.lockMHz = live[55].freq_kHz / 1000u + 60u;
+    gc_sim::SimFaultRule rule{};
+    std::snprintf(rule.apiName, sizeof(rule.apiName), "nvmlDeviceSetGpuLockedClocks");
+    rule.hitStart = 0;
+    rule.kind = gc_sim::SIM_FAULT_FAIL_AFTER_MUTATION;
+    host.world.faultScheduler.add_rule(rule);
+    gpu.lockResetRefused = true;
+    const ServiceResponse refused = host.apply(flat, SimServiceHost::kSlotAdminA, nullptr, SERVICE_APPLY_ORIGIN_GUI, true);
+    WIN_SIM_CHECK(refused.status != SERVICE_STATUS_OK && gpu.pinActive, 17478, "the limit was not left behind");
+    WIN_SIM_CHECK(!std::strstr(refused.message, "No clock settings were changed") && std::strstr(refused.message, "run Reset"),
+                  17478, refused.message);
+    host.world.faultScheduler.clear_rules();
+    gpu.lockResetRefused = false;
+    DesiredSettings memory = make_base_desired();
+    memory.hasMemOffset = true; memory.memOffsetMHz = 150;
+    const ServiceResponse next = host.apply(memory, SimServiceHost::kSlotAdminA, nullptr, SERVICE_APPLY_ORIGIN_GUI, false);
+    WIN_SIM_CHECK(next.status == SERVICE_STATUS_OK && !gpu.pinActive, 17479, "the leftover limit stayed on the GPU");
+    return 0;
+}
+
 // A suspend returns the held fan to the driver.  With automatic restores
 // paused after the failure, nothing takes it back, so nothing is held.
 GC_NOINLINE inline int win_driver_took_the_fan_back(SimServiceHost& host) {
@@ -451,6 +483,7 @@ inline int run_suite_11_recovery(SimServiceHost& host) {
     if (int rc = win_answers_belong_to_one_failure(host)) return rc;
     if (int rc = win_stale_editor_is_refused(host)) return rc;
     if (int rc = win_restore_after_temperature_change(host)) return rc;
+    if (int rc = win_leftover_clock_limit_is_released(host)) return rc;
     if (int rc = win_scoped_requests_keep_the_hold(host)) return rc;
     if (int rc = win_unmarked_fan_is_refused(host)) return rc;
     if (int rc = win_failed_apply_forgets_the_lock(host)) return rc;

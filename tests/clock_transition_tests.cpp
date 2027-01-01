@@ -224,7 +224,8 @@ static bool nvml_set_gpu_locked_clocks(unsigned int lo,unsigned int hi,char*,siz
  int rc=setCap(0,lo,hi);
  if(notSupportedOut)*notSupportedOut=(rc==NVML_ERROR_NOT_SUPPORTED);
  return rc==0;}
-static bool nvml_reset_gpu_locked_clocks(char*,size_t,bool* =nullptr){return resetCap(0)==0;}
+static bool nvml_reset_gpu_locked_clocks(char*,size_t,bool* notSupportedOut=nullptr){
+ const int rc=resetCap(0);if(notSupportedOut)*notSupportedOut=rc==NVML_ERROR_NOT_SUPPORTED;return rc==0;}
 static const char* lock_mode_name(LockMode){return "fixture";}
 static unsigned int displayed_curve_mhz(unsigned int khz){return khz/1000;}
 static unsigned int curve_point_verify_tolerance_mhz(int){return 8;}
@@ -1156,6 +1157,41 @@ static int run(){
   cap=3000;char result[256]{};
   CHECK(!apply_recover_clock_failure(guard,"partial final pin write",result,sizeof(result)));
   CHECK(cap==2500);}
+ // A re-arm the driver refuses must not take away the limit that already holds
+ // the half-written curve down.  The outgoing profile was flattened, so there is
+ // no hard lock to fall back to.
+ const App lockedApp=g_app;g_app.transitionClockCapActive=false;
+ g_app.lockMode=LOCK_MODE_FLATTEN;g_app.appliedLockMode=LOCK_MODE_NONE;g_app.appliedLockFreq=0;
+ g_app.curve[0].freq_kHz=2500000;
+ {ApplyClockCeilingGuard guard(&next);CHECK(guard.arm()==APPLY_CEILING_ARM_INSTALLED);
+  refuseArm=true;armRefusalCode=1;resets=0;const int before=scalarWrites;char result[256]{};
+  CHECK(!apply_recover_clock_failure(guard,"half-written curve",result,sizeof(result)));
+  CHECK(std::strstr(result,"Recovery stopped")&&scalarWrites==before);
+  CHECK(cap==2500&&resets==0&&g_app.transitionClockCapActive&&g_app.transitionClockCapMHz==2500);}
+ // Nor may the next Apply, which then still says truthfully that nothing changed.
+ {ApplyClockCeilingGuard guard(&next);CHECK(guard.arm()==APPLY_CEILING_ARM_REFUSED);
+  CHECK(cap==2500&&resets==0&&g_app.transitionClockCapActive&&!guard.limitMayRemain);}
+ g_app=lockedApp;
+ // The driver set the clamp, reported an error, and then refused the undo: the
+ // limit goes on record and the message does not claim that nothing changed.
+ // Without locked-clock control there is nothing that could remain.
+ for(int noControl=0;noControl<2;++noControl){
+  const App saved=g_app;g_app.transitionClockCapActive=false;g_app.transitionClockCapMHz=0;
+  g_app.appliedLockMode=LOCK_MODE_NONE;g_app.appliedLockFreq=0;
+  refuseReset=true;resetRefusalCode=noControl?NVML_ERROR_NOT_SUPPORTED:NVML_ERROR_UNKNOWN;
+  ApplyClockCeilingGuard guard(&next);CHECK(guard.arm()==APPLY_CEILING_ARM_REFUSED);
+  char message[512]{};guard.refusal_message(message,sizeof(message));
+  CHECK(guard.limitMayRemain==!noControl&&g_app.transitionClockCapActive==!noControl);
+  CHECK(noControl||g_app.transitionClockCapMHz==guard.plan.ceilingMHz);
+  CHECK((std::strstr(message,"No clock settings were changed")!=nullptr)==(noControl!=0));
+  refuseReset=false;resetRefusalCode=NVML_ERROR_NOT_SUPPORTED;g_app=saved;
+ }
+ // The undo puts an owned hard lock back; when that fails, the lock stays on
+ // record as the lock it is, not as a temporary limit any Apply may release.
+ {const App saved=g_app;g_app.transitionClockCapActive=false;ownLock();
+  ApplyClockCeilingGuard guard(&next);CHECK(guard.arm()==APPLY_CEILING_ARM_REFUSED);
+  CHECK(guard.limitMayRemain&&!g_app.transitionClockCapActive&&g_app.appliedLockFreq==2500);g_app=saved;}
+ refuseArm=false;armRefusalCode=NVML_ERROR_NOT_SUPPORTED;
  // The next apply uses a retained cap even when intent/curve markers changed.
  g_app.lockMode=LOCK_MODE_NONE;g_app.curve[0].freq_kHz=3600000;
  CHECK(apply_outgoing_ceiling_mhz()==2500);

@@ -1,5 +1,20 @@
 # Clock transition hardening
 
+## A clock limit the driver refuses (2027-01-01)
+
+Windows, `ApplyClockCeilingGuard::undo_refused_arm()` in `source/gpu_backend_apply_ceiling.h`.
+A driver can set a limit and still report an error, so a refusal is followed by an undo.
+
+- **A limit already on record stays** (`transitionClockCapActive`), from this Apply or from an
+  earlier failed one. It may be all that holds a half-written curve down. It is written again
+  and never released here.
+- **Otherwise the owned hard lock is written back, or the limit is released.**
+- **If that fails too**, `limitMayRemain` is set: the Apply counts as a write, the message asks
+  for a Reset instead of saying that nothing changed, and the limit goes on record so that the
+  next Apply releases it. A hard lock stays on record as a lock, which no unrelated Apply ends.
+  A driver without this control cannot have left anything.
+- Pinned by `tests/clock_transition_tests.cpp` and `17478`, `17479`.
+
 ## Order of offset and point writes (2027-01-01)
 
 The driver's own offset control and the offsets in the VF table add up, so the order in
