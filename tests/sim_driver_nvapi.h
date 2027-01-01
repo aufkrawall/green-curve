@@ -163,6 +163,7 @@ inline int sim_nvapi_vf_read(void* h, void* buffer, int kind) {
             bytes[masks[kind] + (unsigned int)(i / 8)] |= (unsigned char)(1u << (i % 8));
         if (kind == 1) {
             const unsigned int at = b.statusEntriesOffset + (unsigned int)i * b.statusEntryStride;
+            if (g->vfStatusFilledPoints >= 0 && i >= g->vfStatusFilledPoints) continue;
             const unsigned int rawFreq = live[i].freq_kHz * b.graphicsFrequencyScale;
             const unsigned int volt = live[i].volt_uV;
             std::memcpy(bytes + at, &rawFreq, 4);

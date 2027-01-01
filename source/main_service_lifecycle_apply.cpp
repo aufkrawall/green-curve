@@ -597,6 +597,14 @@ static void service_lifecycle_attempt_standby_restore() {
     // or is refused.
     if (ready) service_read_controls_after_loss("resume");
 
+    // Judged by an unfilled curve, a good intent looks impossible or is written
+    // half.  The restore stays pending; the next readiness signal tries again.
+    if (ready && !vf_curve_has_intent_points(*restoreIntent, g_app.curve)) {
+        ready = false;
+        set_message(detail, sizeof(detail), "the VF curve is not filled in yet (%d points, lock point %d)",
+            g_app.numPopulated, restoreIntent->hasLock ? restoreIntent->lockCi : -1);
+    }
+
     ServiceLifecycleDecision authorization = {};
     if (ready && !g_app.deviceRemoved) {
         ServiceLifecycleEvent start = {};

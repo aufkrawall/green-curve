@@ -100,6 +100,8 @@ struct VirtualGpuDevice {
     bool lockWriteRefused = false;
     bool lockResetRefused = false;
     bool vfStatusFails = false;
+    // The status read succeeds but only the first points are filled in (-1: all are).
+    int vfStatusFilledPoints = -1;
     bool vfControlFails = false;
     bool vfSetFails = false;
     bool gpuLost = false;

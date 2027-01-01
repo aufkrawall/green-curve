@@ -24,6 +24,9 @@
   writes that domain, or with the intent. They are published, named in the Apply
   result, left out of what the window shows as active, and a lost lock is not reported
   as a lock.
+- **A resume restores nothing before the curve is there.** The first read can return an empty or
+  half-filled table. `vf_curve_has_intent_points()` (`source/vf_writable_point_policy.h`) then keeps
+  the restore pending for the next readiness signal; nothing is judged or written (`17475-17477`).
 - **`SERVICE_LIFECYCLE_RESULT_NOT_POSSIBLE`:** the settings do not fit the GPU as it is
   now, for example a lock below a point of the colder curve. Nothing was written; the
   intent is kept for the next standby. This is not a readiness failure, so later

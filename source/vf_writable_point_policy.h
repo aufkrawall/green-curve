@@ -181,6 +181,27 @@ static inline unsigned int vf_floor_topology_key(const VFCurvePoint* curve,
     return hash;
 }
 
+// Whether the curve holds the points `intent` was applied to on this same GPU.
+// Right after a resume a driver can answer a read with an empty or half-filled
+// table: the GPU is not ready then, and nothing may be judged or written by it.
+// An intent without points or a lock does not need the curve, and a GPU whose
+// curve cannot be read never had one.
+static inline bool vf_curve_has_intent_points(const DesiredSettings& intent, const VFCurvePoint* curve) {
+    bool needed = false, missing = false;
+    unsigned int populated = 0;
+    for (int ci = 0; ci < VF_NUM_POINTS; ++ci) {
+        const bool filled = curve && curve[ci].freq_kHz != 0;
+        populated += filled ? 1u : 0u;
+        if (!intent.hasCurvePoint[ci] && !intent.curvePointCaptured[ci] &&
+            !(intent.hasLock && intent.lockMode != LOCK_MODE_NONE && intent.lockCi == ci)) continue;
+        needed = true;
+        missing |= !filled;
+    }
+    if (!needed) return true;
+    // Bound points are found by voltage, so only a complete table can name them.
+    return intent.authoring.topologyBound ? populated >= intent.authoring.topologyCount : !missing;
+}
+
 struct VfFloorBinding {
     bool bound;
     unsigned int topologyKey;

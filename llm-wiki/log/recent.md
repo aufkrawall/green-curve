@@ -5,6 +5,17 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2027-01-01: Refused clock limits and early reads after a resume (PR #25 review)
+
+- **A refused clock limit never takes another one away (Windows).** Recovery asked for the
+  limit again, the driver declined, and the undo released the one that still held a
+  half-written curve down. Rules: `clock-transition-audit.md`, "A clock limit the driver refuses".
+- **A refused limit that could not be undone is on record** and the message says so.
+- **A resume waits for the curve (Windows).** An empty or half-filled table made good settings
+  look impossible, or had them written half (`windows-architecture.md`).
+- Checked with `tests/clock_transition_tests.cpp` and `17475-17479`; each fails without its
+  fix. Whether a real driver returns such a table after a wake is not known. Not run on hardware.
+
 ## 2027-01-01: Mutations nobody noticed (PR #25 review)
 
 Six Windows mutations had gone unnoticed after the offset order changed. Closing them, and

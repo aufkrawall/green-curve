@@ -346,6 +346,50 @@ GC_NOINLINE inline int win_restore_after_temperature_change(SimServiceHost& host
     return 0;
 }
 
+// The driver can answer the first read after a resume with a curve table that is
+// empty or only partly filled.  That says nothing about the settings: the restore
+// has to wait for the next readiness signal instead of giving up.
+GC_NOINLINE inline int win_restore_waits_for_the_curve(SimServiceHost& host) {
+    enum Shape { FLATTEN, HARD, POINT, SHAPES };
+    for (int shape = 0; shape < SHAPES; ++shape)
+    for (const bool baseline : {false, true})
+    for (const int filled : {0, 30}) {
+        host.reset_all();
+        host.world.add_gpu(gc_sim::make_ampere_ga102_profile(1), 40, 25);
+        WIN_SIM_CHECK(host.start_service(), 17475, "start failed");
+        gc_sim::VirtualGpuDevice& gpu = host.world.gpus[0];
+        gpu.holdTemperatureMilliC = 40000;
+        static VFCurvePoint live[VF_NUM_POINTS];
+        gpu.evaluate_live_curve(live, nullptr, nullptr);
+        DesiredSettings d = make_base_desired();
+        d.hasPowerLimit = true; d.powerLimitPct = 105;
+        if (shape == POINT) {
+            d.hasCurvePoint[70] = true;
+            d.curvePointMHz[70] = live[70].freq_kHz / 1000u + 90u;
+        } else {
+            d.hasLock = true; d.lockCi = 55; d.lockMHz = live[55].freq_kHz / 1000u + 60u;
+            d.lockMode = shape == HARD ? LOCK_MODE_HARD : LOCK_MODE_FLATTEN;
+        }
+        const ServiceResponse set = host.apply(d, SimServiceHost::kSlotAdminA, nullptr, SERVICE_APPLY_ORIGIN_GUI, baseline);
+        WIN_SIM_CHECK(set.status == SERVICE_STATUS_OK, 17475, set.message);
+        gpu.vfStatusFilledPoints = filled;
+        host.suspend_and_resume(30000ull, 40, true);
+        char where[160] = {};
+        std::snprintf(where, sizeof(where), "an unfilled curve ended the restore for good: shape=%d baseline=%d filled=%d result=%d writes=%d",
+                      shape, baseline ? 1 : 0, filled, (int)g_serviceLastLifecycleResult, gpu.totalHardwareWrites);
+        WIN_SIM_CHECK(g_serviceLastLifecycleResult != SERVICE_LIFECYCLE_RESULT_NOT_POSSIBLE && g_serviceLifecycleState.standbyPending,
+                      17476, where);
+        gpu.vfStatusFilledPoints = -1;
+        service_control_handler_ex(SERVICE_CONTROL_POWEREVENT, PBT_APMRESUMESUSPEND, nullptr, nullptr);
+        host.drain_lifecycle();
+        const ServiceResponse now = host.get_snapshot();
+        WIN_SIM_CHECK(g_serviceLastLifecycleResult == SERVICE_LIFECYCLE_RESULT_APPLIED && !now.state.unverifiedDomains &&
+                      gpu.powerLimitMw == gpu.profile.powerDefaultMw / 100u * 105u && gpu.pinActive == (shape == HARD) &&
+                      (now.snapshot.hasLock != 0) == (shape != POINT), 17477, "the restore did not run once the curve was there");
+    }
+    return 0;
+}
+
 // The driver sets the temporary clock limit but reports an error, and refuses to
 // take it back.  The user must hear about it, and the next Apply has to release it.
 GC_NOINLINE inline int win_leftover_clock_limit_is_released(SimServiceHost& host) {
@@ -483,6 +527,7 @@ inline int run_suite_11_recovery(SimServiceHost& host) {
     if (int rc = win_answers_belong_to_one_failure(host)) return rc;
     if (int rc = win_stale_editor_is_refused(host)) return rc;
     if (int rc = win_restore_after_temperature_change(host)) return rc;
+    if (int rc = win_restore_waits_for_the_curve(host)) return rc;
     if (int rc = win_leftover_clock_limit_is_released(host)) return rc;
     if (int rc = win_scoped_requests_keep_the_hold(host)) return rc;
     if (int rc = win_unmarked_fan_is_refused(host)) return rc;
