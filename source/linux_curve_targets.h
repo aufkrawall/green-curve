@@ -37,6 +37,8 @@ struct LinuxCurveTargetBuildResult {
     gc_i64 pointExactOffsetHz[VF_NUM_POINTS];
     bool pointFrequencyPrecise[VF_NUM_POINTS];
     gc_i64 pointTargetHz[VF_NUM_POINTS];
+    // The written offset follows from the point's stock clock: a typed clock or a lock
+    // anchor, not an offset the request names itself.
     bool pointBaselineDependent[VF_NUM_POINTS];
 };
 
@@ -91,6 +93,7 @@ static inline LinuxCurveTargetBuildResult linux_build_curve_targets(
             if (i == desired->lockCi || hardLock) {
                 targetKHz = (long long)desired->lockMHz * 1000LL;
                 absoluteIntent = true;
+                result.pointBaselineDependent[i] = true;
                 skipVerify = hardLock;
             } else {
                 // Uniform-minimum-offset tail strategy (§6.4): still a
@@ -122,6 +125,7 @@ static inline LinuxCurveTargetBuildResult linux_build_curve_targets(
             // offset-derived stays verified by offset, never by a projected
             // MHz sampled over an earlier base.
             result.pointAbsoluteIntent[i] = desired_curve_point_kind(desired, i) == DESIRED_CURVE_ABSOLUTE;
+            result.pointBaselineDependent[i] = result.pointAbsoluteIntent[i];
             result.pointTargetMHz[i] = desired->curvePointMHz[i];
             result.pointCapturedIntent[i] = desired->curvePointCaptured[i] != 0;
             result.pointCapturedOffsetHz[i] = offsetHz;
@@ -334,11 +338,15 @@ static inline bool linux_curve_targets_conflict_with_absolute_intent(
 // what is certain by then refuses; the rest is judged on the curve that phase
 // leaves (linux_apply_rebuild_curve_targets()).  Certain is the lowest a point can
 // come out at: the reading may or may not contain the driver's offset, and a point
-// that reads like the one below it may only be lifted by it.
+// that reads like the one below it may only be lifted by it.  For the same reason an
+// offset that leads to a typed clock counts as out of range only when it is so by more
+// than the driver's offset can move it.
 static inline bool linux_curve_targets_conflict_whatever_moves(
     const VFCurvePoint* curve, const int* currentOffsets, const int* targetOffsets, const bool* mask,
-    const LinuxCurveTargetBuildResult& build, int dropMHz, bool clearsOffsets, char* errOut, size_t errSize) {
+    const LinuxCurveTargetBuildResult& build, int dropMHz, bool clearsOffsets,
+    int rangeMinKHz, int rangeMaxKHz, bool rangeKnown, char* errOut, size_t errSize) {
     if (!curve || !currentOffsets || !targetOffsets || !mask) return false;
+    const bool checkRange = rangeKnown && rangeMinKHz <= rangeMaxKHz;
     // Clock steps do not change with the offset, so the later check's tolerance holds here.
     auto targetFreqKHzAt = [&](int idx) -> unsigned int {
         if (!curve[idx].freq_kHz) return 0u;
@@ -347,6 +355,7 @@ static inline bool linux_curve_targets_conflict_whatever_moves(
         return f > 0 ? (unsigned int)(f > (long long)UINT_MAX ? UINT_MAX : f) : 0u;
     };
     const long long dropKHz = dropMHz > 0 ? dropMHz * 1000LL : 0;
+    const long long riseKHz = dropMHz < 0 ? dropMHz * -1000LL : 0;
     long long lowestKHz = 0;
     int lowestCi = -1;
     unsigned int below = 0;
@@ -354,6 +363,18 @@ static inline bool linux_curve_targets_conflict_whatever_moves(
         if (!curve[ci].freq_kHz) continue;
         const bool ownReading = curve[ci].freq_kHz > below;
         below = curve[ci].freq_kHz;
+        if (checkRange && mask[ci]) {
+            const bool follows = build.pointBaselineDependent[ci];
+            const long long lowest = (long long)targetOffsets[ci] - (follows ? riseKHz : 0);
+            const long long highest = (long long)targetOffsets[ci] + (follows ? dropKHz : 0);
+            if (lowest > rangeMaxKHz || (highest < rangeMinKHz && (ownReading || !follows))) {
+                if (errOut && errSize)
+                    gc_snprintf(errOut, errSize,
+                        "VF point %d target offset %+d kHz is outside reported range %d..%d kHz. Nothing was changed.",
+                        ci, targetOffsets[ci], rangeMinKHz, rangeMaxKHz);
+                return true;
+            }
+        }
         if (build.pointMask[ci] && build.pointAbsoluteIntent[ci] && build.pointTargetMHz[ci] > 0) {
             const long long toleranceKHz =
                 (long long)curve_point_verify_tolerance_mhz_over(targetFreqKHzAt, ci, VF_NUM_POINTS) * 1000LL;

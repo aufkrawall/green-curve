@@ -483,9 +483,8 @@ LinuxMutationResult linux_backend_apply(LinuxGpuState* g, LinuxApplyCeilingTrans
     const bool curveMovesFirst = vfBaselineReset || scalarMovesUnread || scalarAfterMHz != snapshot.gpuOffsetMHz;
     char conflictMsg[256] = {};
     const bool curveConflict = curveBuild.pointCount > 0 && !d->resetOcBeforeApply && (curveMovesFirst
-        ? !scalarMovesUnread && linux_curve_targets_conflict_whatever_moves(g->curve, g->freqOffsets,
-            context.curveTargets, context.curveMask, curveBuild, snapshot.gpuOffsetMHz - scalarAfterMHz,
-            vfBaselineReset, conflictMsg, sizeof(conflictMsg))
+        ? !scalarMovesUnread && linux_curve_targets_conflict_before_move(&context,
+            snapshot.gpuOffsetMHz - scalarAfterMHz, conflictMsg, sizeof(conflictMsg))
         : linux_curve_targets_conflict(g, g->curve, g->freqOffsets, context.curveTargets, context.curveMask,
             curveBuild, conflictMsg, sizeof(conflictMsg)));
     if (curveConflict) {

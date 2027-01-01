@@ -40,6 +40,10 @@ public:
             if (const int rc = hidden_conflict(profile)) return rc;
             for (const bool oneStep : {false, true})
                 if (const int rc = conflict_is_found_before_writing(profile, oneStep)) return rc;
+            for (const int before : {-40, 60})
+                for (const gc_u32 scope : {(gc_u32)DESIRED_SCOPE_LEGACY, (gc_u32)DESIRED_SCOPE_REPLACE_PROFILE, (gc_u32)DESIRED_SCOPE_UPDATE_INCLUDED})
+                    for (int kind = 0; kind < 3; ++kind)
+                        if (const int rc = clock_out_of_reach(profile, before, scope, kind)) return rc;
         }
         for (const SimGpuProfile& profile : {make_turing_tu102_profile(1), make_lovelace_ad102_profile(1)})
             if (const int rc = rollback_without_a_clock_limit(profile)) return rc;
@@ -311,6 +315,44 @@ private:
             if (!ref_verify_reset_to_stock(gpu(), r.snapshot, "impossible flat tail", v)) return fail(22710, v.detail, r);
         }
         if (r.state.unverifiedDomains) return fail(22710, "a refusal without a write leaves settings unconfirmed", r);
+        return 0;
+    }
+
+    // A clock no permitted offset leads to, as a flat tail, a hard lock or a typed
+    // point, while an offset is set.  Taking that offset back moves the curve by less
+    // than what is missing, so this is known without trying.  With -40 MHz set, a
+    // clock 20 MHz inside the range looks 20 MHz outside and must not be refused for it.
+    int clock_out_of_reach(const SimGpuProfile& profile, int before, gc_u32 scope, int kind) {
+        for (const bool reachable : {false, true}) {
+            if (reachable && before > 0) continue;
+            if (!begin(profile)) return 22700;
+            // Clocks depend on the temperature: from the live curve, not the table's.
+            unsigned int live[VF_NUM_POINTS] = {};
+            gpu().capped_curve_khz(live);
+            const int ci = 55;  // low enough that 5000 MHz, the highest clock a request may name, is out of reach
+            const int above = gpu().profile.scalarGpuMaxMHz + (reachable ? -20 : 300) + (int)(live[ci] / 1000u) - (int)stock_mhz(ci);
+            ServiceResponse r = ops.apply(host, offset(before, 0, DESIRED_SCOPE_LEGACY), false);
+            if (r.status != SERVICE_STATUS_OK) return fail(22700, "setup", r);
+            const int writes = gpu().totalHardwareWrites;
+            DesiredSettings d = kind == 2 ? points(ci, 1, above, scope) : flattened(-above, scope);
+            if (kind == 1) d.lockMode = LOCK_MODE_HARD;
+            // Without a word about the offset, only a whole profile replaces it.
+            if (reachable || scope == DESIRED_SCOPE_UPDATE_INCLUDED) { d.hasGpuOffset = true; d.gpuOffsetMHz = 0; }
+            r = ops.apply(host, d, false);
+            if (reachable) {
+                if (r.status != SERVICE_STATUS_OK && std::strstr(r.message, "range"))
+                    return fail(22716, "a clock within reach was refused because of the offset it replaces", r);
+                continue;
+            }
+            if (r.status == SERVICE_STATUS_OK) return fail(22715, "a clock out of reach was accepted", r);
+            if (gpu().totalHardwareWrites == writes) {
+                if (r.state.unverifiedDomains) return fail(22715, "a refusal without a write leaves settings unconfirmed", r);
+                continue;
+            }
+            if (!Ops::kCurveOffsetsNeedBaseline) return fail(22715, "a clock out of reach was found out by writing", r);
+            SimViolation v{};
+            if (!ref_verify_reset_to_stock(gpu(), r.snapshot, "clock out of reach", v)) return fail(22715, v.detail, r);
+        }
         return 0;
     }
 

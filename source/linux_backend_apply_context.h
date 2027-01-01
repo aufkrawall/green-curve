@@ -71,13 +71,28 @@ static LinuxCurveTargetBuildResult linux_apply_build_curve(
         context->resetVfBaselineBeforeCurve);
 }
 
+static bool linux_curve_offset_range_reported(LinuxGpuState* g, int* minKHz, int* maxKHz) {
+    curve_offset_range_khz(g, minKHz, maxKHz);
+    return g->curveOffsetRangeKnown ||
+        (g->gpuOffsetMinMHz <= g->gpuOffsetMaxMHz && (g->gpuOffsetMinMHz || g->gpuOffsetMaxMHz));
+}
+
 static bool linux_curve_targets_conflict(LinuxGpuState* g, const VFCurvePoint* curve, const int* offsetsKHz,
     const int* targets, const bool* mask, const LinuxCurveTargetBuildResult& build, char* why, size_t whySize) {
     int minKHz = 0, maxKHz = 0;
-    curve_offset_range_khz(g, &minKHz, &maxKHz);
-    const bool known = g->curveOffsetRangeKnown ||
-        (g->gpuOffsetMinMHz <= g->gpuOffsetMaxMHz && (g->gpuOffsetMinMHz || g->gpuOffsetMaxMHz));
+    const bool known = linux_curve_offset_range_reported(g, &minKHz, &maxKHz);
     return linux_curve_targets_conflict_with_absolute_intent(curve, offsetsKHz, targets, mask, build,
+        minKHz, maxKHz, known, why, whySize);
+}
+
+// Before an earlier phase moves the curve: only what no movement can make fit.
+static bool linux_curve_targets_conflict_before_move(LinuxApplyTransactionContext* context, int dropMHz,
+    char* why, size_t whySize) {
+    LinuxGpuState* g = context->gpu;
+    int minKHz = 0, maxKHz = 0;
+    const bool known = linux_curve_offset_range_reported(g, &minKHz, &maxKHz);
+    return linux_curve_targets_conflict_whatever_moves(g->curve, g->freqOffsets, context->curveTargets,
+        context->curveMask, context->plannedBuild, dropMHz, context->resetVfBaselineBeforeCurve,
         minKHz, maxKHz, known, why, whySize);
 }
 
