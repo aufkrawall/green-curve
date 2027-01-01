@@ -80,32 +80,14 @@ def check_all(ctx, require_text, forbid_text):
     require_text(os.path.join(ctx.SOURCE_DIR, "fan_emergency_handback_policy.h"),
                  "fan_emergency_handback_execute(",
                  "shared non-transactional emergency fan handback policy exists")
-    for rel_src in ("main_service_pipe_switch.cpp",
-                    "main_service_lifecycle_apply.cpp"):
-        src_path = os.path.join(ctx.SOURCE_DIR, rel_src)
-        with open(src_path, "r", encoding="utf-8", errors="replace") as handle:
-            text = handle.read()
-        dis_pos = text.find("service_disable_automatic_restore(")
-        call_region = text[:dis_pos] if dis_pos >= 0 else ""
-        # Require an actual call (not just a function definition signature) before disable.
-        has_call = False
-        idx = 0
-        while True:
-            pos = call_region.find("service_release_owned_fan_on_write_failure(", idx)
-            if pos < 0:
-                break
-            line_start = call_region.rfind("\n", 0, pos) + 1
-            if "static bool " not in call_region[line_start:pos] and \
-               "static void " not in call_region[line_start:pos]:
-                has_call = True
-                break
-            idx = pos + 1
-        if dis_pos < 0 or not has_call:
-            print(f"Regression source check FAILED: {rel_src} must call "
-                  f"service_release_owned_fan_on_write_failure() before "
-                  f"service_disable_automatic_restore() so a failed Apply "
-                  f"never strands a manual GPU fan")
-            sys.exit(1)
+    # Judged inside the operation, not anywhere earlier in the file.
+    for rel_src, operation in (
+            ("main_service_pipe_switch.cpp", "case SERVICE_CMD_APPLY:"),
+            ("main_service_lifecycle_apply.cpp", "static void service_lifecycle_latch_write_failure(")):
+        ctx.require_order_in_operation(
+            os.path.join(ctx.SOURCE_DIR, rel_src), operation,
+            "service_release_owned_fan_on_write_failure(", "service_disable_automatic_restore(",
+            f"{rel_src}: a failed Apply releases the manual fan before automatic restore is latched off")
 
     # 5. Exit-status normalization, mutex lifetime, lock-order wiring, fault
     #    scheduler, reference model, and shared emergency handback wiring.
@@ -120,6 +102,11 @@ def check_all(ctx, require_text, forbid_text):
                  "Windows simulation shim wires LockOrderOracle::check_disk_io()")
     require_text(os.path.join(tests_dir, "linux_full_sim_harness.h"), "check_disk_io(",
                  "Linux simulation harness wires LockOrderOracle::check_disk_io()")
+    for name, calls in (("linux_full_sim_harness.h", ("lockOracle.acquire(", "lockOracle.release(")),
+                        ("windows_full_sim_win32_shim.h", ("lockOracle.acquire(", "lockOracle.release("))):
+        for call in calls:
+            require_text(os.path.join(tests_dir, name), call,
+                         f"{name} tells the lock oracle which locks a thread holds")
     require_text(os.path.join(tests_dir, "sim_fault_scheduler.h"), "SimFaultScheduler",
                  "deterministic transaction-level fault scheduler header exists")
     require_text(os.path.join(tests_dir, "sim_reference_model.h"), "ref_verify_successful_apply(",

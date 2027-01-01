@@ -79,7 +79,7 @@ private:
         unsigned int live[VF_NUM_POINTS] = {};
         gpu().capped_curve_khz(live);
         for (int ci = first; ci < gpu().profile.pointCount; ++ci)
-            if (gpu().profile.stockBaseKHz[ci] && live[ci] > mhz * 1000u + 20000u) {
+            if (gpu().on_curve(ci) && live[ci] > mhz * 1000u + 20000u) {
                 std::fprintf(stderr, "  point %d runs at %u MHz, the limit is %u MHz\n", ci, live[ci] / 1000u, mhz);
                 return false;
             }

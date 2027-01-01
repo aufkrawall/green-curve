@@ -14,6 +14,10 @@
 
 namespace {
 
+// Far more state reads than two passes of a running worker take.
+constexpr int kMaxReads = 200000;
+int g_mostReads = 0;
+
 DesiredSettings with_fan(int mode, int percent) {
     DesiredSettings d = linux_sim::make_base_desired();
     d.hasFan = true;
@@ -43,8 +47,14 @@ int run_once(linux_sim::SimDaemonHost& host, const gc_sim::SimGpuProfile& profil
         if (i % 8 == 7) (void)host.resume_restore();
         // Let the worker get in between: at least two of its passes.
         const int passes = linux_sim_rt::free_running().workerPasses.load();
-        for (int reads = 0; linux_sim_rt::free_running().workerPasses.load() < passes + 2 && i % 3 != 2; ++reads)
+        for (int reads = 0; linux_sim_rt::free_running().workerPasses.load() < passes + 2 && i % 3 != 2; ++reads) {
             if (host.get_snapshot().status != SERVICE_STATUS_OK) return 22405;
+            if (reads == kMaxReads) {
+                std::fprintf(stderr, "round %d apply %d: the fan worker does nothing\n", round, i);
+                return 22407;
+            }
+            if (reads > g_mostReads) g_mostReads = reads;
+        }
     }
     host.stop_daemon(true);
     linux_sim_rt::free_running().on = false;
@@ -61,7 +71,8 @@ int main() {
             std::fprintf(stderr, "linux_race_fixture: round %d failed (%d)\n", round, rc);
             return 1;
         }
-    std::printf("linux_race_fixture: 6 rounds passed, %d worker passes\n", linux_sim_rt::free_running().workerPasses.load());
+    std::printf("linux_race_fixture: 6 rounds passed, %d worker passes, at most %d reads for two of them\n",
+                linux_sim_rt::free_running().workerPasses.load(), g_mostReads);
     return 0;
 }
 #else

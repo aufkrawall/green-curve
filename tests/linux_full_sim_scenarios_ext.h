@@ -197,7 +197,7 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
         host.world.gpus[0].safeTransitionCeilingMHz = ceilMHz;
         const ServiceResponse ur = host.apply(uni, nullptr, SERVICE_APPLY_ORIGIN_GUI, false);
         host.world.gpus[0].monitorOverdrive = false;
-        const int lastCi = host.world.gpus[0].profile.pointCount - 1;
+        const int lastCi = host.world.gpus[0].top_point();
         const int remVfKHz = vf_graphics_offset_khz(
             host.world.gpus[0].profile.backend, host.world.gpus[0].rawControlDelta[lastCi]);
         if (ur.status != SERVICE_STATUS_OK ||
@@ -411,6 +411,17 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
         gc_sim::SimViolation lv{};
         if (!gc_sim::oracle_check_lock_order(host.world.lockOracle, "lnx-lock-order", lv))
             return 20508;
+        // And it can fail: the daemon's own locks are the ones it watches.
+        gc_sim::LockOrderOracle& watch = host.world.lockOracle;
+        linux_sim_rt::sim_mutex_lock(linux_sim_rt::tracked_fan_wake_lock_ptr());
+        linux_sim_rt::linux_check_disk("self-test");
+        linux_sim_rt::sim_mutex_lock(linux_sim_rt::tracked_daemon_lock_ptr());
+        linux_sim_rt::sim_mutex_unlock(linux_sim_rt::tracked_daemon_lock_ptr());
+        linux_sim_rt::sim_mutex_unlock(linux_sim_rt::tracked_fan_wake_lock_ptr());
+        linux_sim_rt::linux_check_disk("self-test, nothing held");
+        const bool watched = watch.diskIoUnderAppLockCount == 1 && watch.inversionCount == 1;
+        watch.reset();
+        if (!watched) return 20947;
         // Finding N: Frozen sensor + historical excursion preservation.
         auto& gN = host.world.gpus[0];
         gN.reset_thermal_window();
@@ -627,7 +638,7 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
             const int dw105 = host.world.gpus[0].totalHardwareWrites - wBefore105;
             VFCurvePoint live[VF_NUM_POINTS]{};
             host.world.gpus[0].evaluate_live_curve(live, nullptr, nullptr);
-            const int lastCi = host.world.gpus[0].profile.pointCount - 1;
+            const int lastCi = host.world.gpus[0].top_point();
             if (r105.status == SERVICE_STATUS_OK || dw105 != 0 ||
                 host.ctl.stateUncertain != prevUncertain105 ||
                 host.ctl.hasActiveDesired != prevHasActive105 ||
@@ -1157,7 +1168,7 @@ inline int run_suite_extended_coverage(SimDaemonHost& host) {
         auto emit_diff = [](const char* name, const gc_sim::VirtualGpuDevice& g,
                             bool ok, const DesiredSettings& act, bool keptActive,
                             int snapFanMode, int faultKind, int faultHandback) {
-            const int lastCi = g.profile.pointCount > 0 ? g.profile.pointCount - 1 : 0;
+            const int lastCi = g.top_point();
             const int lastVf = vf_graphics_offset_khz(g.profile.backend, g.rawControlDelta[lastCi]);
             int vfMin = 0, vfMax = 0;
             unsigned int vfHash = 2166136261u;

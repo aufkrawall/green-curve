@@ -21,6 +21,7 @@
 #include "linux_daemon.h"
 #include "sim_virtual_world.h"
 
+#include <atomic>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -44,6 +45,7 @@ enum Fault {
     FAULT_SILENT_RESPONSE,  // handled, answer never arrives before the deadline
 };
 
+// Used by the test's own thread, except where noted.
 struct Net {
     char directory[64] = {};
     char path[104] = {};
@@ -53,13 +55,13 @@ struct Net {
     // Leave state reads alone, so a test breaks an Apply and its outcome
     // queries but not the refresh that follows.
     bool faultSparesReads = false;
-    size_t chunk = 0;  // 0: no limit
+    std::atomic<size_t> chunk{0};  // 0: no limit; the daemon's thread reads it too
 
     pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
     pthread_cond_t cond = PTHREAD_COND_INITIALIZER;
     bool serverIdle = false;
     bool serverStopped = true;
-    bool stallPeers = false;  // server side: an unfinished frame times out now
+    std::atomic<bool> stallPeers{false};  // server side: an unfinished frame times out now
 
     // The client exchange in progress.
     Fault active = FAULT_NONE;
@@ -102,9 +104,11 @@ inline int sim_connect(int fd, const struct sockaddr* address, socklen_t size) {
 
 inline ssize_t sim_send(int fd, const void* data, size_t length, int flags) {
     Net& n = net();
-    if (n.chunk && length > n.chunk && !(flags & MSG_DONTWAIT)) length = n.chunk;
+    const bool wholeHeader = length >= sizeof(gc_u32) * 3;  // what the caller has, not one piece of it
+    const size_t chunk = n.chunk;
+    if (chunk && length > chunk && !(flags & MSG_DONTWAIT)) length = chunk;
     if (server_thread()) return ::send(fd, data, length, flags);
-    if (n.sent == 0 && length >= sizeof(gc_u32) * 3) {
+    if (n.sent == 0 && wholeHeader) {
         gc_u32 command = 0;
         std::memcpy(&command, static_cast<const char*>(data) + offsetof(ServiceRequest, command),
                     sizeof(command));
@@ -138,13 +142,14 @@ inline ssize_t sim_send(int fd, const void* data, size_t length, int flags) {
 
 inline ssize_t sim_read(int fd, void* data, size_t length) {
     Net& n = net();
-    if (server_thread()) return ::read(fd, data, n.chunk && length > n.chunk ? n.chunk : length);
+    const size_t chunk = n.chunk;
+    if (chunk && length > chunk) length = chunk;
+    if (server_thread()) return ::read(fd, data, length);
     if (n.active == FAULT_LOSE_RESPONSE ||
         (n.active == FAULT_CUT_RESPONSE && n.received >= sizeof(ServiceResponse) / 2)) {
         drain_until_closed(fd);
         return 0;
     }
-    if (n.chunk && length > n.chunk) length = n.chunk;
     if (n.active == FAULT_CUT_RESPONSE && length > sizeof(ServiceResponse) / 2)
         length = sizeof(ServiceResponse) / 2;
     const ssize_t count = ::read(fd, data, length);

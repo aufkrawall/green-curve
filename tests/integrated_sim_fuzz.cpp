@@ -207,7 +207,7 @@ static int run_integrated_input(const uint8_t* data, size_t size,
                     vf_graphics_offset_khz(g.profile.backend, g.rawControlDelta[ci]) != 0)
                     allStock = false;
             }
-            const int lastCi = g.profile.pointCount > 0 ? g.profile.pointCount - 1 : 0;
+            const int lastCi = g.top_point();
             VFCurvePoint curLive[VF_NUM_POINTS]{};
             unsigned int stockPeakMHz = 0u;
             if (allStock && !g.pinActive) {
@@ -249,6 +249,12 @@ static int run_integrated_input(const uint8_t* data, size_t size,
                 // The saved record knows an offset this model lost with the
                 // process; taking all of it back is right.
                 if (rv.code == 20557 && intentForgotten && fuzz_model::low_points_at_stock(host.world.gpus[0], e.gpuOffsetExcludeLowCount)) {
+                    if (statsOut) ++statsOut->forgivenCurve;
+                    return 0;
+                }
+                // A transition limit that a failed undo left behind stays until settings
+                // cover it, and the daemon says so for as long.
+                if (rv.code == 20552 && !e.hasLock && (linux_daemon_unverified_domains(host.ctl) & SERVICE_MUTATION_DOMAIN_LOCK)) {
                     if (statsOut) ++statsOut->forgivenCurve;
                     return 0;
                 }

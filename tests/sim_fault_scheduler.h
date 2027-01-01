@@ -49,7 +49,7 @@ struct SimFaultRule {
     int gpuIndex = -1;            // -1 = any GPU
     int fanIndex = -1;            // -1 = any fan
     SimFaultOpClass opClass = SIM_FAULT_OP_ANY;
-    char apiName[48] = {};        // "" = any API; otherwise exact or prefix
+    char apiName[48] = {};        // "" = any API, "name*" = every API that starts so, else exactly this one
     char phaseFilter[48] = {};    // "" = any phase
     unsigned int hitStart = 1;    // 1-based match count to start firing (0 = every)
     unsigned int hitEnd = 0;      // 0 = single hit at hitStart (unless hitStart==0)
@@ -61,6 +61,13 @@ struct SimFaultRule {
     unsigned int triggeredCount = 0;
     unsigned int appliedCount = 0;
 };
+
+inline bool names_api(const char* wanted, const char* api) {
+    if (!wanted[0]) return true;
+    if (!api) return false;
+    const size_t n = std::strlen(wanted);
+    return wanted[n - 1] == '*' ? std::strncmp(wanted, api, n - 1) == 0 : std::strcmp(wanted, api) == 0;
+}
 
 struct SimTraceSnapshot {
     unsigned char fanPolicy[4] = {};
@@ -249,7 +256,7 @@ struct SimFaultScheduler {
             if (r.gpuIndex >= 0 && r.gpuIndex != gpuIndex) continue;
             if (r.fanIndex >= 0 && r.fanIndex != fanIndex) continue;
             if (r.opClass != SIM_FAULT_OP_ANY && r.opClass != opClass) continue;
-            if (r.apiName[0] && (!apiName || std::strcmp(r.apiName, apiName) != 0)) continue;
+            if (!names_api(r.apiName, apiName)) continue;
             if (r.phaseFilter[0] && std::strstr(active_phase(), r.phaseFilter) == nullptr) continue;
             if (r.minTimeMs > 0 && nowMs < r.minTimeMs) continue;
             if (r.maxTimeMs > 0 && nowMs > r.maxTimeMs) continue;

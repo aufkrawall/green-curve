@@ -298,8 +298,9 @@ def check_all(ctx, require_text, forbid_text):
     require_text(_p(ctx, "linux_backend_snapshot_capture.h"),
                  "snapshot->powerValid = linux_read_power_limit_pair(",
                  "Linux snapshot power validity requires the complete pair")
-    forbid_text(linux_mutation_cpp, "snapshot->powerValid = true;",
-                "Linux never promotes a current-only power read to a valid percentage surface")
+    for capture in (linux_mutation_cpp, _p(ctx, "linux_backend_snapshot_capture.h")):
+        forbid_text(capture, "snapshot->powerValid = true;",
+                    "Linux never promotes a current-only power read to a valid percentage surface")
     require_text(linux_mutation_cpp, "static bool linux_power_request_is_inert(",
                  "Linux names the inert-power-request rule once")
     require_text(linux_mutation_cpp,

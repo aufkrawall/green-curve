@@ -578,6 +578,14 @@ inline int run_all(int only = -1, uint32_t seed = 0) {
             std::fprintf(stderr, "GUI session part '%s' failed (%d)\n", part.name, rc);
             return rc;
         }
+        // Whatever the part was about: no window reaches out of the test, and no
+        // service thread uses a GPU handle of an earlier driver session.
+        const int stale = bench.host.world.staleHandleCalls;
+        if (bench.stuck || bench.refusedCalls || stale) {
+            std::fprintf(stderr, "GUI session part '%s': service idle %d, refused calls %ld, calls with an old GPU handle %d\n",
+                         part.name, bench.stuck ? 0 : 1, bench.refusedCalls, stale);
+            return __LINE__;
+        }
     }
     return 0;
 }

@@ -119,7 +119,7 @@ private:
     int wrong_point(int mhz, int excluded, const ServiceResponse& r) const {
         const VirtualGpuDevice& g = host.world.gpus[0];
         for (int ci = 36; ci < g.profile.pointCount; ++ci)
-            if (g.profile.stockBaseKHz[ci] && !r.desired.hasCurvePoint[ci] &&
+            if (g.on_curve(ci) && !r.desired.hasCurvePoint[ci] &&
                 std::abs(ref_effective_gpu_offset_mhz_at(g, ci) - (ci < excluded ? 0 : mhz)) > 17) {
                 std::fprintf(stderr, "  point %d has %d MHz, the offset is %d MHz\n", ci, ref_effective_gpu_offset_mhz_at(g, ci), mhz);
                 return ci;
@@ -248,7 +248,7 @@ private:
             if (r.status != SERVICE_STATUS_OK) return fail(3, "the second selective offset was refused", r);
             const VirtualGpuDevice& g = host.world.gpus[0];
             for (int ci = 25; ci < g.profile.pointCount; ++ci)
-                if (g.profile.stockBaseKHz[ci] && std::abs(ref_effective_gpu_offset_mhz_at(g, ci) - 12) > 17) {
+                if (g.on_curve(ci) && std::abs(ref_effective_gpu_offset_mhz_at(g, ci) - 12) > 17) {
                     std::fprintf(stderr, "  point %d has %d MHz, the offset is 12 MHz\n", ci, ref_effective_gpu_offset_mhz_at(g, ci));
                     return fail(3, "the old selective offset stayed under the new one", r);
                 }
@@ -260,7 +260,7 @@ private:
     bool uniform_everywhere(int mhz) const {
         const VirtualGpuDevice& g = host.world.gpus[0];
         for (int ci = 0; ci < g.profile.pointCount; ++ci)
-            if (g.profile.stockBaseKHz[ci] && std::abs(ref_effective_gpu_offset_mhz_at(g, ci) - mhz) > 17) {
+            if (g.on_curve(ci) && std::abs(ref_effective_gpu_offset_mhz_at(g, ci) - mhz) > 17) {
                 std::fprintf(stderr, "  point %d has %d MHz, the offset is %d MHz\n", ci, ref_effective_gpu_offset_mhz_at(g, ci), mhz);
                 return false;
             }

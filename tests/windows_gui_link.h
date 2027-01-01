@@ -84,7 +84,8 @@ struct Link {
     ServiceRequest lastMutation;
     char note[512];     // why CMD_FORMATS failed
     LONG blockedCalls;  // OS side effects the shims refused
-    char blocked[128];
+    LONG notOffered;    // controls the test wanted to use and could not
+    char blocked[128];  // the last of either
 };
 
 }  // namespace win_gui_link

@@ -125,7 +125,7 @@ private:
             const ServiceResponse r = ops.apply(host, d);
             if (r.status != SERVICE_STATUS_OK) return fail(3, "a selective offset was refused", r);
             const VirtualGpuDevice& g = host.world.gpus[gpu];
-            for (const int ci : {30, g.profile.pointCount - 1})
+            for (const int ci : {30, g.top_point()})
                 if (std::abs(ref_effective_gpu_offset_mhz_at(g, ci) - 60) > 17)
                     return fail(3, "part of the curve did not get the offset after the GPU was changed", r);
             if (ops.reset(host).status != SERVICE_STATUS_OK) return fail(3, "Reset failed", r);
@@ -146,7 +146,7 @@ private:
         host.world.faultScheduler.clear_rules();
         if (r.status == SERVICE_STATUS_OK && r.outcomeSeverity == SERVICE_OUTCOME_SEVERITY_SUCCESS)
             for (int ci = excluded; ci < g.profile.pointCount; ++ci)
-                if (g.profile.stockBaseKHz[ci] && std::abs(ref_effective_gpu_offset_mhz_at(g, ci) - 52) > 17) {
+                if (g.on_curve(ci) && std::abs(ref_effective_gpu_offset_mhz_at(g, ci) - 52) > 17) {
                     std::fprintf(stderr, "  fault %d, writes %u..%u, exclude %d: point %d has %d MHz\n", (int)kind, from,
                                  from + count - 1u, excluded, ci, ref_effective_gpu_offset_mhz_at(g, ci));
                     return fail(4, "applied, but a curve point does not have the offset", r);

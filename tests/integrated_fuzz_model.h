@@ -96,7 +96,7 @@ struct ExactScalars {
 
 inline bool low_points_at_stock(const gc_sim::VirtualGpuDevice& gpu, int count) {
     for (int ci = 0; ci < count && ci < gpu.profile.pointCount; ++ci)
-        if (gpu.profile.stockBaseKHz[ci] && gc_sim::ref_effective_gpu_offset_mhz_at(gpu, ci)) return false;
+        if (gpu.on_curve(ci) && gc_sim::ref_effective_gpu_offset_mhz_at(gpu, ci)) return false;
     return true;
 }
 
@@ -170,7 +170,7 @@ inline int check_reported_state(const gc_sim::VirtualGpuDevice& gpu, const gc_si
         const int end = d.hasLock && d.lockMode != LOCK_MODE_NONE ? d.lockCi : gpu.profile.pointCount;
         const int bin = (int)(gpu.profile.boostBinStepKHz / 1000u) + 2;
         for (int ci = d.gpuOffsetExcludeLowCount; ci < end; ++ci) {
-            if (!gpu.profile.stockBaseKHz[ci] || (model.floorLeftAlone && gc_sim::ref_in_flat_floor(gpu, ci))) continue;
+            if (!gpu.on_curve(ci) || (model.floorLeftAlone && gc_sim::ref_in_flat_floor(gpu, ci))) continue;
             const int offset = gc_sim::ref_effective_gpu_offset_mhz_at(gpu, ci);
             if (offset < d.gpuOffsetMHz - bin || offset > d.gpuOffsetMHz + bin) {
                 std::snprintf(why, size, "GPU offset %d MHz (exclude %d) is reported, VF point %d has %d", d.gpuOffsetMHz,

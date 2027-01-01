@@ -763,7 +763,7 @@ inline int run_suite_stateful_random_walk(SimDaemonHost& host) {
                 VFCurvePoint preLive[VF_NUM_POINTS]{};
                 host.world.gpus[0].evaluate_live_curve(preLive, nullptr);
                 const unsigned int preObsPeak = host.world.gpus[0].profile.pointCount > 0
-                    ? preLive[host.world.gpus[0].profile.pointCount - 1].freq_kHz / 1000u : 0u;
+                    ? preLive[host.world.gpus[0].top_point()].freq_kHz / 1000u : 0u;
                 host.world.gpus[0].safeTransitionCeilingMHz = ceilMHz;
                 const bool resetOc = (next_u32(rng) & 1u) != 0;
                 const bool knownFeasible = !d.hasLock && !d.hasGpuOffset;
@@ -899,7 +899,7 @@ inline int run_suite_stateful_random_walk(SimDaemonHost& host) {
                 VFCurvePoint preLive[VF_NUM_POINTS]{};
                 host.world.gpus[0].evaluate_live_curve(preLive, nullptr);
                 const unsigned int preObsPeak = host.world.gpus[0].profile.pointCount > 0
-                    ? preLive[host.world.gpus[0].profile.pointCount - 1].freq_kHz / 1000u : 0u;
+                    ? preLive[host.world.gpus[0].top_point()].freq_kHz / 1000u : 0u;
                 host.world.gpus[0].safeTransitionCeilingMHz = ceilMHz;
                 const ServiceResponse r10 = host.apply(d, nullptr, SERVICE_APPLY_ORIGIN_GUI, true);
                 host.world.gpus[0].monitorOverdrive = false;
@@ -930,7 +930,7 @@ inline int run_suite_stateful_random_walk(SimDaemonHost& host) {
             std::snprintf(ctx, sizeof(ctx), "rand-seed=%u-step=%d-op=%u", seed, step, op);
             if (!host.verify_oracles(0, 90, ctx, v)) {
                 const auto& g = host.world.gpus[0];
-                const int last = g.profile.pointCount > 0 ? g.profile.pointCount - 1 : 0;
+                const int last = g.top_point();
                 std::fprintf(stderr, "linux random-walk violation: %s (temp=%dC boostKHz=%d scalar=%d rawLast=%d pin=%d/%u)\n",
                              v.detail, g.effective_temp_c(), g.compute_thermal_boost_shift_khz(),
                              g.active_scalar_gpu_offset_mhz(), g.rawControlDelta[last],

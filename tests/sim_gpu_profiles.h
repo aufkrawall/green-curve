@@ -51,9 +51,12 @@ struct SimGpuProfile {
     int scalarMemMinEffectiveMHz = -4000;
     int scalarMemMaxEffectiveMHz = 6000;
     bool modernClockOffsetsApi = true;
-    // True on Pascal..Ada where NVML graphics offset shifts VF live clocks
-    // independently of the VF control table; false on Blackwell where NVML
-    // graphics offset composes into VF control points.
+    // Table entries that form the graphics curve; 0: all pointCount of them.
+    int graphicsPoints = 0;
+    // Where the services put a GPU-wide offset: the NVML control (Pascal..Ada) or
+    // every point of the VF table (Blackwell and unknown cards).  Not a property of
+    // the virtual driver: its NVML offset is a register of its own on every card,
+    // because no recording shows what that control does to the table on Blackwell.
     bool separateNvmlGraphicsScalar = false;
     // Optional physical flatten-tail lowering ceiling (e.g. -1005000 kHz on
     // RTX 5070): control table accepts deeper negative offsets, live clocks
@@ -274,9 +277,9 @@ inline SimGpuProfile make_blackwell_gb205_profile(unsigned int bus = 1) {
 // The table a real RTX 5070 reported at stock (2026-12-08), reduced to the points
 // the maintainer recorded and straight lines between them; the same numbers are
 // in curve_plan_fixtures.h.  What the even table above cannot show: 45 points on
-// one floor frequency, steps of up to 87 MHz, a separate last point at 540 mV and
-// a tail the driver lowers by no more than 1005 MHz.  Fan, power and heat values
-// stay synthetic.
+// one floor frequency, steps of up to 87 MHz, a last entry that belongs to another
+// clock domain (405 MHz at 540 mV) and a tail the driver lowers by no more than
+// 1005 MHz.  Fan, power and heat values stay synthetic.
 inline SimGpuProfile make_blackwell_recorded_profile(unsigned int bus = 1) {
     SimGpuProfile p = make_blackwell_gb205_profile(bus);
     fill_identity(p, "NVIDIA GeForce RTX 5070 (Sim, recorded curve)", 0x2F0410DEu, 0x89E71043u, bus,
@@ -295,7 +298,8 @@ inline SimGpuProfile make_blackwell_recorded_profile(unsigned int bus = 1) {
                     (i - anchors[a].ci) / (anchors[a + 1].ci - anchors[a].ci));
     }
     p.baseVoltUv[127] = 540000u;
-    p.stockBaseKHz[127] = 0u;
+    p.stockBaseKHz[127] = 405000u;
+    p.graphicsPoints = 127;
     return p;
 }
 

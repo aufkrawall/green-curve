@@ -667,7 +667,7 @@ static int test_negative_controls_and_emergency_handback() {
         g.reset_overdrive();
         g.monitorOverdrive = true;
         g.safeTransitionCeilingMHz = 1950;
-        const int lastCi = g.profile.pointCount - 1;
+        const int lastCi = g.top_point();
         VFCurvePoint baseLive[VF_NUM_POINTS]{};
         g.evaluate_live_curve(baseLive, nullptr, nullptr);
         const unsigned int basePeakMHz = baseLive[lastCi].freq_kHz / 1000u;

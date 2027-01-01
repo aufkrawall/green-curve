@@ -50,8 +50,11 @@ inline const SimQuirk* sim_quirks(int* count) {
     return quirks;
 }
 
-// Misbehaviour ends; the state it caused and the GPU's own properties stay.
+// Misbehaviour ends; the state it caused and the GPU's own properties stay.  A write
+// that is still under way arrives now, not in the middle of whatever comes next.
 inline void sim_quirks_end(VirtualGpuDevice& g) {
+    if (g.delayedWritePending) g.scalarGpuOffsetP0MHz = g.delayedWriteScalarGpuMHz;
+    g.delayedWritePending = false;
     g.onePointPerBatchWrite = g.ignoreBatchWrites = g.memoryWipesVfTable = g.memoryMovesTopology = false;
     g.clockOffsetReadFails = g.clockOffsetWriteFails = g.memOffsetWriteFails = g.vfSetFails = false;
     g.lockWriteRefused = g.lockResetRefused = g.powerReadFails = g.powerWriteFails = false;
@@ -65,14 +68,16 @@ inline int sim_power_mw(const VirtualGpuDevice& g, int pct) {
 }
 
 // What the GPU has instead of what one accepted request asked for; "" when it has it.
-inline void sim_quirk_missing(const VirtualGpuDevice& g, const DesiredSettings& d, char* out, size_t size) {
+// `offsetSaid`: the answer names the curve points that do not follow the offset.  That
+// explains a missing offset and nothing else.
+inline void sim_quirk_missing(const VirtualGpuDevice& g, const DesiredSettings& d, bool offsetSaid, char* out, size_t size) {
     out[0] = 0;
     if (d.hasPowerLimit && std::abs((int)g.powerLimitMw - sim_power_mw(g, d.powerLimitPct)) > 3000)
         std::snprintf(out, size, "power limit %u mW, asked %d%%", g.powerLimitMw, d.powerLimitPct);
     const int mem = g.profile.modernClockOffsetsApi ? g.scalarMemOffsetP0EffMHz : g.scalarMemOffsetGlobalEffMHz;
     if (d.hasMemOffset && std::abs(mem - d.memOffsetMHz * 2) > 2)
         std::snprintf(out, size, "memory offset %d MHz effective, asked %d", mem, d.memOffsetMHz * 2);
-    if (d.hasGpuOffset && !d.hasLock) {
+    if (d.hasGpuOffset && !d.hasLock && !offsetSaid) {
         for (int ci : {62, 70, 90}) {
             const int have = ref_effective_gpu_offset_mhz_at(g, ci);
             if (std::abs(have - d.gpuOffsetMHz) > 15)
@@ -84,7 +89,7 @@ inline void sim_quirk_missing(const VirtualGpuDevice& g, const DesiredSettings& 
         g.evaluate_live_curve(live, nullptr, nullptr);
         unsigned int peak = 0;
         for (int ci = 0; ci < g.profile.pointCount; ++ci)
-            if (live[ci].freq_kHz / 1000u > peak && g.profile.stockBaseKHz[ci]) peak = live[ci].freq_kHz / 1000u;
+            if (live[ci].freq_kHz / 1000u > peak && g.on_curve(ci)) peak = live[ci].freq_kHz / 1000u;
         if (g.pinActive && g.pinMaxMHz && g.pinMaxMHz < peak) peak = g.pinMaxMHz;
         if (peak > d.lockMHz + 30u) std::snprintf(out, size, "peak clock %u MHz, asked for at most %u", peak, d.lockMHz);
     }
@@ -132,20 +137,25 @@ int run_quirk_pair(Host& host, const Ops& ops, const SimGpuProfile& profile, con
         {"offsets, power and fan", &first}, {"flat curve from point 70", &second}, {"memory and fan", &third}};
     for (const auto& step : steps) {
         const ServiceResponse r = ops.apply(host, *step.desired);
-        host.step_time(1500);
         if (r.status == SERVICE_STATUS_OK) {
             ++counts.applied;
-            sim_quirk_missing(g, *step.desired, why, sizeof(why));
-            // Less than asked is fine when the answer says so.
             const bool said = std::strstr(r.message, "points follow it") || std::strstr(r.message, "matched.");
-            if (why[0] && !said) return fail(code + 1, step.name, why, r.message);
+            // True when the answer comes, and still true a little later.
+            for (const unsigned int later : {0u, 1500u}) {
+                if (later) host.step_time(later);
+                sim_quirk_missing(g, *step.desired, said, why, sizeof(why));
+                if (why[0]) return fail(code + 1, step.name, why, r.message);
+            }
         } else {
+            host.step_time(1500);
             ++counts.refused;
             if (!r.message[0]) return fail(code + 2, step.name, "a refusal without a reason", "");
         }
         for (unsigned int f = 0; f < g.profile.fanCount; ++f)
             if (g.fans[f].policy == NVML_FAN_POLICY_MANUAL && !g.fans[f].writeRefused && g.fans[f].targetDutyPct < 65)
                 return fail(code + 3, step.name, "the fan was left below every speed that was asked for", r.message);
+        SimViolation v{};
+        if (!host.verify_oracles(0, 92, "quirk matrix", v)) return fail(v.code, step.name, v.detail, r.message);
     }
     sim_quirks_end(g);
     const ServiceResponse reset = ops.reset(host);
@@ -154,6 +164,7 @@ int run_quirk_pair(Host& host, const Ops& ops, const SimGpuProfile& profile, con
     SimViolation v{};
     if (!ref_verify_reset_to_stock(g, reset.snapshot, "quirk matrix", v)) return fail(code + 5, "Reset", v.detail, reset.message);
     if (!g.all_fans_auto()) return fail(code + 5, "Reset", "the driver does not have the fan", reset.message);
+    if (!host.verify_oracles(0, 92, "quirk matrix", v)) return fail(v.code, "Reset", v.detail, reset.message);
     return 0;
 }
 

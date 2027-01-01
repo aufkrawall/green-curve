@@ -40,6 +40,8 @@ struct Bench {
     HANDLE job = nullptr;
     int serviceRun = 0;     // counts service starts
     int user = win_sim::SimServiceHost::kSlotAdminA;
+    bool stuck = false;     // the service did not become idle
+    LONG refusedCalls = 0;  // what a window tried to do outside the test
 
     Bench() {
         StringCchPrintfW(desktopName, ARRAYSIZE(desktopName), L"gc-sim-%lu", GetCurrentProcessId());
@@ -106,7 +108,11 @@ struct Bench {
         win_sim_rt::PipeState& p = win_sim_rt::pipes();
         AcquireSRWLockExclusive(&p.lock);
         while (p.connects < SERVICE_PIPE_WORKER_COUNT + p.opened)
-            if (!SleepConditionVariableSRW(&p.changed, &p.lock, 20000, 0)) break;
+            if (!SleepConditionVariableSRW(&p.changed, &p.lock, 20000, 0)) {
+                std::fprintf(stderr, "windows GUI sim: the service's pipe workers did not come back\n");
+                stuck = true;
+                break;
+            }
         ReleaseSRWLockExclusive(&p.lock);
     }
     void add_connections(LONG count) {
@@ -168,6 +174,7 @@ public:
            releaseEvent = nullptr, process = nullptr;
     Link* link = nullptr;
     bool alive = false;
+    LONG refusedSeen = 0;
 
     // The program is started; its window has read the service's state.
     bool open(bool freshConfig = true) {
@@ -243,13 +250,18 @@ public:
             return false;
         }
         count_connections();
+        if (link->blockedCalls != refusedSeen) {
+            std::fprintf(stderr, "windows GUI sim: the window called %s\n", link->blocked);
+            bench.refusedCalls += link->blockedCalls - refusedSeen;
+            refusedSeen = link->blockedCalls;
+        }
         // A user's actions are not instantaneous, and the service meters peers.
         bench.host.step_time(200);
         return true;
     }
     void count_connections() {
         // The connection of a held write is open but not served yet.
-        const LONG added = link->exchanges - served - (link->holdMutations && held ? 1 : 0);
+        const LONG added = InterlockedExchangeAdd(&link->exchanges, 0) - served - (link->holdMutations && held ? 1 : 0);
         served += added;
         bench.add_connections(added);
     }
@@ -354,7 +366,7 @@ public:
     const char* status() const {
         std::snprintf(statusText, sizeof(statusText), "%s %s%s%s%s%s%s", link->status, link->serviceError, link->boxes ? " | last message: " : "",
                       link->boxes ? link->box : "", link->shownValid ? "" : link->captureError,
-                      link->blockedCalls ? " | refused: " : "", link->blockedCalls ? link->blocked : "");
+                      link->blocked[0] ? " | refused: " : "", link->blocked);
         return statusText;
     }
     bool retained(DesiredSettings* out) const {

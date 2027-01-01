@@ -98,6 +98,33 @@ static FanEmergencyHandbackReport release_fans_to_auto_or_emergency(
         });
 }
 
+// A new driver session: the library is initialised again and the handle is new.
+static nvmlDevice_t open_first_gpu(NvmlApi& api) {
+    nvmlDevice_t dev = nullptr;
+    return api.init() == NVML_SUCCESS && api.getHandleByIndex(0, &dev) == NVML_SUCCESS ? dev : nullptr;
+}
+
+static unsigned int curve_peak_mhz(const gc_sim::VirtualGpuDevice& gpu) {
+    VFCurvePoint live[VF_NUM_POINTS]{};
+    gpu.evaluate_live_curve(live, nullptr);
+    unsigned int peakKHz = 0;
+    for (const VFCurvePoint& point : live)
+        if (point.freq_kHz > peakKHz) peakKHz = point.freq_kHz;
+    return peakKHz / 1000u;
+}
+
+// The flat tail of a request, on top of the offset that is set already.
+static void program_flat_tail(gc_sim::VirtualGpuDevice& gpu, int anchorCi, unsigned int lockMHz) {
+    for (int ci = anchorCi; ci < gpu.profile.pointCount && ci < VF_NUM_POINTS; ++ci) {
+        const long long stockKHz = gpu.profile.stockBaseKHz[ci];
+        int raw = 0;
+        if (gpu.on_curve(ci) && vf_graphics_offset_driver_units(gpu.profile.backend,
+                (int)((long long)lockMHz * 1000 - stockKHz - gpu.active_scalar_gpu_offset_mhz() * 1000), &raw))
+            gpu.rawControlDelta[ci] = raw;
+    }
+    gpu.check_overdrive(0, "flat tail");
+}
+
 }  // namespace gc_stateful_fuzz
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
@@ -136,10 +163,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
 
     NvmlApi api{};
     gc_sim::sim_fill_nvml_api(api);
-    GC_FUZZ_CHECK(api.init() == NVML_SUCCESS, "sim NVML init failed");
-    nvmlDevice_t dev0 = nullptr;
-    GC_FUZZ_CHECK(api.getHandleByIndex(0, &dev0) == NVML_SUCCESS && dev0 != nullptr,
-                  "sim NVML handle 0 lookup failed");
+    nvmlDevice_t dev0 = gc_stateful_fuzz::open_first_gpu(api);
+    GC_FUZZ_CHECK(dev0 != nullptr, "sim NVML init or handle 0 lookup failed");
 
     bool hasActiveIntent = false;
     DesiredSettings activeIntent{};
@@ -174,10 +199,14 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         gc_sim::VirtualGpuDevice& gpu0 = s_world.gpus[0];
 
         if (op == 0u) {
-            // Plan & apply VF curve + optional global offset + exclude-low + lock.
+            // Plan & apply VF curve + optional global offset + exclude-low + lock.  The
+            // plan starts from the baseline the request resets to.
             VFCurvePoint live[VF_NUM_POINTS]{};
             int offKHz[VF_NUM_POINTS]{};
-            gpu0.evaluate_live_curve(live, offKHz);
+            static gc_sim::VirtualGpuDevice s_baseline;
+            s_baseline = gpu0;
+            s_baseline.reset_clocks_to_stock();
+            s_baseline.evaluate_live_curve(live, offKHz);
             const VfFloorTopology floor =
                 vf_floor_topology_compute(live, offKHz, VF_NUM_POINTS);
             if (!floor.valid || floor.graphicsEnd <= 4) continue;
@@ -271,15 +300,14 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
             if (planRes.disposition != CURVE_PLAN_REPRESENTABLE) continue;
 
             // Evaluate F-APPLY-CEILING and verify overdrive safety when armed.
-            const unsigned int outPeak =
-                live[floor.graphicsEnd - 1].freq_kHz / 1000u;
+            unsigned int outPeak = gc_stateful_fuzz::curve_peak_mhz(gpu0);
+            if (gpu0.pinActive && gpu0.pinMaxMHz && gpu0.pinMaxMHz < outPeak) outPeak = gpu0.pinMaxMHz;
             const ApplyClockCeilingPlan ceilPlan = apply_clock_ceiling_plan(
                 true, req.hasLock != 0, req.lockMode, req.lockMHz,
                 gpu0.profile.supportsHardPin, true, true, outPeak, false);
             bool armed = false;
             if (ceilPlan.arm && ceilPlan.ceilingMHz > 0) {
-                gpu0.overdriveExcursionCount = 0;
-                gpu0.firstExcursion = gc_sim::OverdriveExcursion{};
+                gpu0.reset_overdrive();
                 gpu0.monitorOverdrive = true;
                 gpu0.safeTransitionCeilingMHz = ceilPlan.ceilingMHz;
                 if (api.setGpuLockedClocks(dev0, 0, ceilPlan.ceilingMHz) == NVML_SUCCESS) {
@@ -287,19 +315,41 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
                 }
             }
             if (armed) {
+                // Clocks only run high under load, and the oracle looks only then.
+                const int loadWatts = gpu0.loadWatts;
+                if (gpu0.loadWatts < 150) gpu0.loadWatts = 150;
+                gpu0.reset_clocks_to_stock();
+                gpu0.pinActive = true;  // the baseline reset leaves the ceiling in place
+                gpu0.pinMaxMHz = ceilPlan.ceilingMHz;
+                gpu0.check_overdrive(0, "baseline");
                 nvmlClockOffset_t off{};
                 off.version = nvmlClockOffset_v1;
                 off.type = NVML_CLOCK_GRAPHICS;
                 off.pstate = NVML_PSTATE_0;
                 off.clockOffsetMHz = req.hasGpuOffset ? req.gpuOffsetMHz : 0;
                 (void)api.setClockOffsets(dev0, &off);
+                if (req.hasLock && req.lockMode == LOCK_MODE_FLATTEN)
+                    gc_stateful_fuzz::program_flat_tail(gpu0, req.lockCi, req.lockMHz);
                 GC_FUZZ_CHECK(gpu0.overdriveExcursionCount == 0,
                               "overdrive excursion occurred while transition ceiling was armed");
-                gpu0.monitorOverdrive = false;
-                if (!ceilPlan.finalPinIsCeiling) {
+                // The ceiling goes when the new settings hold by themselves, and the
+                // oracle watches that step too.  What they allow is the bound then.
+                unsigned int settled = gc_stateful_fuzz::curve_peak_mhz(gpu0);
+                const bool pinned = req.hasLock && req.lockMode == LOCK_MODE_HARD;
+                if (pinned || (req.hasLock && settled < req.lockMHz)) settled = req.lockMHz;
+                const bool flat = !req.hasLock || pinned || settled <= req.lockMHz + 15u;
+                gpu0.safeTransitionCeilingMHz = req.hasLock ? req.lockMHz : settled;
+                if (pinned) {
+                    (void)api.setGpuLockedClocks(dev0, req.lockMHz, req.lockMHz);
+                } else if (flat) {
                     (void)api.resetGpuLockedClocks(dev0);
+                    GC_FUZZ_CHECK(!gpu0.pinActive, "a transition ceiling stayed after its settings held");
                 }
+                GC_FUZZ_CHECK(gpu0.overdriveExcursionCount == 0,
+                              "overdrive excursion when the transition ceiling was released");
+                gpu0.loadWatts = loadWatts;
             }
+            gpu0.monitorOverdrive = false;
             hasActiveIntent = true;
             activeIntent.hasLock = req.hasLock;
             activeIntent.lockMode = req.lockMode;
@@ -461,6 +511,21 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
                                   "dishonest fan handback after runtime escalation");
                 }
             }
+            // Working fans must cool the GPU, whoever drives them, unless the user fixed a
+            // low speed.  How long a dead fan may go unnoticed is for the service tests.
+            bool limited = fanRuntimeActive && activeIntent.fanMode == FAN_MODE_FIXED &&
+                activeIntent.fanPercent < 85;
+            for (unsigned int f = 0; f < gpu0.profile.fanCount && f < MAX_GPU_FANS; ++f)
+                limited |= gpu0.fans[f].seized || gpu0.fans[f].autoRefused || gpu0.fans[f].writeRefused;
+            if (limited) {
+                gpu0.reset_thermal_window();
+            } else {
+                gc_sim::SimViolation v{};
+                const bool cool = gc_sim::oracle_check_thermal_safety(gpu0, 95, "fuzz-cooling", v);
+                if (!cool) fprintf(stderr, "%s\n", v.detail);
+                GC_FUZZ_CHECK(cool,
+                              "the GPU overheated while its fans could have cooled it");
+            }
         } else if (op == 3u) {
             // Change workload & optional single-fan hardware fault injection.
             const int watts = 15 + (int)(in.byte() % 306u); // 15..320W
@@ -529,6 +594,11 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
             const unsigned int oldLs = s_world.driverVersionLs;
             const unsigned int newLs = oldLs + 100u + (unsigned int)(in.byte() % 50u);
             s_world.upgrade_driver(newLs, "580.10", 0, true);
+            unsigned int unusedTempC = 0;
+            GC_FUZZ_CHECK(api.getTemperature(dev0, NVML_TEMPERATURE_GPU, &unusedTempC) != NVML_SUCCESS,
+                          "a handle of the previous driver session still works");
+            dev0 = gc_stateful_fuzz::open_first_gpu(api);
+            GC_FUZZ_CHECK(dev0 != nullptr, "the GPU is not reachable after a driver upgrade");
             fanRuntimeActive = false;
             fanOwned = false;
             fanFaultPublished = false;
@@ -551,6 +621,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
                 }
             }
             s_world.reboot(nextBootTemp, ambientC);
+            dev0 = gc_stateful_fuzz::open_first_gpu(api);
+            GC_FUZZ_CHECK(dev0 != nullptr, "the GPU is not reachable after a reboot");
             fanRuntimeActive = false;
             fanOwned = false;
             fanFaultPublished = false;
@@ -602,21 +674,26 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
                               s_world.monotonicMs) == SERVICE_IPC_ADMITTED,
                           "attacker traffic starved an unrelated user account");
         } else if (op == 9u) {
-            // Reset GPU to stock -> releases fans + intent + boot-end state.
-            gc_stateful_fuzz::release_fans_to_auto_or_emergency(api, dev0, gpu0);
-            gpu0.reset_hardware_to_stock(-1);
+            // Reset GPU to stock -> releases fans + intent + boot-end state.  A fan that
+            // refuses stays manual; only what the handback achieved is judged.
+            const FanEmergencyHandbackReport hb =
+                gc_stateful_fuzz::release_fans_to_auto_or_emergency(api, dev0, gpu0);
+            gpu0.reset_clocks_to_stock();
             hasActiveIntent = false;
             activeIntent = DesiredSettings{};
             fanRuntimeActive = false;
-            fanOwned = false;
-            fanFaultPublished = false;
+            fanOwned = fan_emergency_handback_keeps_ownership(hb.outcome);
+            fanFaultPublished = fanOwned;
             if (linux_boot_end_plan_release(&bootEnd, &bootEndDisk)) {
                 linux_boot_end_note_stored(&bootEnd, &bootEndDisk);
                 bootEndDiskPresent = true;
             }
             gc_sim::SimViolation v{};
             GC_FUZZ_CHECK(gc_sim::oracle_check_no_orphaned_manual_fan(
-                              gpu0, false, "fuzz-reset", v),
+                              gpu0, fanOwned, "fuzz-reset", v) &&
+                          gc_sim::oracle_check_handback_truthfulness(
+                              gpu0, hb.outcome == FAN_HANDBACK_OUTCOME_VERIFIED_AUTO,
+                              fanFaultPublished, "fuzz-reset", v),
                           "manual fan survived Reset");
         } else if (op == 10u) {
             // Exercise the shared non-transactional emergency handback policy

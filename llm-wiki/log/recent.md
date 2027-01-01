@@ -5,6 +5,21 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2027-01-01: Stricter simulation (PR #25 review)
+
+- **Found by the stricter checks (Windows):** on a card without a clock limit control, own
+  curve points ran faster by a new GPU-wide offset until the curve write, and the curve
+  correction kept moving points that were close enough. Rules:
+  `clock-transition-audit.md`, "Order of offset and point writes".
+- **Found by the fuzzer with a stricter reference (Linux):** the clock limit of a failed
+  change stayed on the card and nothing said so.
+- **The recorded RTX 5070 table** has 127 graphics points; its last entry belongs to another
+  clock domain (405 MHz at 540 mV) and the simulation now says so.
+- **Not modelled, because nothing was recorded:** what the NVML graphics offset does to the
+  VF table of a Blackwell card. The virtual driver keeps it in a register of its own.
+- **Rejected:** holding own points down by the whole rise. Under their lower neighbours they
+  read back a foreign clock, and an Apply that fits was refused.
+
 ## 2027-01-01: Notices, drafts and refused connections (PR #25 review)
 
 - **Heat warning:** derived from the setting instead of the driver's target readback, one

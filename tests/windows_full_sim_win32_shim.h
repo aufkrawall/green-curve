@@ -31,6 +31,7 @@
 #include <strsafe.h>
 #include <objbase.h>
 
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
@@ -77,8 +78,8 @@ struct VirtualRegValue {
     bool used = false;
     wchar_t name[64] = {};
     DWORD type = REG_DWORD;
-    DWORD dwordVal = 0;
-    wchar_t strVal[128] = {};
+    DWORD size = 0;  // bytes, exactly as written
+    BYTE data[256] = {};
 };
 
 struct VirtualRegKey {
@@ -89,7 +90,17 @@ struct VirtualRegKey {
     VirtualRegValue values[8] = {};
 };
 
+// Registry calls and log lines come from several threads of the service at once.
+struct SharedGuard {
+    explicit SharedGuard(SRWLOCK& l) : lock(l) { ::AcquireSRWLockExclusive(&lock); }
+    ~SharedGuard() { ::ReleaseSRWLockExclusive(&lock); }
+    SharedGuard(const SharedGuard&) = delete;
+    SharedGuard& operator=(const SharedGuard&) = delete;
+    SRWLOCK& lock;
+};
+
 struct VirtualRegistry {
+    SRWLOCK lock = SRWLOCK_INIT;
     static constexpr int kMaxKeys = 24;
     VirtualRegKey keys[kMaxKeys] = {};
     bool failAllWrites = false;
@@ -205,15 +216,18 @@ struct SimRuntimeState {
     char logLines[kLogLines][256] = {};
     int logHead = 0;
     int logCount = 0;
+    mutable SRWLOCK logLock = SRWLOCK_INIT;
 
     void push_log(const char* s) {
         if (!s || !s[0]) return;
+        const SharedGuard guard(logLock);
         std::snprintf(logLines[logHead], sizeof(logLines[logHead]), "%s", s);
         logHead = (logHead + 1) % kLogLines;
         if (logCount < kLogLines) ++logCount;
     }
 
     void dump_logs(FILE* out) const {
+        const SharedGuard guard(logLock);
         const int start = (logHead - logCount + kLogLines) % kLogLines;
         for (int i = 0; i < logCount; ++i) {
             std::fprintf(out, "  [win-dlog] %s", logLines[(start + i) % kLogLines]);
@@ -264,8 +278,8 @@ struct SimRuntimeState {
                       sandboxRootA, userName);
         std::snprintf(s.localAppDataA, sizeof(s.localAppDataA), "%s\\AppData\\Local",
                       s.profileDirA);
-        MultiByteToWideChar(CP_UTF8, 0, s.profileDirA, -1, s.profileDirW, MAX_PATH);
-        MultiByteToWideChar(CP_UTF8, 0, s.localAppDataA, -1, s.localAppDataW, MAX_PATH);
+        MultiByteToWideChar(CP_ACP, 0, s.profileDirA, -1, s.profileDirW, MAX_PATH);
+        MultiByteToWideChar(CP_ACP, 0, s.localAppDataA, -1, s.localAppDataW, MAX_PATH);
         char appDataDir[MAX_PATH] = {};
         std::snprintf(appDataDir, sizeof(appDataDir), "%s\\AppData", s.profileDirA);
         char gcDir[MAX_PATH] = {};
@@ -351,9 +365,9 @@ inline bool init_sandbox_dir() {
         return false;
     }
 
-    MultiByteToWideChar(CP_UTF8, 0, st.sandboxRootA, -1, st.sandboxRootW, MAX_PATH);
-    MultiByteToWideChar(CP_UTF8, 0, st.systemLocalAppDataA, -1, st.systemLocalAppDataW, MAX_PATH);
-    MultiByteToWideChar(CP_UTF8, 0, st.programDataA, -1, st.programDataW, MAX_PATH);
+    MultiByteToWideChar(CP_ACP, 0, st.sandboxRootA, -1, st.sandboxRootW, MAX_PATH);
+    MultiByteToWideChar(CP_ACP, 0, st.systemLocalAppDataA, -1, st.systemLocalAppDataW, MAX_PATH);
+    MultiByteToWideChar(CP_ACP, 0, st.programDataA, -1, st.programDataW, MAX_PATH);
     StringCchPrintfW(st.emptyProgramFilesW, ARRAYSIZE(st.emptyProgramFilesW),
                      L"%ls\\empty_pf", st.sandboxRootW);
 
@@ -616,6 +630,7 @@ inline LSTATUS sim_RegCreateKeyExW(HKEY hKey, LPCWSTR lpSubKey, DWORD reserved, 
                                    DWORD dwOptions, REGSAM samDesired,
                                    const LPSECURITY_ATTRIBUTES lpSecAttr, PHKEY phkResult,
                                    LPDWORD lpdwDisposition) {
+    const SharedGuard guard(rt().reg.lock);
     wchar_t fullPath[160] = {};
     if (build_virtual_reg_path(hKey, lpSubKey, fullPath, ARRAYSIZE(fullPath))) {
         if (gc_sim::VirtualOsWorld* w = gc_sim::active_world())
@@ -635,6 +650,7 @@ inline LSTATUS sim_RegCreateKeyExW(HKEY hKey, LPCWSTR lpSubKey, DWORD reserved, 
 
 inline LSTATUS sim_RegOpenKeyExW(HKEY hKey, LPCWSTR lpSubKey, DWORD ulOptions,
                                  REGSAM samDesired, PHKEY phkResult) {
+    const SharedGuard guard(rt().reg.lock);
     wchar_t fullPath[160] = {};
     if (build_virtual_reg_path(hKey, lpSubKey, fullPath, ARRAYSIZE(fullPath))) {
         if (rt().reg.failAllReads) return ERROR_ACCESS_DENIED;
@@ -653,6 +669,7 @@ inline LSTATUS sim_RegQueryInfoKeyW(HKEY hKey, LPWSTR lpClass, LPDWORD lpcchClas
                                     LPDWORD lpcbMaxValueLen, LPDWORD lpcbSecurityDescriptor,
                                     PFILETIME lpftLastWriteTime) {
     if (is_sim_reg_key(hKey)) {
+        const SharedGuard guard(rt().reg.lock);
         const int idx = sim_reg_index(hKey);
         if (idx < 0 || idx >= VirtualRegistry::kMaxKeys || !rt().reg.keys[idx].used)
             return ERROR_INVALID_HANDLE;
@@ -677,6 +694,7 @@ inline LSTATUS sim_RegQueryInfoKeyW(HKEY hKey, LPWSTR lpClass, LPDWORD lpcchClas
 inline LSTATUS sim_RegSetValueExW(HKEY hKey, LPCWSTR lpValueName, DWORD reserved, DWORD dwType,
                                   const BYTE* lpData, DWORD cbData) {
     if (is_sim_reg_key(hKey)) {
+        const SharedGuard guard(rt().reg.lock);
         if (gc_sim::VirtualOsWorld* w = gc_sim::active_world())
             w->lockOracle.check_disk_io("RegSetValueExW");
         if (rt().reg.failAllWrites) return ERROR_ACCESS_DENIED;
@@ -691,15 +709,19 @@ inline LSTATUS sim_RegSetValueExW(HKEY hKey, LPCWSTR lpValueName, DWORD reserved
             if (slot < 0 && !k.values[i].used) slot = i;
         }
         if (slot < 0) return ERROR_NOT_ENOUGH_MEMORY;
-        k.values[slot].used = true;
-        StringCchCopyW(k.values[slot].name, ARRAYSIZE(k.values[slot].name), name);
-        k.values[slot].type = dwType;
-        if (dwType == REG_DWORD && lpData && cbData >= sizeof(DWORD)) {
-            std::memcpy(&k.values[slot].dwordVal, lpData, sizeof(DWORD));
-        } else if ((dwType == REG_SZ || dwType == REG_EXPAND_SZ) && lpData) {
-            StringCchCopyW(k.values[slot].strVal, ARRAYSIZE(k.values[slot].strVal),
-                           reinterpret_cast<const wchar_t*>(lpData));
+        VirtualRegValue& v = k.values[slot];
+        if (cbData > sizeof(v.data)) {
+            std::fprintf(stderr, "WIN_FULL_SIM: a registry value of %lu bytes does not fit the test\n", (unsigned long)cbData);
+            return ERROR_NOT_ENOUGH_MEMORY;
         }
+        if ((cbData && !lpData) || (dwType == REG_DWORD && cbData != sizeof(DWORD))) return ERROR_INVALID_PARAMETER;
+        // Windows stores the bytes it is given, a missing terminator included.
+        v = VirtualRegValue{};
+        v.used = true;
+        StringCchCopyW(v.name, ARRAYSIZE(v.name), name);
+        v.type = dwType;
+        v.size = cbData;
+        if (cbData) std::memcpy(v.data, lpData, cbData);
         return ERROR_SUCCESS;
     }
     return ::RegSetValueExW(hKey, lpValueName, reserved, dwType, lpData, cbData);
@@ -708,6 +730,7 @@ inline LSTATUS sim_RegSetValueExW(HKEY hKey, LPCWSTR lpValueName, DWORD reserved
 inline LSTATUS sim_RegQueryValueExW(HKEY hKey, LPCWSTR lpValueName, LPDWORD lpReserved,
                                     LPDWORD lpType, LPBYTE lpData, LPDWORD lpcbData) {
     if (is_sim_reg_key(hKey)) {
+        const SharedGuard guard(rt().reg.lock);
         if (rt().reg.failAllReads) return ERROR_ACCESS_DENIED;
         const int idx = sim_reg_index(hKey);
         if (idx < 0 || idx >= VirtualRegistry::kMaxKeys || !rt().reg.keys[idx].used)
@@ -717,25 +740,12 @@ inline LSTATUS sim_RegQueryValueExW(HKEY hKey, LPCWSTR lpValueName, LPDWORD lpRe
         for (int i = 0; i < 8; ++i) {
             if (!k.values[i].used || _wcsicmp(k.values[i].name, name) != 0) continue;
             if (lpType) *lpType = k.values[i].type;
-            if (k.values[i].type == REG_DWORD) {
-                if (lpcbData) {
-                    if (lpData && *lpcbData < sizeof(DWORD)) {
-                        *lpcbData = sizeof(DWORD);
-                        return ERROR_MORE_DATA;
-                    }
-                    if (lpData) std::memcpy(lpData, &k.values[i].dwordVal, sizeof(DWORD));
-                    *lpcbData = sizeof(DWORD);
-                }
-                return ERROR_SUCCESS;
-            }
-            const DWORD bytes = (DWORD)((std::wcslen(k.values[i].strVal) + 1) * sizeof(wchar_t));
+            const VirtualRegValue& v = k.values[i];
             if (lpcbData) {
-                if (lpData && *lpcbData < bytes) {
-                    *lpcbData = bytes;
-                    return ERROR_MORE_DATA;
-                }
-                if (lpData) std::memcpy(lpData, k.values[i].strVal, bytes);
-                *lpcbData = bytes;
+                const bool fits = !lpData || *lpcbData >= v.size;
+                if (lpData && fits) std::memcpy(lpData, v.data, v.size);
+                *lpcbData = v.size;
+                if (!fits) return ERROR_MORE_DATA;
             }
             return ERROR_SUCCESS;
         }
@@ -746,6 +756,7 @@ inline LSTATUS sim_RegQueryValueExW(HKEY hKey, LPCWSTR lpValueName, LPDWORD lpRe
 
 inline LSTATUS sim_RegDeleteValueW(HKEY hKey, LPCWSTR lpValueName) {
     if (is_sim_reg_key(hKey)) {
+        const SharedGuard guard(rt().reg.lock);
         if (gc_sim::VirtualOsWorld* w = gc_sim::active_world())
             w->lockOracle.check_disk_io("RegDeleteValueW");
         if (rt().reg.failAllWrites) return ERROR_ACCESS_DENIED;
@@ -783,7 +794,7 @@ inline DWORD sim_WTSGetActiveConsoleSessionId() {
 inline BOOL sim_WTSEnumerateSessionsA(HANDLE hServer, DWORD reserved, DWORD version,
                                       PWTS_SESSION_INFOA* ppSessionInfo, DWORD* pCount) {
     if (hServer == WTS_CURRENT_SERVER_HANDLE && ppSessionInfo && pCount) {
-        static WTS_SESSION_INFOA s_info[SimRuntimeState::kMaxSessions] = {};
+        static thread_local WTS_SESSION_INFOA s_info[SimRuntimeState::kMaxSessions] = {};
         DWORD n = 0;
         for (int i = 0; i < SimRuntimeState::kMaxSessions; ++i) {
             if (!rt().sessions[i].active) continue;
@@ -1000,7 +1011,7 @@ inline BOOL sim_ImpersonateLoggedOnUser(HANDLE hToken) {
 // ---- The service pipe under a private name (windows_gui_client_driver.h) ----
 struct PipeState {
     WCHAR name[96] = {};
-    HANDLE clientToken = nullptr;  // the virtual user behind every connection
+    std::atomic<HANDLE> clientToken{nullptr};  // the virtual user behind every connection
     SRWLOCK lock = SRWLOCK_INIT;
     CONDITION_VARIABLE changed = CONDITION_VARIABLE_INIT;
     LONG connects = 0;  // workers that began waiting for a connection
@@ -1009,8 +1020,9 @@ struct PipeState {
 inline PipeState& pipes() { static PipeState p; return p; }
 
 inline BOOL sim_ImpersonateNamedPipeClient(HANDLE pipe) {
-    if (!pipes().clientToken) return ::ImpersonateNamedPipeClient(pipe);
-    rt().impersonatedToken = pipes().clientToken;
+    const HANDLE user = pipes().clientToken;
+    if (!user) return ::ImpersonateNamedPipeClient(pipe);
+    rt().impersonatedToken = user;
     return TRUE;
 }
 // The production descriptor admits SYSTEM as the only owner of instances.
@@ -1100,6 +1112,10 @@ inline bool fan_worker_settle() {
     return ::WaitForMultipleObjects(2, either, FALSE, INFINITE) == WAIT_OBJECT_0 + 1;
 }
 
+// The service reserves small stacks.  Under it the test runs its own functions on the
+// same thread, and a sanitizer makes every frame larger.
+inline SIZE_T sim_stack_size(SIZE_T asked) { return asked && asked < (4u << 20) ? (4u << 20) : asked; }
+
 inline HANDLE start_fan_worker(LPSECURITY_ATTRIBUTES sa, SIZE_T stack, LPTHREAD_START_ROUTINE start,
                                LPVOID param, DWORD flags, LPDWORD tidOut) {
     SimRuntimeState& st = rt();
@@ -1110,7 +1126,7 @@ inline HANDLE start_fan_worker(LPSECURITY_ATTRIBUTES sa, SIZE_T stack, LPTHREAD_
     ::ResetEvent(st.fanParked);
     ::ResetEvent(st.fanGo);
     FanWorkerStart* boot = new FanWorkerStart{start, param};
-    const HANDLE thread = ::CreateThread(sa, stack, fan_worker_entry, boot, flags, tidOut);
+    const HANDLE thread = ::CreateThread(sa, sim_stack_size(stack), fan_worker_entry, boot, flags, tidOut);
     if (!thread) { delete boot; return nullptr; }
     ::DuplicateHandle(::GetCurrentProcess(), thread, ::GetCurrentProcess(), &st.fanThread, 0, FALSE, DUPLICATE_SAME_ACCESS);
     // The worker needs g_appLock before its first wait.
@@ -1150,7 +1166,7 @@ inline HANDLE sim_CreateThread(LPSECURITY_ATTRIBUTES sa, SIZE_T stack,
     if (start && rt().fanThreadProcAddr && start == rt().fanThreadProcAddr) {
         return start_fan_worker(sa, stack, start, param, flags, tidOut);
     }
-    return ::CreateThread(sa, stack, start, param, flags, tidOut);
+    return ::CreateThread(sa, sim_stack_size(stack), start, param, flags, tidOut);
 }
 
 inline VOID sim_EnterCriticalSection(LPCRITICAL_SECTION cs) {

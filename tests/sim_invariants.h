@@ -342,7 +342,7 @@ private:
     static void stock(const VirtualGpuDevice& gpu, unsigned int out[VF_NUM_POINTS]) {
         const long long shift = gpu.compute_thermal_boost_shift_khz();
         for (int ci = 0; ci < VF_NUM_POINTS; ++ci) {
-            const long long v = ci < gpu.profile.pointCount && gpu.profile.stockBaseKHz[ci]
+            const long long v = gpu.on_curve(ci)
                 ? (long long)gpu.profile.stockBaseKHz[ci] + shift : 0;
             out[ci] = v > 0 ? (unsigned int)v : 0u;
         }

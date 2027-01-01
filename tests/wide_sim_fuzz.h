@@ -14,17 +14,29 @@
 //
 // Included by integrated_sim_fuzz.cpp inside its namespace.
 
+// Where an injected write failure can hit; "*" stands for the rest of the name.
+constexpr int kFaultTargets = 7;
+inline constexpr const char* kFaultTarget[kFaultTargets] = {
+    "nvmlDeviceSetClockOffsets*", "vfSetControl", "nvmlDeviceSetPowerManagementLimit", "nvmlDeviceSetFan*",
+    "nvmlDeviceSetGpuLockedClocks", "nvmlDeviceResetGpuLockedClocks", ""};
+
 struct WideStats {
     long long applies = 0, refused = 0, faults = 0, switches = 0, resets = 0, suspends = 0, restarts = 0, reboots = 0, updates = 0, outdated = 0, points = 0;
-    long long kind[3] = {}, forgivenSilent = 0;
+    long long kind[3] = {}, api[kFaultTargets] = {}, ceilings = 0, forgivenSilent = 0;
     bool covered(int sequences, char* missing, size_t size) const {
         const long long floor = sequences / 8;
         const struct { const char* name; long long seen; } all[] = {
             {"applies", applies}, {"faults", faults}, {"switches", switches}, {"resets", resets}, {"suspends", suspends},
             {"restarts", restarts}, {"reboots", reboots * 3}, {"updates", updates * 4},
-            {"points", points}, {"outdated", outdated * 4}, {"fail-before", kind[0] * 2}, {"fail-after", kind[1] * 2}, {"silent", kind[2] * 2}};
+            {"points", points}, {"outdated", outdated * 4}, {"fail-before", kind[0] * 2}, {"fail-after", kind[1] * 2}, {"silent", kind[2] * 2},
+            {"lock to lock", ceilings * 4}};
         size_t used = 0;
         bool ok = true;
+        for (int i = 0; i < kFaultTargets; ++i) {
+            if (api[i] * 16 >= floor) continue;
+            ok = false;
+            if (used < size) used += (size_t)std::snprintf(missing + used, size - used, " fault '%s'=%lld", kFaultTarget[i], api[i]);
+        }
         for (const auto& c : all) {
             if (c.seen >= floor) continue;
             ok = false;
@@ -87,11 +99,14 @@ private:
     linux_sim::SimDaemonHost& host = the_host();
     void other_user() {}  // the daemon admits by group, not by session
     bool start() { return host.start_daemon(); }
-    bool restart() { host.stop_daemon(false); return host.start_daemon(); }
+    // A client names the GPU it was last used with; the daemon does not remember it.
+    GpuAdapterInfo chosen{};
+    bool start_again() { return host.start_daemon() && (!chosen.valid || host.get_snapshot(&chosen).status == SERVICE_STATUS_OK); }
+    bool restart() { host.stop_daemon(false); return start_again(); }
     void reboot(int temp) {
         host.stop_daemon((temp & 1) != 0);
         host.world.reboot(temp, 25);
-        (void)host.start_daemon();
+        (void)start_again();
     }
     void suspend(int temp) {
         host.world.suspend_for(30000ull, temp, true);
@@ -191,21 +206,22 @@ private:
         return 0;
     }
     int arm_fault() {
-        static const char* const apis[] = {"nvmlDeviceSetClockOffsets", "vfSetControl", "nvmlDeviceSetPowerManagementLimit",
-                                           "nvmlDeviceSetFan", "nvmlDeviceSetGpuLockedClocks", "nvmlDeviceResetGpuLockedClocks", ""};
         const uint8_t which = in.next(), when = in.next();
         const int kind = when % 3;
         const gc_sim::SimFaultKind kinds[] = {gc_sim::SIM_FAULT_FAIL_BEFORE_MUTATION, gc_sim::SIM_FAULT_FAIL_AFTER_MUTATION,
                                               gc_sim::SIM_FAULT_SILENT_NOOP};
-        const unsigned int from = 1u + (when / 3u) % 4u, count = 1u + (which / 7u) % 3u;
-        const int rule = host.world.faultScheduler.add_api_fault(apis[which % 7u], kinds[kind], from, from + count - 1u, -1, -1,
+        // Releasing the limit is a single write of an Apply, the others come in numbers.
+        const bool single = std::strstr(kFaultTarget[which % kFaultTargets], "Reset") != nullptr;
+        const unsigned int from = single ? 1u : 1u + (when / 3u) % 4u, count = 1u + (which / 7u) % 3u;
+        const int rule = host.world.faultScheduler.add_api_fault(kFaultTarget[which % kFaultTargets], kinds[kind], from, from + count - 1u, -1, -1,
                                                                  gc_sim::SIM_FAULT_OP_WRITE);
-        note("  with write %u..%u of '%s' %s", from, from + count - 1u, apis[which % 7u][0] ? apis[which % 7u] : "any",
+        note("  with write %u..%u of '%s' %s", from, from + count - 1u, kFaultTarget[which % kFaultTargets][0] ? kFaultTarget[which % kFaultTargets] : "any",
              kind == 0 ? "failing" : kind == 1 ? "failing after it took effect" : "silently ignored");
         armedKind = kind;
+        armedApi = which % kFaultTargets;
         return rule;
     }
-    int armedKind = 0;
+    int armedKind = 0, armedApi = 0;
 
     // A driver update resets both GPUs, moves the curve a little and ends every
     // handle.  Now and then somebody uses the old process before it restarts.
@@ -252,10 +268,15 @@ private:
         const int otherWrites = other.totalHardwareWrites;
         gpu.reset_overdrive();
         gpu.monitorOverdrive = true;
-        gpu.safeTransitionCeilingMHz = 0;  // judged point by point below
+        const fuzz_model::Reported before = reported();
+        // From one lock to the next not even the stock curve may run in between.  An
+        // injected failure can hit the very limit that holds it down.
+        const bool lockToLock = !faulty && before.active && before.intent.hasLock && d.hasLock && !limitIgnored[selected] &&
+                                !lowPointsInDoubt[selected];
+        gpu.safeTransitionCeilingMHz = lockToLock ? gc_sim::ref_transition_ceiling_mhz(gpu, d) : 0;
+        if (lockToLock && stats) ++stats->ceilings;
         gc_sim::TransientPointCheck transient{};
         transient.begin(gpu);
-        const fuzz_model::Reported before = reported();
         // What an earlier failed Apply left counts as well, until something succeeds.
         const bool doubted = lowPointsInDoubt[selected];
         const DesiredSettings failed = inDoubt[selected];
@@ -266,7 +287,7 @@ private:
         if (stats) {
             ++stats->applies;
             if (r.status != SERVICE_STATUS_OK) ++stats->refused;
-            if (fired) { ++stats->faults; ++stats->kind[armedKind]; }
+            if (fired) { ++stats->faults; ++stats->kind[armedKind]; ++stats->api[armedApi]; }
         }
         host.world.faultScheduler.clear_rules();
         note_ignored_limit();
@@ -280,7 +301,7 @@ private:
         if (!gc_sim::oracle_check_gpu_untouched(other, otherWrites, "apply", v)) return fail(v.code, v.detail);
         if (r.status == SERVICE_STATUS_OK && !fired && r.outcomeSeverity == SERVICE_OUTCOME_SEVERITY_SUCCESS)
             if (const int rc = check_points(d)) return rc;
-        const bool mayHaveTried = fired || doubted || r.status != SERVICE_STATUS_OK || d.hasGpuOffset;
+        const bool mayHaveTried = fired || doubted || r.status != SERVICE_STATUS_OK;
         // What was tried and undone also contains the settings owned before.
         DesiredSettings tried = d;
         if (mayHaveTried && before.active) {
@@ -306,6 +327,10 @@ private:
                 tried.curvePointMHz[ci] = failed.curvePointMHz[ci];
             }
         if (!transient.end(gpu, mayHaveTried ? &tried : nullptr, "wide", v)) return fail(v.code, v.detail);
+        // A refusal that ended in the verified defaults had to run them; check() looks
+        // at every other transition from one lock to the next.
+        const fuzz_model::Reported after = reported();
+        if (!after.active || !after.intent.hasLock || (after.notInForce & SERVICE_MUTATION_DOMAIN_LOCK)) gpu.reset_overdrive();
         return 0;
     }
     int do_reset(bool faulty) {
@@ -339,6 +364,9 @@ private:
         if (list.snapshot.adapterCount != 2) return 0;
         const int writes[2] = {host.world.gpus[0].totalHardwareWrites, host.world.gpus[1].totalHardwareWrites};
         const ServiceResponse r = snapshot(&list.snapshot.adapters[wanted]);
+#if !defined(_WIN32)
+        if (r.status == SERVICE_STATUS_OK) chosen = list.snapshot.adapters[wanted];
+#endif
         note("select adapter %u: status %u %s", wanted, (unsigned)r.status, r.message);
         if (stats) ++stats->switches;
         gc_sim::SimViolation v{};

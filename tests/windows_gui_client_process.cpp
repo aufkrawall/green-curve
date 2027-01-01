@@ -54,6 +54,13 @@ static thread_local bool t_reading = false;
 static volatile LONGLONG g_tickOffset = 0;
 static bool g_actionPending = false;
 
+// The test asked for something the window did not offer.
+static void not_offered(const char* what) {
+    if (!g_link) return;
+    InterlockedIncrement(&g_link->notOffered);
+    StringCchCopyA(g_link->blocked, ARRAYSIZE(g_link->blocked), what);
+}
+// The window tried to reach something outside the test.
 static void refuse(const char* what) {
     if (!g_link) return;
     InterlockedIncrement(&g_link->blockedCalls);
@@ -147,9 +154,14 @@ static HANDLE WINAPI sim_OpenEventA(DWORD, BOOL, LPCSTR) { ::SetLastError(ERROR_
 
 // ---- Nothing outside the test ----
 
-static BOOL WINAPI sim_CreateProcessW(LPCWSTR app, LPWSTR, LPSECURITY_ATTRIBUTES, LPSECURITY_ATTRIBUTES, BOOL, DWORD,
+static BOOL WINAPI sim_CreateProcessW(LPCWSTR app, LPWSTR command, LPSECURITY_ATTRIBUTES, LPSECURITY_ATTRIBUTES, BOOL, DWORD,
                                       LPVOID, LPCWSTR, LPSTARTUPINFOW, LPPROCESS_INFORMATION) {
-    (void)app; refuse("CreateProcessW"); ::SetLastError(ERROR_ACCESS_DENIED); return FALSE;
+    // Asking whether a logon task exists is part of starting; there is none.
+    const bool query = app && command && std::wcsstr(app, L"schtasks.exe") && std::wcsstr(command, L"/query");
+    char what[128] = {};
+    StringCchPrintfA(what, ARRAYSIZE(what), "CreateProcessW: %ls", command ? command : app ? app : L"?");
+    if (!query) refuse(what);
+    ::SetLastError(ERROR_ACCESS_DENIED); return FALSE;
 }
 static BOOL WINAPI sim_ShellExecuteExW(SHELLEXECUTEINFOW*) { refuse("ShellExecuteExW"); ::SetLastError(ERROR_ACCESS_DENIED); return FALSE; }
 static HINSTANCE WINAPI sim_ShellExecuteA(HWND, LPCSTR, LPCSTR, LPCSTR, LPCSTR, INT) { refuse("ShellExecuteA"); return (HINSTANCE)(INT_PTR)SE_ERR_ACCESSDENIED; }
@@ -171,11 +183,18 @@ static HMODULE WINAPI sim_LoadLibraryW(LPCWSTR name) {
     if (name && (std::wcsstr(name, L"nv") || std::wcsstr(name, L"NV"))) { refuse("driver library"); ::SetLastError(ERROR_MOD_NOT_FOUND); return nullptr; }
     return ::LoadLibraryW(name);
 }
-static HRESULT WINAPI sim_SHGetKnownFolderPath(REFKNOWNFOLDERID, DWORD, HANDLE, PWSTR* out) {
-    const size_t bytes = (std::wcslen(g_link->userFolder) + 1) * sizeof(WCHAR);
+static HRESULT WINAPI sim_SHGetKnownFolderPath(REFKNOWNFOLDERID id, DWORD, HANDLE, PWSTR* out) {
+    // One folder each: a file in the wrong one must not be found.
+    WCHAR path[MAX_PATH] = {};
+    const bool machine = IsEqualGUID(id, FOLDERID_ProgramData), programs = IsEqualGUID(id, FOLDERID_ProgramFiles);
+    *out = nullptr;
+    if (!machine && !programs && !IsEqualGUID(id, FOLDERID_LocalAppData)) { refuse("another known folder"); return E_INVALIDARG; }
+    StringCchPrintfW(path, ARRAYSIZE(path), L"%ls%ls", g_link->userFolder, machine ? L"\\ProgramData" : programs ? L"\\ProgramFiles" : L"");
+    if (machine || programs) ::CreateDirectoryW(path, nullptr);
+    const size_t bytes = (std::wcslen(path) + 1) * sizeof(WCHAR);
     *out = static_cast<PWSTR>(::CoTaskMemAlloc(bytes));
     if (!*out) return E_OUTOFMEMORY;
-    std::memcpy(*out, g_link->userFolder, bytes);
+    std::memcpy(*out, path, bytes);
     return S_OK;
 }
 static HDEVINFO WINAPI sim_SetupDiGetClassDevsW(const GUID*, PCWSTR, HWND, DWORD) { ::SetLastError(ERROR_NO_MORE_ITEMS); return INVALID_HANDLE_VALUE; }
@@ -226,10 +245,15 @@ static HANDLE WINAPI sim_CreateFileW(LPCWSTR name, DWORD access, DWORD share, LP
     if (g_pipe != INVALID_HANDLE_VALUE) InterlockedIncrement(&g_link->exchanges);
     return g_pipe;
 }
+// Windows gives the number of a closed handle to the next file or event.
+static BOOL WINAPI sim_CloseHandle(HANDLE h) {
+    (void)::InterlockedCompareExchangePointer(&g_pipe, nullptr, h);
+    return ::CloseHandle(h);
+}
 static BOOL WINAPI sim_WaitNamedPipeW(LPCWSTR, DWORD timeout) { return ::WaitNamedPipeW(g_link->pipeName, timeout); }
 
 static BOOL WINAPI sim_WriteFile(HANDLE h, LPCVOID data, DWORD size, LPDWORD written, LPOVERLAPPED ov) {
-    if (h != g_pipe || size != sizeof(ServiceRequest)) return ::WriteFile(h, data, size, written, ov);
+    if (!h || h != g_pipe || size != sizeof(ServiceRequest)) return ::WriteFile(h, data, size, written, ov);
     const ServiceRequest* request = static_cast<const ServiceRequest*>(data);
     if (g_link->fault != FAULT_NONE && g_link->fault != FAULT_REFUSE_CONNECT && g_link->faultExchanges > 0 &&
         request->command != SERVICE_CMD_GET_SNAPSHOT && request->command != SERVICE_CMD_GET_TELEMETRY) {
@@ -326,6 +350,7 @@ static DWORD WINAPI sim_WaitForSingleObject(HANDLE h, DWORD ms) {
 #define DeleteService gc_gui_shim(DeleteService)
 #define GetTickCount64 gc_gui_shim(GetTickCount64)
 #define CreateFileW gc_gui_shim(CreateFileW)
+#define CloseHandle gc_gui_shim(CloseHandle)
 #define WaitNamedPipeW gc_gui_shim(WaitNamedPipeW)
 #define WriteFile gc_gui_shim(WriteFile)
 #define ReadFile gc_gui_shim(ReadFile)
@@ -455,7 +480,7 @@ static bool usable(HWND h) {
     if (!h || !IsWindowEnabled(h) || !(GetWindowLongPtrA(h, GWL_STYLE) & WS_VISIBLE)) {
         char why[96] = {};
         StringCchPrintfA(why, ARRAYSIZE(why), "GUI driver: control %d is missing, disabled or hidden", h ? GetDlgCtrlID(h) : 0);
-        refuse(why);
+        not_offered(why);
         return false;
     }
     const HWND parent = GetParent(h);
@@ -467,7 +492,7 @@ static bool usable(HWND h) {
     StringCchPrintfA(why, ARRAYSIZE(why), "GUI driver: control %d at %ld,%ld-%ld,%ld cannot be reached in window %ld,%ld-%ld,%ld (screen %ldx%ld, %d dpi)",
                  GetDlgCtrlID(h), own.left, own.top, own.right, own.bottom, area.left, area.top, area.right, area.bottom,
                  screen_size().cx, screen_size().cy, g_dpi);
-    refuse(why);
+    not_offered(why);
     return false;
 }
 // What the control itself sends when it is used, with its own number.

@@ -1493,6 +1493,11 @@ def check_profile_interchange_and_curve_correction(ctx, require_text, forbid_tex
                  "Linux VF baseline reset arms the transition clock ceiling before zeroing VF")
     require_text(mutation_cpp, "memcpy(baselineMask, context->plannedBuild.pointMask, sizeof(baselineMask));",
                  "Linux scoped VF preparation uses the transaction write set")
+    ctx.require_order_in_operation(
+        mutation_cpp, "case LINUX_MUTATION_CURVE:",
+        "memcpy(baselineMask, context->plannedBuild.pointMask, sizeof(baselineMask));",
+        "linux_apply_reset_baseline_vf_curve(g, baselineMask)",
+        "the Linux VF baseline reset gets that write set")
     require_text(_p(ctx, "linux_backend_apply_context.h"),
                  "linux_vf_baseline_reset_mask(g->curve, writeMask, vfResetMask, g->vfMask)",
                  "Linux VF baseline reset intersects the editable vfMask")

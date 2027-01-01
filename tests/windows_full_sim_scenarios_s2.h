@@ -519,7 +519,7 @@ GC_NOINLINE inline int run_suite_10e_diff_corpus(SimServiceHost& host) {
         auto emit_diff = [](const char* name, const gc_sim::VirtualGpuDevice& g,
                             bool ok, const DesiredSettings& act, bool keptActive,
                             int snapFanMode, int faultKind, int faultHandback) {
-            const int lastCi = g.profile.pointCount > 0 ? g.profile.pointCount - 1 : 0;
+            const int lastCi = g.top_point();
             const int lastVf = vf_graphics_offset_khz(g.profile.backend, g.rawControlDelta[lastCi]);
             int vfMin = 0, vfMax = 0;
             unsigned int vfHash = 2166136261u;
@@ -939,7 +939,7 @@ GC_NOINLINE inline int run_suite_10f_cache_sensor_and_ct01(SimServiceHost& host)
         uni.hasGpuOffset = true; uni.gpuOffsetMHz = 66;
         const ServiceResponse ur = host.apply(uni, SimServiceHost::kSlotAdminA, nullptr,
                                               SERVICE_APPLY_ORIGIN_GUI, false);
-        const int lastCi = host.world.gpus[0].profile.pointCount - 1;
+        const int lastCi = host.world.gpus[0].top_point();
         const int lastVf = vf_graphics_offset_khz(
             host.world.gpus[0].profile.backend, host.world.gpus[0].rawControlDelta[lastCi]);
         WIN_SIM_CHECK(ur.status == SERVICE_STATUS_OK &&

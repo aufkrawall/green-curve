@@ -505,8 +505,9 @@ inline bool ref_verify_successful_apply(const VirtualGpuDevice& gpu,
         ((effLockMode == LOCK_MODE_FLATTEN || effLockMode == LOCK_MODE_HARD) &&
          effLockCi >= 0 && effLockCi < gpu.profile.pointCount)
             ? effLockCi : gpu.profile.pointCount;
-    const int binTol = (int)(gpu.profile.boostBinStepKHz / 1000u) + 5;
     const unsigned int binTolKHz = gpu.profile.boostBinStepKHz + 5000u;
+    // Clocks are rounded to a step of the card, programmed offsets are not.
+    const int offsetTol = 1;
     VFCurvePoint liveCurve[VF_NUM_POINTS]{};
     gpu.evaluate_live_curve(liveCurve, nullptr, nullptr);
     if (exp.checkMem) {
@@ -566,6 +567,30 @@ inline bool ref_verify_successful_apply(const VirtualGpuDevice& gpu,
                           "ref mismatch hard pin: active=%d max=%u MHz expected=%u MHz",
                           gpu.pinActive ? 1 : 0, gpu.pinMaxMHz, effLockMHz);
             out.fail(20552, buf, ctx);
+            return false;
+        }
+    }
+    // Without a hard lock in the request or kept from before, nothing limits the clocks.
+    // (A limit somebody else set is only the request's business when it names a lock or
+    // replaces everything.)
+    if (effLockMode != LOCK_MODE_HARD && gpu.pinActive &&
+        (req.hasLock || replacesProfile || resetOc || (priorHwTrusted && !priorState->expectedPinActive))) {
+        char buf[256] = {};
+        std::snprintf(buf, sizeof(buf), "ref clock limit without a hard lock: %u..%u MHz, lock mode %d",
+                      gpu.pinMinMHz, gpu.pinMaxMHz, effLockMode);
+        out.fail(20552, buf, ctx);
+        return false;
+    }
+    // Settings that name no clock leave every programmed offset where it was.
+    if (preApplyOffsetsMHz && !req.hasGpuOffset && !req.hasLock && !reqHasCurvePoint && !replacesProfile && !resetOc &&
+        !req.resetOcBeforeApply) {
+        for (int ci = 0; ci <= gpu.top_point(); ++ci) {
+            const int now = ref_effective_gpu_offset_mhz_at(gpu, ci);
+            if (std::abs(now - preApplyOffsetsMHz[ci]) <= offsetTol) continue;
+            char buf[256] = {};
+            std::snprintf(buf, sizeof(buf), "ref untouched clock offset changed at ci=%d: %d MHz, before %d MHz",
+                          ci, now, preApplyOffsetsMHz[ci]);
+            out.fail(20556, buf, ctx);
             return false;
         }
     }
@@ -630,7 +655,7 @@ inline bool ref_verify_successful_apply(const VirtualGpuDevice& gpu,
                 (priorState && priorState->active) || req.gpuOffsetMHz > 0;
             if (canVerifyFullClear) {
                 for (int ci = 0; ci < upperBoundCi; ++ci) {
-                    if (gpu.profile.stockBaseKHz[ci] == 0) continue;
+                    if (!gpu.on_curve(ci)) continue;
                     if (effHasExplicit[ci] || (skipFloor && ref_in_flat_floor(gpu, ci))) continue;
                     const int vfKHz = vf_graphics_offset_khz(
                         gpu.profile.backend, gpu.rawControlDelta[ci]);
@@ -650,7 +675,7 @@ inline bool ref_verify_successful_apply(const VirtualGpuDevice& gpu,
         }
         const int boostKHz = gpu.compute_thermal_boost_shift_khz();
         for (int ci = req.gpuOffsetExcludeLowCount; ci < upperBoundCi; ++ci) {
-            if (gpu.profile.stockBaseKHz[ci] == 0) continue;
+            if (!gpu.on_curve(ci)) continue;
             if (effHasExplicit[ci] || (skipFloor && ref_in_flat_floor(gpu, ci))) continue;
             // Skip points clamped at hardware minimum clock (135 MHz).
             const int ptBoost = gpu.profile.baseVoltUv[ci] >= gpu.profile.boostShiftMinVoltUv
@@ -663,13 +688,12 @@ inline bool ref_verify_successful_apply(const VirtualGpuDevice& gpu,
             if (ci > 0 && effHasExplicit[ci - 1] &&
                 liveCurve[ci - 1].freq_kHz > (unsigned int)expectedFloorCheck) continue;
             const int actualOff = ref_effective_gpu_offset_mhz_at(gpu, ci);
-            if (actualOff < req.gpuOffsetMHz - binTol ||
-                actualOff > req.gpuOffsetMHz + binTol) {
+            if (std::abs(actualOff - req.gpuOffsetMHz) > offsetTol) {
                 char buf[256] = {};
                 std::snprintf(buf, sizeof(buf),
                               "ref mismatch gpu offset at ci=%d: actual=%d MHz expected=%d MHz (scalar=%d tol=%d)",
                               ci, actualOff, req.gpuOffsetMHz,
-                              gpu.active_scalar_gpu_offset_mhz(), binTol);
+                              gpu.active_scalar_gpu_offset_mhz(), offsetTol);
                 out.fail(20556, buf, ctx);
                 return false;
             }
@@ -693,7 +717,7 @@ inline bool ref_verify_successful_apply(const VirtualGpuDevice& gpu,
                     (priorOwned && lowCi >= priorState->gpuOffsetExcludeLow) ||
                     (priorState && priorState->active && priorState->hasCurvePoint[lowCi]);
                 if (expectZeroed) {
-                    if (lowOff > binTol || lowOff < -binTol) {
+                    if (std::abs(lowOff) > offsetTol) {
                         char buf[256] = {};
                         std::snprintf(buf, sizeof(buf),
                                       "ref mismatch exclude-low leaked onto ci=%d: offset=%d MHz (exclude=%d)",
@@ -705,7 +729,7 @@ inline bool ref_verify_successful_apply(const VirtualGpuDevice& gpu,
                     // (A whole profile over an offset nobody owns takes it over: a uniform
                     // one cannot stay on the excluded points alone.)
                     const int preOff = preApplyOffsetsMHz[lowCi];
-                    if (lowOff < preOff - binTol || lowOff > preOff + binTol) {
+                    if (std::abs(lowOff - preOff) > offsetTol) {
                         char buf[256] = {};
                         std::snprintf(buf, sizeof(buf),
                                       "ref unowned exclude-low mutated ci=%d: before=%d MHz after=%d MHz (exclude=%d)",
@@ -721,7 +745,7 @@ inline bool ref_verify_successful_apply(const VirtualGpuDevice& gpu,
     if (anyEffectiveExplicit && (req.hasGpuOffset || service_desired_has_curve_point(&req))) {
         for (int ci = 0; ci < upperBoundCi; ++ci) {
             if (!effHasExplicit[ci] || !effExplicitAbs[ci]) continue;
-            if (gpu.profile.stockBaseKHz[ci] == 0) continue;
+            if (!gpu.on_curve(ci)) continue;
             const unsigned int targetKHz = effExplicitMHz[ci] * 1000u;
             if (liveCurve[ci].freq_kHz + binTolKHz < targetKHz ||
                 liveCurve[ci].freq_kHz > targetKHz + binTolKHz) {
@@ -754,6 +778,14 @@ inline bool ref_verify_successful_apply(const VirtualGpuDevice& gpu,
             }
         }
         const unsigned int maxTailKHz = effLockMHz * 1000u + binTolKHz + thermalShiftKHz;
+        // A flat tail stands at its clock, not somewhere below it.
+        if (req.hasLock && liveCurve[effLockCi].freq_kHz + binTolKHz < effLockMHz * 1000u) {
+            char buf[256] = {};
+            std::snprintf(buf, sizeof(buf), "ref flatten tail below target at ci=%d: live=%u kHz, asked %u MHz",
+                          effLockCi, liveCurve[effLockCi].freq_kHz, effLockMHz);
+            out.fail(20556, buf, ctx);
+            return false;
+        }
         for (int ci = effLockCi; ci < gpu.profile.pointCount; ++ci) {
             if (liveCurve[ci].freq_kHz > maxTailKHz) {
                 char buf[256] = {};
@@ -817,7 +849,7 @@ inline unsigned int ref_transition_ceiling_mhz(const VirtualGpuDevice& gpu,
     VFCurvePoint live[VF_NUM_POINTS]{};
     gpu.evaluate_live_curve(live, nullptr);
     const unsigned int curPeakMHz = gpu.profile.pointCount > 0
-        ? live[gpu.profile.pointCount - 1].freq_kHz / 1000u : 0u;
+        ? live[gpu.top_point()].freq_kHz / 1000u : 0u;
     const unsigned int curCappedMHz =
         (gpu.pinActive && gpu.pinMaxMHz > 0 && gpu.pinMaxMHz < curPeakMHz)
             ? gpu.pinMaxMHz : curPeakMHz;
@@ -826,7 +858,7 @@ inline unsigned int ref_transition_ceiling_mhz(const VirtualGpuDevice& gpu,
     }
     unsigned int stockPeakMHz = curPeakMHz;
     if (gpu.profile.pointCount > 0) {
-        const long long s = (long long)gpu.profile.stockBaseKHz[gpu.profile.pointCount - 1] +
+        const long long s = (long long)gpu.profile.stockBaseKHz[gpu.top_point()] +
                             (long long)gpu.compute_thermal_boost_shift_khz();
         stockPeakMHz = s > 0 ? (unsigned int)(s / 1000LL) : 0u;
     }

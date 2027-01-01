@@ -213,7 +213,9 @@ struct VirtualGpuDevice {
         update_fan_kinematics();
     }
 
-    void reset_hardware_to_stock(int newTempC = -1) {
+    // Clocks, curve, offsets, limits and power; the fans stay as they are.
+    void reset_clocks_to_stock() {
+        delayedWritePending = false;  // nothing is left of a write that had not landed
         std::memset(rawControlDelta, 0, sizeof(rawControlDelta));
         scalarGpuOffsetP0MHz = 0;
         scalarGpuOffsetGlobalMHz = 0;
@@ -229,6 +231,10 @@ struct VirtualGpuDevice {
         xbarMsvddOffsetUv = 0;
         sysClkOffsetKhz = 0;
         videoClkOffsetKhz = 0;
+    }
+
+    void reset_hardware_to_stock(int newTempC = -1) {
+        reset_clocks_to_stock();
         for (unsigned int i = 0; i < profile.fanCount && i < MAX_GPU_FANS; ++i) {
             fans[i].policy = NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW;
             fans[i].targetDutyPct = 0;
@@ -295,6 +301,13 @@ struct VirtualGpuDevice {
             const unsigned int voltUv = profile.baseVoltUv[i] +
                 (unsigned int)(topologyVoltShiftUv >= 0 ? topologyVoltShiftUv : 0);
             const int ptBoost = voltUv >= profile.boostShiftMinVoltUv ? boostKHz : 0;
+            // Another clock domain behind the graphics curve: it reads its own clock and
+            // takes no part in offsets or in the rising order.
+            if (profile.graphicsPoints > 0 && i >= profile.graphicsPoints) {
+                outCurve[i].freq_kHz = profile.stockBaseKHz[i];
+                outCurve[i].volt_uV = voltUv;
+                continue;
+            }
             long long effKHz = (long long)profile.stockBaseKHz[i] + ptBoost +
                 (long long)scalarKHz + physicalOffKHz;
             if (effKHz < 135000LL) effKHz = 135000LL;
@@ -312,11 +325,19 @@ struct VirtualGpuDevice {
         }
     }
 
+    // The highest point of the graphics curve.
+    int top_point() const {
+        const int count = profile.graphicsPoints > 0 ? profile.graphicsPoints : profile.pointCount;
+        return count > VF_NUM_POINTS ? VF_NUM_POINTS - 1 : count > 0 ? count - 1 : 0;
+    }
+
+    bool on_curve(int ci) const { return ci >= 0 && ci <= top_point() && profile.stockBaseKHz[ci] != 0; }
+
     unsigned int current_live_operating_clock_mhz() const {
         VFCurvePoint live[VF_NUM_POINTS]{};
         evaluate_live_curve(live, nullptr, nullptr);
         if (profile.pointCount <= 0) return 0;
-        unsigned int peakKHz = live[profile.pointCount - 1].freq_kHz;
+        unsigned int peakKHz = live[top_point()].freq_kHz;
         if (utilizationGpuPct < 15 && profile.pointCount > 4) {
             peakKHz = live[2].freq_kHz;
         }
@@ -357,7 +378,7 @@ struct VirtualGpuDevice {
         VFCurvePoint live[VF_NUM_POINTS]{};
         evaluate_live_curve(live, nullptr, nullptr);
         unsigned int uncappedPeakMHz = profile.pointCount > 0
-            ? live[profile.pointCount - 1].freq_kHz / 1000u : 0u;
+            ? live[top_point()].freq_kHz / 1000u : 0u;
         unsigned int effectivePeakMHz = uncappedPeakMHz;
         if (pinActive && pinMaxMHz > 0 && effectivePeakMHz > pinMaxMHz) {
             effectivePeakMHz = pinMaxMHz;
@@ -454,6 +475,7 @@ struct VirtualGpuDevice {
             update_fan_kinematics(stepMs);
             if (holdTemperatureMilliC) {
                 gpuTempMilliC = reportedTempMilliC = holdTemperatureMilliC;
+                note_temperature(stepMs);
                 continue;
             }
 
@@ -506,50 +528,55 @@ struct VirtualGpuDevice {
             } else {
                 reportedTempMilliC = gpuTempMilliC;
             }
-            if (gpuTempMilliC > peakTempMilliC) peakTempMilliC = gpuTempMilliC;
-            if (gpuTempMilliC > windowPeakTempMilliC) windowPeakTempMilliC = gpuTempMilliC;
-            windowElapsedMs += stepMs;
-            if (gpuTempMilliC >= 85000) {
-                timeAbove85CMs += stepMs;
-                windowAbove85CMs += stepMs;
-                if (profile.fanCount > 0 && !profile.fanCountRefused) {
-                    int h = 0, seized = 0, under = 0, minPct = 100;
-                    const int safeDuty = (profile.fanMaxPct > 0 && (int)profile.fanMaxPct < excursionSafeDutyPct)
-                        ? (int)profile.fanMaxPct : excursionSafeDutyPct;
-                    for (unsigned int i = 0; i < profile.fanCount && i < MAX_GPU_FANS; ++i) {
-                        const VirtualFanState& f = fans[i];
-                        if (f.seized) { ++seized; continue; }
-                        const bool isAuto = (f.policy == NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW);
-                        const int pct = isAuto ? 100 : (int)f.targetDutyPct;
-                        if (f.writeRefused && !isAuto && pct < safeDuty) {
-                            ++under;
-                            if (pct < minPct) minPct = pct;
-                            continue;
-                        }
-                        ++h;
-                        if (!isAuto && pct < safeDuty) {
-                            ++under;
-                            if (pct < minPct) minPct = pct;
-                        }
-                    }
-                    if (gpuTempMilliC > excursionTempThresholdC * 1000) {
-                        if (under > 0) {
-                            windowExcursionUnderCooling = true;
-                            if (minPct < windowExcursionMinHealthyPct)
-                                windowExcursionMinHealthyPct = minPct;
-                        }
-                        if (seized == 0) windowExcursionAllFansHealthy = true;
-                        if (seized >= (int)profile.fanCount) windowExcursionAllFansSeized = true;
-                    }
-                    (void)h;
-                }
-            }
-            if (gpuTempMilliC >= 92000) {
-                timeAbove92CMs += stepMs;
-                windowAbove92CMs += stepMs;
-            }
+            note_temperature(stepMs);
         }
         update_fan_kinematics(0);
+    }
+
+    // What the thermal oracles judge, for a held temperature as well.
+    void note_temperature(unsigned long long stepMs) {
+        if (gpuTempMilliC > peakTempMilliC) peakTempMilliC = gpuTempMilliC;
+        if (gpuTempMilliC > windowPeakTempMilliC) windowPeakTempMilliC = gpuTempMilliC;
+        windowElapsedMs += stepMs;
+        if (gpuTempMilliC >= 85000) {
+            timeAbove85CMs += stepMs;
+            windowAbove85CMs += stepMs;
+            if (profile.fanCount > 0 && !profile.fanCountRefused) {
+                int h = 0, seized = 0, under = 0, minPct = 100;
+                const int safeDuty = (profile.fanMaxPct > 0 && (int)profile.fanMaxPct < excursionSafeDutyPct)
+                    ? (int)profile.fanMaxPct : excursionSafeDutyPct;
+                for (unsigned int i = 0; i < profile.fanCount && i < MAX_GPU_FANS; ++i) {
+                    const VirtualFanState& f = fans[i];
+                    if (f.seized) { ++seized; continue; }
+                    const bool isAuto = (f.policy == NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW);
+                    const int pct = isAuto ? 100 : (int)f.targetDutyPct;
+                    if (f.writeRefused && !isAuto && pct < safeDuty) {
+                        ++under;
+                        if (pct < minPct) minPct = pct;
+                        continue;
+                    }
+                    ++h;
+                    if (!isAuto && pct < safeDuty) {
+                        ++under;
+                        if (pct < minPct) minPct = pct;
+                    }
+                }
+                if (gpuTempMilliC > excursionTempThresholdC * 1000) {
+                    if (under > 0) {
+                        windowExcursionUnderCooling = true;
+                        if (minPct < windowExcursionMinHealthyPct)
+                            windowExcursionMinHealthyPct = minPct;
+                    }
+                    if (seized == 0) windowExcursionAllFansHealthy = true;
+                    if (seized >= (int)profile.fanCount) windowExcursionAllFansSeized = true;
+                }
+                (void)h;
+            }
+        }
+        if (gpuTempMilliC >= 92000) {
+            timeAbove92CMs += stepMs;
+            windowAbove92CMs += stepMs;
+        }
     }
 
     bool all_fans_auto_or_emergency() const {
@@ -587,19 +614,29 @@ enum SimLockId : int {
     SIM_LOCK_DAEMON = 2,
 };
 
+// A counter several threads of the service may raise at once.
+struct SharedCount {
+    int value = 0;
+    SharedCount() = default;
+    SharedCount(const SharedCount& other) : value((int)other) {}
+    SharedCount& operator=(const SharedCount& other) { return *this = (int)other; }
+    SharedCount& operator=(int v) { __atomic_store_n(&value, v, __ATOMIC_RELEASE); return *this; }
+    SharedCount& operator++() { __atomic_fetch_add(&value, 1, __ATOMIC_ACQ_REL); return *this; }
+    operator int() const { return __atomic_load_n(&value, __ATOMIC_ACQUIRE); }
+};
+
 struct LockOrderOracle {
     // Which locks a thread holds belongs to that thread; the findings are shared.
     static inline thread_local int stack[16] = {};
     static inline thread_local int depth = 0;
-    int inversionCount = 0;
-    int driverCallUnderAppLockCount = 0;
-    int diskIoUnderAppLockCount = 0;
+    SharedCount inversionCount, driverCallUnderAppLockCount, diskIoUnderAppLockCount;
     char firstViolation[192] = {};
+    int described = 0;  // the first finding owns the text; counts are raised after it
 
     void reset() { *this = LockOrderOracle{}; depth = 0; }
 
     void note_violation(const char* msg) {
-        if (!firstViolation[0] && msg) {
+        if (msg && !__atomic_exchange_n(&described, 1, __ATOMIC_ACQ_REL)) {
             std::snprintf(firstViolation, sizeof(firstViolation), "%s", msg);
         }
     }
@@ -613,12 +650,12 @@ struct LockOrderOracle {
             }
             // Enforce strict hierarchy: DISPATCH < RUNTIME < CONFIG < APP < FAN_WAKE.
             if (stack[i] > (int)id) {
-                ++inversionCount;
                 char buf[192] = {};
                 std::snprintf(buf, sizeof(buf),
                               "lock-order inversion: acquiring lock %d while holding lock %d",
                               (int)id, stack[i]);
                 note_violation(buf);
+                ++inversionCount;
             }
         }
         if (depth < 16) stack[depth++] = (int)id;
@@ -643,23 +680,23 @@ struct LockOrderOracle {
 
     void check_driver_call(const char* apiName) {
         if (holding(SIM_LOCK_APP)) {
-            ++driverCallUnderAppLockCount;
             char buf[192] = {};
             std::snprintf(buf, sizeof(buf),
                           "VEH safety violation: driver call '%s' while holding appLock",
                           apiName ? apiName : "?");
             note_violation(buf);
+            ++driverCallUnderAppLockCount;
         }
     }
 
     void check_disk_io(const char* opName) {
         if (holding(SIM_LOCK_APP) || holding(SIM_LOCK_FAN_WAKE)) {
-            ++diskIoUnderAppLockCount;
             char buf[192] = {};
             std::snprintf(buf, sizeof(buf),
                           "blocking I/O violation: disk op '%s' while holding appLock/fanWake",
                           opName ? opName : "?");
             note_violation(buf);
+            ++diskIoUnderAppLockCount;
         }
     }
 };
@@ -766,7 +803,7 @@ struct VirtualOsWorld {
         s.powerMw = g.powerLimitMw;
         VFCurvePoint live[VF_NUM_POINTS]{};
         g.evaluate_live_curve(live, nullptr, nullptr);
-        s.peakVfMHz = g.profile.pointCount > 0 ? live[g.profile.pointCount - 1].freq_kHz / 1000u : 0u;
+        s.peakVfMHz = g.profile.pointCount > 0 ? live[g.top_point()].freq_kHz / 1000u : 0u;
         s.watchdogDepth = faultScheduler.current_watchdog_depth();
         return s;
     }

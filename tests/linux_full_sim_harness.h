@@ -283,57 +283,23 @@ inline int free_running_wait(pthread_mutex_t* callerMutex, bool timed) {
     return timed && !woken ? ETIMEDOUT : 0;
 }
 
-struct TlsLockStack {
-    int items[16] = {};
-    int depth = 0;
-};
-
-inline TlsLockStack& tls_lock_stack() {
-    static thread_local TlsLockStack s;
-    return s;
+// The daemon's two locks as the shared lock oracle knows them; 0: any other lock.
+inline int tracked_lock_id(const pthread_mutex_t* m) {
+    if (m && m == tracked_daemon_lock_ptr()) return (int)gc_sim::SIM_LOCK_DAEMON;
+    if (m && m == tracked_fan_wake_lock_ptr()) return (int)gc_sim::SIM_LOCK_FAN_WAKE;
+    return 0;
 }
 
 inline int sim_mutex_lock(pthread_mutex_t* m) {
     const int rc = ::pthread_mutex_lock(m);
-    if (rc == 0) {
-        if (gc_sim::VirtualOsWorld* w = gc_sim::active_world()) {
-            int id = 0;
-            if (m && m == tracked_daemon_lock_ptr()) id = (int)gc_sim::SIM_LOCK_DAEMON;
-            else if (m && m == tracked_fan_wake_lock_ptr()) id = (int)gc_sim::SIM_LOCK_FAN_WAKE;
-            if (id != 0) {
-                TlsLockStack& st = tls_lock_stack();
-                for (int i = 0; i < st.depth; ++i) {
-                    if (st.items[i] > id) {
-                        ++w->lockOracle.inversionCount;
-                        char buf[192] = {};
-                        std::snprintf(buf, sizeof(buf),
-                                      "linux lock-order inversion: acquiring lock %d while holding lock %d",
-                                      id, st.items[i]);
-                        w->lockOracle.note_violation(buf);
-                        break;
-                    }
-                }
-                if (st.depth < 16) st.items[st.depth++] = id;
-            }
-        }
-    }
+    gc_sim::VirtualOsWorld* w = gc_sim::active_world();
+    if (const int id = rc == 0 && w ? tracked_lock_id(m) : 0) w->lockOracle.acquire((gc_sim::SimLockId)id);
     return rc;
 }
 
 inline int sim_mutex_unlock(pthread_mutex_t* m) {
-    int id = 0;
-    if (m && m == tracked_daemon_lock_ptr()) id = (int)gc_sim::SIM_LOCK_DAEMON;
-    else if (m && m == tracked_fan_wake_lock_ptr()) id = (int)gc_sim::SIM_LOCK_FAN_WAKE;
-    if (id != 0) {
-        TlsLockStack& st = tls_lock_stack();
-        for (int i = st.depth - 1; i >= 0; --i) {
-            if (st.items[i] == id) {
-                for (int j = i; j + 1 < st.depth; ++j) st.items[j] = st.items[j + 1];
-                --st.depth;
-                break;
-            }
-        }
-    }
+    gc_sim::VirtualOsWorld* w = gc_sim::active_world();
+    if (const int id = w ? tracked_lock_id(m) : 0) w->lockOracle.release((gc_sim::SimLockId)id);
     return ::pthread_mutex_unlock(m);
 }
 

@@ -196,7 +196,7 @@ inline bool record_matches(const DesiredSettings& d, const Settings& want, const
 inline bool same_gpu_state(const gc_sim::VirtualGpuDevice& a, const gc_sim::VirtualGpuDevice& b,
                            char* why, size_t size) {
     for (int ci = 0; ci < a.profile.pointCount; ++ci) {
-        if (!a.profile.stockBaseKHz[ci]) continue;
+        if (!a.on_curve(ci)) continue;
         const int ea = vf_graphics_offset_khz(a.profile.backend, a.rawControlDelta[ci]) / 1000 +
                        a.active_scalar_gpu_offset_mhz();
         const int eb = vf_graphics_offset_khz(b.profile.backend, b.rawControlDelta[ci]) / 1000 +

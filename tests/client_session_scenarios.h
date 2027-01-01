@@ -250,7 +250,7 @@ public:
     }
     int anchor(int numerator, int denominator) const {
         int ci = c.gpu().profile.pointCount * numerator / denominator;
-        while (ci > 0 && !c.gpu().profile.stockBaseKHz[ci]) --ci;
+        while (ci > 0 && !c.gpu().on_curve(ci)) --ci;
         return ci;
     }
 };
