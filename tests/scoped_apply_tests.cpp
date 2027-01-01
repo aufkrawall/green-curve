@@ -194,7 +194,17 @@ int run_scoped_apply_tests() {
     if (!service_own_offset_is_on_curve(own, flat, kHz)) return 8168;
     for (int ci = 3; ci < 8; ++ci) kHz[ci] = 0;
     if (service_own_offset_is_on_curve(own, flat, kHz)) return 8168;
+    // An offset smaller than the tolerance is not seen in a curve at stock.
+    const int smallMHz[] = {6, -6, 12};
+    for (const int small : smallMHz) {
+        own.gpuOffsetMHz = small;
+        for (int ci = 3; ci < 8; ++ci) kHz[ci] = 0;
+        if (service_own_offset_is_on_curve(own, flat, kHz)) return 8168;
+        for (int ci = 3; ci < 8; ++ci) kHz[ci] = small * 1000;
+        if (!service_own_offset_is_on_curve(own, flat, kHz)) return 8168;
+    }
     own.gpuOffsetExcludeLowCount = 0;
     if (service_own_offset_is_on_curve(own, flat, kHz)) return 8168;
+    if (offset_reading_tolerance_khz(0) != 12000 || offset_reading_tolerance_khz(-45000) != 12000) return 8168;
     return 0;
 }

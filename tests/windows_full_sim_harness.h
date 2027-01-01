@@ -13,6 +13,9 @@
 
 #if defined(_WIN32)
 
+#include <functional>
+#include <utility>
+
 #include "windows_full_sim_win32_shim.h"
 #include "app_shared.h"
 #include "service_private_lock_win32.h"
@@ -185,6 +188,9 @@ struct SimServiceHost {
     bool locksInitialized = false;
     bool serviceStarted = false;
     gc_u64 nextOpId = 1000;
+    // Runs once between the reading a client bases its next Apply on and that Apply:
+    // what another program changes there is in no reading yet.
+    std::function<void()> beforeRequest;
     gc_u64 expectedControlRevision = 0;  // 0: not an editor
     bool lastStopSecuredCooling = true;
     gc_u32 answeredFanFault = 0;         // 0: the current one, as a client that just read it
@@ -324,6 +330,7 @@ struct SimServiceHost {
         win_sim_rt::init_sandbox_dir();
         register_default_sessions();
         nextOpId = 1000;
+        beforeRequest = nullptr;
     }
 
     void register_default_sessions() {
@@ -523,6 +530,11 @@ struct SimServiceHost {
         req.resetOcBeforeApply = resetOc ? 1 : 0;
         req.desired = desired;
         req.desired.resetOcBeforeApply = resetOc ? 1 : 0;
+        if (beforeRequest) {
+            const std::function<void()> change = std::move(beforeRequest);
+            beforeRequest = nullptr;
+            change();
+        }
         req.targetGpu = (target && target->valid) ? *target : g_app.selectedGpu;
         req.expectedServiceInstanceId = snap.state.serviceInstanceId;
         req.expectedGpuGeneration = snap.state.gpuGeneration;

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 aufkrawall
 // SPDX-License-Identifier: MIT
 #pragma once
+#include "service_own_offset_on_curve.h"
 // Keep user-visible outcome reporting separate from clock submission ordering.
 // A GPU-wide offset that lives in the VF table counts as applied once most of
 // the curve carries it.  Points the driver kept lower are safe, but they are not
@@ -11,7 +12,7 @@ static int apply_note_uniform_offset_shortfall(int offsetMHz, char* summary, siz
     for (int vi = 0; vi < g_app.numVisible; ++vi) {
         const int ci = g_app.visibleMap[vi];
         if (g_app.curve[ci].freq_kHz == 0 || vf_point_in_flat_floor(g_app.vfFloorBinding.floor, g_app.curve, ci)) continue;
-        if (abs(g_app.freqOffsets[ci] - offsetMHz * 1000) <= 12000) { ++followed; continue; }
+        if (abs(g_app.freqOffsets[ci] - offsetMHz * 1000) <= offset_reading_tolerance_khz(offsetMHz * 1000)) { ++followed; continue; }
         // Never written, or a placeholder without a clock of its own: nothing is missing.
         if (!(g_app.vfMask[ci / 8] & (1u << (ci % 8))) ||
             vf_offset_zero_readback_is_benign(offsetMHz * 1000, g_app.freqOffsets[ci], g_app.curve[ci].freq_kHz,

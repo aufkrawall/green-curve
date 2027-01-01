@@ -913,6 +913,15 @@ GC_NOINLINE inline int run_suite_10f_fan_fault_and_recovery(SimServiceHost& host
         host.suspend_and_resume(30000ull, 30, true);
         WIN_SIM_CHECK(host.world.gpus[0].powerLimitMw == wantMw,
                       21052, "10F-2c standby restore skipped power write due to stale cached powerLimitPct");
+        // Another program takes the limit back after the last reading: the same
+        // settings have to be written again, with and without a reset first.
+        for (const bool resetFirst : {false, true}) {
+            host.beforeRequest = [&] { host.world.gpus[0].powerLimitMw = host.world.gpus[0].profile.powerDefaultMw; };
+            WIN_SIM_CHECK(host.apply(p97, SimServiceHost::kSlotAdminA, nullptr,
+                                     SERVICE_APPLY_ORIGIN_GUI, resetFirst).status == SERVICE_STATUS_OK &&
+                          host.world.gpus[0].powerLimitMw == wantMw,
+                          21052, "10F-2c an Apply trusted an old power limit reading");
+        }
     }
     return 0;
 }

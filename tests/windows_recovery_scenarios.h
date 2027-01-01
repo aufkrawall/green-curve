@@ -115,33 +115,38 @@ GC_NOINLINE inline int win_offset_outlives_reset_and_suspend(SimServiceHost& hos
     for (const gc_sim::SimGpuProfile& profile : profiles)
     for (const gc_u32 scope : {(gc_u32)DESIRED_SCOPE_LEGACY, (gc_u32)DESIRED_SCOPE_UPDATE_INCLUDED,
                                (gc_u32)DESIRED_SCOPE_REPLACE_PROFILE})
-    for (const int exclude : {0, 10}) {
+    for (const int exclude : {0, 10})
+    for (const int mhz : {-30, 6}) {  // a small one is easily taken for stock
         const auto start = [&] {
             host.reset_all();
             host.world.add_gpu(profile, 40, 25);
             if (!host.start_service()) return false;
             DesiredSettings d = make_base_desired();
             d.applicationScope = scope;
-            d.hasGpuOffset = true; d.gpuOffsetMHz = -30; d.gpuOffsetExcludeLowCount = exclude;
+            d.hasGpuOffset = true; d.gpuOffsetMHz = mhz; d.gpuOffsetExcludeLowCount = exclude;
             return host.apply(d, SimServiceHost::kSlotAdminA, nullptr, SERVICE_APPLY_ORIGIN_GUI, false).status == SERVICE_STATUS_OK;
         };
         const auto on_gpu = [&] {
             const gc_sim::VirtualGpuDevice& gpu = host.world.gpus[0];
-            return win_offset_at(gpu, 30) == -30 && win_offset_at(gpu, 5) == (exclude ? 0 : -30) &&
+            return win_offset_at(gpu, 30) == mhz && win_offset_at(gpu, 5) == (exclude ? 0 : mhz) &&
                 g_serviceHasActiveDesired && g_serviceActiveDesired.hasGpuOffset &&
-                g_serviceActiveDesired.gpuOffsetMHz == -30 && g_serviceActiveDesired.gpuOffsetExcludeLowCount == exclude;
+                g_serviceActiveDesired.gpuOffsetMHz == mhz && g_serviceActiveDesired.gpuOffsetExcludeLowCount == exclude;
         };
         WIN_SIM_CHECK(start() && on_gpu(), 17420, "the offset was not applied");
         host.suspend_and_resume(30000ull, 30, true);
         WIN_SIM_CHECK(g_serviceLastLifecycleResult == SERVICE_LIFECYCLE_RESULT_APPLIED && on_gpu(), 17421,
                       "the offset is reported after a suspend but not on the GPU");
         // Another program cleared it: applying the same value again has to write.
-        host.world.gpus[0].reset_hardware_to_stock();
         DesiredSettings again = make_base_desired();
         again.applicationScope = scope;
-        again.hasGpuOffset = true; again.gpuOffsetMHz = -30; again.gpuOffsetExcludeLowCount = exclude;
-        WIN_SIM_CHECK(host.apply(again, SimServiceHost::kSlotAdminA, nullptr, SERVICE_APPLY_ORIGIN_GUI, false).status ==
-                      SERVICE_STATUS_OK && on_gpu(), 17422, "an Apply trusted an old offset reading");
+        again.hasGpuOffset = true; again.gpuOffsetMHz = mhz; again.gpuOffsetExcludeLowCount = exclude;
+        for (const bool afterReading : {false, true}) {
+            const auto clear = [&] { host.world.gpus[0].reset_hardware_to_stock(); };
+            if (afterReading) host.beforeRequest = clear;
+            else clear();
+            WIN_SIM_CHECK(host.apply(again, SimServiceHost::kSlotAdminA, nullptr, SERVICE_APPLY_ORIGIN_GUI, false).status ==
+                          SERVICE_STATUS_OK && on_gpu(), 17422, "an Apply trusted an old offset reading");
+        }
 
         // A lock with a baseline reset leaves the offset out and keeps it.
         WIN_SIM_CHECK(start(), 17423, "the offset was not applied again");

@@ -49,7 +49,7 @@ Safer recovery after a failed Apply, sleep or a crash.
 - **Fan after a failed Apply:** the driver gets it back; only if it refuses, the fan stays at 100% until you choose otherwise.
 - **Linux fan curve:** it no longer freezes after an incomplete resume.
 - **Windows fan control:** checks respect hysteresis, and 1-2% changes apply.
-- **Windows resume from sleep:** power limits and uniform GPU offsets really return.
+- **Windows resume from sleep:** power limits and GPU offsets, small ones too, really return.
 - **Offsets, curve points and locks:** switching settings no longer stacks or leaves any behind.
 - **Brief overshoots:** changes no longer lift points above both the old and new curve.
 - **Curves with many points:** Apply no longer fails over points that already fit.
