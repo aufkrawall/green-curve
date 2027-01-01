@@ -239,8 +239,8 @@ static inline ApplyCorrectionLoopOutcome linux_run_legacy_curve_correction(
             previousPassMs = now >= passStartMs ? (now - passStartMs) : 0ULL;
             char line[256] = {};
             gc_snprintf(line, sizeof(line),
-                "curve correction pass %d: absolute=%d offsetIntent=%d tailFloor=%d clamped=%d elapsedMs=%llu\n",
-                pass + 1, plan.absoluteCount, plan.offsetIntentCount,
+                "curve correction pass %d: absolute=%d settled=%d offsetIntent=%d tailFloor=%d clamped=%d elapsedMs=%llu\n",
+                pass + 1, plan.absoluteCount, plan.settledCount, plan.offsetIntentCount,
                 plan.tailFloorCount, plan.clampedCount, previousPassMs);
             logFn(line);
             return true;

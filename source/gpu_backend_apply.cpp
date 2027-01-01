@@ -542,8 +542,9 @@ static bool apply_desired_settings_service(const DesiredSettings* desired,
     if (gpuOffsetValid && shouldApplyGpuOffset) {
         if (!apply_clear_positive_vf_before_scalar(desired, shouldApplyGpuOffset, targetGpuOffsetkHz, originalCurvePopulated, originalCurveOffsets, &currentAppliedGpuOffsetMHz, &currentActiveGpuOffsetExcludeLowCount, hardwareWriteAttemptedOut, &gpuApplied, result, resultSize)) return apply_recover_clock_failure(clockCeiling, result, result, resultSize);
         bool pointsLowered = false;
-        if (!apply_lower_points_before_named_rise(desired, lockedTailMask, clockCeiling.armed, &pointsLowered))
-            return apply_recover_clock_failure(clockCeiling, "Raised curve points could not be taken down before the GPU offset", result, resultSize);
+        if (!apply_lower_points_before_named_rise(desired, lockedTailMask, clockCeiling.armed, &pointsLowered) ||
+            !apply_hold_own_points_before_rise(desired, lockedTailMask, explicitCurveMask, targetGpuOffsetkHz, clockCeiling.armed, &pointsLowered))
+            return apply_recover_clock_failure(clockCeiling, "Curve points could not be taken down before the GPU offset", result, resultSize);
         set_last_apply_phase("apply: dedicated GPU offset write");
         if (desired_named_graphics_surface(*desired)
             ? nvapi_set_gpu_offset_precise_checked(desired_graphics_hz(*desired), desired_named_graphics_surface(*desired),
@@ -1007,8 +1008,8 @@ static bool apply_desired_settings_service(const DesiredSettings* desired,
                                     correctionPass + 1, plan.tailFloorCount,
                                     vf_offset_range_flatten_floor_khz(range));
                             }
-                            debug_log("correction pass %d plan: offsetIntent=%d absolute=%d tailFloor=%d clamped=%d\n",
-                                correctionPass + 1, plan.offsetIntentCount, plan.absoluteCount,
+                            debug_log("correction pass %d plan: offsetIntent=%d absolute=%d settled=%d tailFloor=%d clamped=%d\n",
+                                correctionPass + 1, plan.offsetIntentCount, plan.absoluteCount, plan.settledCount,
                                 plan.tailFloorCount, plan.clampedCount);
                             debug_log("curve correction pass %d: target point 75 live=%u MHz offset=%d desiredOffset=%d\n",
                                 correctionPass + 1,

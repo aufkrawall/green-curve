@@ -282,6 +282,8 @@ static bool apply_authoring_post_reset_modeled_review(const DesiredSettings* d, 
     return true;
 }
 
+static bool apply_authoring_point_matched(const CurveAuthoringTargets& targets, int ci);
+
 static bool apply_correct_authoring_curve_targets(const DesiredSettings& desired,
     LockMode mode, bool composeGraphics, bool preserveUnowned, CurveAuthoringTargets& targets,
     ULONGLONG applyStart, ULONGLONG deadline, char* why, size_t whySize,
@@ -310,6 +312,10 @@ static bool apply_correct_authoring_curve_targets(const DesiredSettings& desired
                     CURVE_PLAN_EVIDENCE_LIVE_SHAPED_ESTIMATE, &original, next, why, whySize)) {
                 compileFailed = true; return false;
             }
+            // A point that verification accepts keeps its offset (apply_correction_plan_pass()).
+            for (int i = 0; i < VF_NUM_POINTS; ++i)
+                if (next.mask[i] && targets.mask[i] && targets.absoluteMask[i] && apply_authoring_point_matched(targets, i))
+                    next.offsetHz[i] = targets.offsetHz[i];
             unchanged = true;
             for (int i = 0; i < VF_NUM_POINTS; ++i)
                 if (next.mask[i] && next.offsetHz[i] != targets.offsetHz[i]) unchanged = false;

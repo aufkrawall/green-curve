@@ -82,6 +82,41 @@ static bool apply_lower_points_before_named_rise(const DesiredSettings* desired,
     return nvapi_lower_raised_points(writtenAgain, wrote);
 }
 
+// A rise of the driver's offset also lifts the points the request sets to a clock of
+// their own, up to the curve write that follows.  Without an installed clock limit
+// they go down first, by what the rise would carry them above both the clock they
+// have and the one they get.  Not further: a point pushed under its lower neighbours
+// reads back their clock, and the curve write would start from a wrong base.
+static bool apply_hold_own_points_before_rise(const DesiredSettings* desired, const bool* lockedTail,
+    const bool* ownPoints, int targetkHz, bool guarded, bool* wrote) {
+    const int livekHz = g_app.readback.gpuOffset ? g_app.gpuClockOffsetkHz : 0;
+    const int risekHz = targetkHz - livekHz;
+    if (guarded || risekHz <= 0 || vf_curve_global_gpu_offset_supported() || desired->authoring.topologyBound ||
+        desired_named_graphics_surface(*desired)) return true;
+    int targets[VF_NUM_POINTS] = {};
+    bool mask[VF_NUM_POINTS] = {};
+    int count = 0;
+    for (int ci = 0; ci < VF_NUM_POINTS; ++ci) {
+        if (!g_app.curve[ci].freq_kHz || !(lockedTail[ci] || ownPoints[ci]) ||
+            !(g_app.vfMask[ci / 8] & (1u << (ci % 8)))) continue;
+        if (lockedTail[ci] && desired->lockMode != LOCK_MODE_FLATTEN) continue;
+        const long long livePoint = g_app.curve[ci].freq_kHz;
+        const long long next = (lockedTail[ci] ? desired->lockMHz : desired->curvePointMHz[ci]) * 1000ll;
+        const long long excess = livePoint + risekHz - (livePoint > next ? livePoint : next);
+        if (excess <= 15000) continue;  // no more than the rounding to a clock step
+        targets[ci] = clamp_freq_delta_khz((int)(g_app.freqOffsets[ci] - excess));
+        mask[ci] = true;
+        ++count;
+    }
+    if (!count) return true;
+    *wrote = true;
+    bool ok = false;
+    for (int round = 0; !ok && round < 2; ++round) ok = apply_curve_offsets_verified(targets, mask, 2);
+    debug_log("own points: held %d under the GPU offset's rise %d -> %d kHz ok=%d%s\n",
+        count, livekHz, targetkHz, ok ? 1 : 0, ok ? "" : "; the offset stays as it is");
+    return ok;
+}
+
 // Before writing a dedicated NVML scalar offset of ANY sign (+, 0, or -) on a
 // non-resetting transition (including selective VF -> uniform scalar and
 // mixed-sign curves on split backends), clear every positive live VF curve

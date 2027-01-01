@@ -47,6 +47,13 @@ static bool linux_apply_correct_authoring_curve(LinuxApplyTransactionContext* co
                 compileFailed = true;
                 return false;
             }
+            // A point that verification accepts keeps its offset (apply_correction_plan_pass()).
+            for (int i = 0; i < VF_NUM_POINTS; ++i) {
+                if (!next.pointBaselineDependent[i] || !linux_curve_absolute_point_verified(g->curve, next, i,
+                        g->curveFrequencyHz, g->vfFrequenciesHzValid)) continue;
+                next.pointExactOffsetHz[i] = context->plannedBuild.pointExactOffsetHz[i];
+                nextOffsets[i] = context->curveTargets[i];
+            }
             unchanged = true;
             for (int i = 0; i < VF_NUM_POINTS; ++i) {
                 if (next.pointMask[i] && next.pointExactOffsetHz[i] != context->plannedBuild.pointExactOffsetHz[i]) {

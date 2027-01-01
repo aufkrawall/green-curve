@@ -158,11 +158,21 @@ static inline LinuxCurveTargetBuildResult linux_build_curve_targets(
 // tell a successful flatten/hard-pin/explicit target from one whose base
 // moved out from under it. `curve` must be a FRESH post-write readback, not
 // the pre-write sample the targets were built from.
+// Whether one written point that is meant as a clock runs at it.
+static inline bool linux_curve_absolute_point_verified(const VFCurvePoint* curve,
+    const LinuxCurveTargetBuildResult& build, int ci, const gc_i64* frequencyHz, bool frequencyExact) {
+    if (!build.pointMask[ci] || !build.pointAbsoluteIntent[ci] || curve[ci].freq_kHz == 0) return false;
+    auto freqAt = [&](int i) { return curve[i].freq_kHz; };
+    if (!build.pointFrequencyPrecise[ci])
+        return curve_point_absolute_target_verified_over(freqAt, ci, VF_NUM_POINTS, build.pointTargetMHz[ci]);
+    return frequencyExact && frequencyHz && curve_point_absolute_target_verified_hz_over(freqAt,
+        [&](int i) { return frequencyHz[i]; }, ci, VF_NUM_POINTS, build.pointTargetHz[ci]);
+}
+
 static inline bool linux_verify_curve_absolute_targets(
     const VFCurvePoint* curve, const LinuxCurveTargetBuildResult& build,
     char* detail, size_t detailSize, const gc_i64* frequencyHz = nullptr, bool frequencyExact = false) {
     if (!curve || build.failed || build.deferred) return false;
-    auto freqAt = [&](int ci) { return curve[ci].freq_kHz; };
     for (int ci = 0; ci < VF_NUM_POINTS; ci++) {
         if (!build.pointMask[ci] || !build.pointAbsoluteIntent[ci]) continue;
         if (curve[ci].freq_kHz == 0) {
@@ -170,23 +180,15 @@ static inline bool linux_verify_curve_absolute_targets(
                 "VF point %d has no fresh readback", ci);
             return false;
         }
-        if (build.pointFrequencyPrecise[ci]) {
-            if (!frequencyExact || !frequencyHz ||
-                !curve_point_absolute_target_verified_hz_over(freqAt,
-                    [&](int i) { return frequencyHz[i]; }, ci, VF_NUM_POINTS, build.pointTargetHz[ci])) {
-                if (detail) gc_snprintf(detail, detailSize,
-                    "VF point %d exact frequency %lld Hz did not verify against %lld Hz",
-                    ci, frequencyHz ? frequencyHz[ci] : 0LL, build.pointTargetHz[ci]);
-                return false;
-            }
-        } else if (!curve_point_absolute_target_verified_over(freqAt, ci, VF_NUM_POINTS,
-                build.pointTargetMHz[ci])) {
-            unsigned int actualMHz = curve_display_mhz_from_khz(curve[ci].freq_kHz);
-            if (detail) gc_snprintf(detail, detailSize,
-                "VF point %d verified at %u MHz, requested %u MHz", ci,
-                actualMHz, build.pointTargetMHz[ci]);
-            return false;
-        }
+        if (linux_curve_absolute_point_verified(curve, build, ci, frequencyHz, frequencyExact)) continue;
+        if (detail && build.pointFrequencyPrecise[ci])
+            gc_snprintf(detail, detailSize,
+                "VF point %d exact frequency %lld Hz did not verify against %lld Hz",
+                ci, frequencyHz ? frequencyHz[ci] : 0LL, build.pointTargetHz[ci]);
+        else if (detail)
+            gc_snprintf(detail, detailSize, "VF point %d verified at %u MHz, requested %u MHz", ci,
+                curve_display_mhz_from_khz(curve[ci].freq_kHz), build.pointTargetMHz[ci]);
+        return false;
     }
     return true;
 }

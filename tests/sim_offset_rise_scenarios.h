@@ -31,6 +31,10 @@ public:
                 if (const int rc = unreadable_curve_keeps_the_offset(profile, way)) return rc;
             for (unsigned int from = 1; from <= 60; ++from)
                 if (const int rc = unreadable_curve_in_a_rollback(profile, from)) return rc;
+            for (const int before : {0, -90, 45})
+                for (const gc_u32 scope : {(gc_u32)DESIRED_SCOPE_LEGACY, (gc_u32)DESIRED_SCOPE_REPLACE_PROFILE, (gc_u32)DESIRED_SCOPE_UPDATE_INCLUDED})
+                    for (const bool resetFirst : {false, true})
+                        if (const int rc = own_points_do_not_rise_with_it(profile, before, scope, resetFirst)) return rc;
             if (const int rc = named_control_rises(profile)) return rc;
             if (const int rc = flat_tail_after_an_offset(profile)) return rc;
             if (const int rc = hidden_conflict(profile)) return rc;
@@ -192,6 +196,30 @@ private:
                          gpu().pointPeakKHz[ci] / 1000u, stock_mhz(ci));
             return fail(22705, "both offsets added up", r);
         }
+        return 0;
+    }
+
+    // +150 MHz for the card and a curve whose lower half the user keeps at stock: it
+    // must not run 150 MHz faster until its own write comes.
+    int own_points_do_not_rise_with_it(const SimGpuProfile& profile, int before, gc_u32 scope, bool resetFirst) {
+        if (resetFirst && scope != DESIRED_SCOPE_LEGACY) return 0;
+        if (!begin(profile)) return 22700;
+        ServiceResponse r{};
+        if (before) {
+            r = ops.apply(host, offset(before, 0, DESIRED_SCOPE_LEGACY), false);
+            if (r.status != SERVICE_STATUS_OK) return fail(22700, "setup", r);
+        }
+        DesiredSettings d = points(0, 48, 0, scope);
+        d.hasGpuOffset = true;
+        d.gpuOffsetMHz = 150;
+        SimViolation v{};
+        const bool calm = watched(r, v, [&] { return ops.apply(host, d, resetFirst); });
+        char how[200] = {};
+        std::snprintf(how, sizeof(how), "from %+d MHz, scope %u, reset first %d: %s", before, (unsigned)scope, resetFirst ? 1 : 0, calm ? "refused" : v.detail);
+        if (!calm) return fail(22712, how, r);
+        // The flat floor of newer cards cannot be set point by point; with the offset it
+        // ends above the first own point, and such a request is refused.
+        if (r.status != SERVICE_STATUS_OK && profile.family == GPU_FAMILY_PASCAL) return fail(22712, how, r);
         return 0;
     }
 

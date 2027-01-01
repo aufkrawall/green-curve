@@ -11,6 +11,11 @@ which they change decides whether a point runs above both settings for a moment.
 - **If that fails, or the curve cannot be read, the offset stays.** Baseline, Reset, Apply
   and rollback all stop there; the clocks stay low and the result is reported as uncertain.
   An offset control that cannot be read counts as one that would rise.
+- **Points the request sets to a clock of their own do not rise with the offset** before
+  their own write comes, on cards without an installed clock limit
+  (`apply_hold_own_points_before_rise()`, Windows). They go down by what would exceed both
+  the old and the new clock, no further: a point pushed below its lower neighbours reads
+  back their clock, and the curve write would start from a wrong base.
 - **An offset control the request names** follows the same rule. Settings bound to the curve
   are reviewed before the first write instead (`scalar_curve_submission_plan()`): a rise over
   points still to be lowered needs an installed clock limit there, or is refused.
@@ -51,6 +56,11 @@ which they change decides whether a point runs above both settings for a moment.
   (`service_own_offset_is_on_curve()`) before the curve is searched for one, and before a
   remembered guess: a run of raised points looks like another offset. Offset and left-out
   points come from one lookup (`current_applied_gpu_offset_mhz()`).
+- **The correction after a curve write leaves settled points alone**
+  (`apply_correction_point_settled()`, both systems, exact settings included). A readback is
+  rounded to a clock step, so the base behind it is known to one step only; aiming again at
+  a point verification accepts moves it by that error, and with many points one was off
+  after every pass until the Apply failed.
 - **Points nobody can move are not missing** from a GPU-wide offset
   (`apply_note_uniform_offset_shortfall()`): not editable, or a placeholder below the
   operating range.
@@ -60,7 +70,8 @@ which they change decides whether a point runs above both settings for a moment.
 - **A batch in which nothing moved was dropped, not refused**
   (`vf_zero_readbacks_prove_refusal()`), and is repeated; single failed points once more.
 
-Tests `22120-22143`, `22700-22711`, `8161-8168`; mutations `M90-M121`, `M135-M150`. Open: whether real drivers ever drop
+Tests `22120-22143`, `22700-22712`, `8161-8168`, `6547-6548`; mutations `M90-M121`,
+`M135-M150`, `M163-M164`. Open: whether real drivers ever drop
 or half-apply a VF write as modelled is unverified.
 
 ## Headless multi-generation overdrive verification (2026-12-29)

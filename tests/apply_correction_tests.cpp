@@ -10,6 +10,7 @@
 // the driver will not move, a base that moves under load between passes, a
 // point that only creeps towards its target, and VF-bin quantisation.
 
+#include <cstdio>
 #include <climits>
 #include <cstring>
 
@@ -678,6 +679,33 @@ int run_correction_offset_intent_tests() {
     return 0;
 }
 
+// 6547-6548: many typed points on a driver that rounds to a clock step.  The base
+// behind a rounded readback is known to one step only, so a point that is close
+// enough must keep its offset; aiming every point again in every pass leaves one
+// of them off each time.
+int run_settled_points_tests() {
+    for (int seed = 0; seed < 300; ++seed) {
+        SimDriver d; sim_init(&d);
+        d.quantumKHz = seed % 2 ? 15000 : 12500;
+        for (int i = 0; i < N; ++i) d.baseKHz[i] += (seed * 7919LL + i * 104729LL) % 14983;
+        sim_refresh(&d);
+        Request r; request_init(&r);
+        for (int i = 0; i < N; ++i)
+            request_point(&r, i, 1400u + 50u * (unsigned int)i + (unsigned int)((seed * 31 + i * 17) % 23));
+        const LoopRun run = run_loop(&r, &d, 8);
+        if (!run.outcome.verified) {
+            printf("rounded clock steps, seed %d: not verified after %d passes\n", seed, run.outcome.passesRun);
+            return 6547;
+        }
+        // All are where they belong now: another pass changes nothing.
+        unsigned int freq[N]; int programmed[N], offsets[N]; bool mask[N];
+        for (int i = 0; i < N; ++i) { freq[i] = d.liveKHz[i]; programmed[i] = d.programmedKHz[i]; }
+        const ApplyCorrectionPlan plan = apply_correction_plan_pass(r.q, {freq, programmed}, kRange, offsets, mask);
+        if (plan.settledCount != N || memcmp(offsets, programmed, sizeof(offsets)) != 0) return 6548;
+    }
+    return 0;
+}
+
 }  // namespace
 
 int run_apply_correction_tests() {
@@ -685,5 +713,6 @@ int run_apply_correction_tests() {
     if (int r = run_lock_tests()) return r;
     if (int r = run_loop_control_tests()) return r;
     if (int r = run_correction_offset_intent_tests()) return r;
+    if (int r = run_settled_points_tests()) return r;
     return 0;
 }
