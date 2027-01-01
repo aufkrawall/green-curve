@@ -123,7 +123,7 @@ rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 - **Fan hold (`fan_recovery_policy.h`, shared):** a manual fan setting from before a
   failure is dormant. Clients leave it out of unrelated requests; the service and
   the daemon refuse one that is not marked as a deliberate choice
-  (`SERVICE_REQUEST_FLAG_FAN_RECOVERY`, protocol v42). An Apply without a fan, in
+  (`SERVICE_REQUEST_FLAG_FAN_RECOVERY`, protocol v43). An Apply without a fan, in
   any scope, keeps the hold (`ServiceFanHoldCarryScope`, Windows) and the ownership
   marker (`linux_apply_settlement.h`) until the driver confirmed Auto.
 - **Linux unconfirmed settings:** kept per domain with their reason (failed write or
@@ -156,8 +156,8 @@ rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
     `source/linux_fan_ownership.h`, and `source/linux_auto_restore_runtime.h`.
     Unrelated Applies strip dormant fan intent during hold; fan-only Auto
     clears only `FAN` uncertainty; partial manual-fan Applies refuse pre-write
-    while other domains stay uncertain; `linux_daemon_commit_record_state()`
-    persists `LINUX_DAEMON_RECORD_UNCERTAIN` when uncertainty remains across
+    while other domains stay uncertain; the daemon stores its record as
+    `LINUX_DAEMON_RECORD_UNCERTAIN` when uncertainty remains across
     restart.
   - **Linux pre-write conflict & per-point unowned refusals (F2, F4, `s14-st38`):**
     added `linux_curve_targets_conflict_with_absolute_intent()` and
@@ -184,9 +184,9 @@ rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 - **Verification & infrastructure (F5, F6, F7, F9, F10):**
   - Updated `sim_reference_model.h` for `SERVICE_MUTATION_DOMAIN_VF_CURVE`
     replacement (resolving all 4 pinned fifth-review seqs) and hardened
-    `VirtualGpuDevice::clear_excursions_if_all_bounded()` (`20592-15594`, `M40`).
-  - Added persistent `windows_gui_session_sim_fixture.cpp` (`21200-16234`) and
-    `linux_tui_session_sim_fixture.cpp` (`21100-16193`, incl. `AF_UNIX`
+    `VirtualGpuDevice::clear_excursions_if_all_bounded()` (`20592-20594`, `M40`).
+  - Added persistent `windows_gui_session_sim_fixture.cpp` (`21200-21234`) and
+    `linux_tui_session_sim_fixture.cpp` (`21100-21193`, incl. `AF_UNIX`
     round-trip), wired into `tools/security_gates.py` and `tools/sim_gates.py`.
   - Expanded `integrated_sim_fuzz.cpp` (19 seeds + 4 pinned seqs, per-domain
     `RetiredNonFanGuard`, coverage gates, clean-stock-rollback-unlock check
@@ -205,17 +205,17 @@ rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
     non-graphics domains untouched). Feasible `+20`/`0`/`-30` preserve the
     retained ceiling/edits with `scalar=0`; conflicting `+105` over `FLATTEN@55`
     (Turing/Lovelace/Blackwell) and `+180` over explicit `ci=32` fail safely
-    with zero ceiling breach (`21010-16016`, `20929`, `M26`).
+    with zero ceiling breach (`21010-21016`, `20929`, `M26`).
   - **Linux post-crash unowned VF/scalar refusals (C & D):** refuse non-resetting
     uniform scalar over unowned live VF offsets (`seq=260`, `21017`, `M27`) and
     non-resetting selective VF offset over an unowned live NVML scalar
-    (`seq=3810`, `21018-16019`, `M31`) before mutation unless `resetOcBeforeApply`
+    (`seq=3810`, `21018-21019`, `M31`) before mutation unless `resetOcBeforeApply`
     or `DESIRED_SCOPE_REPLACE_PROFILE` is requested.
   - **Windows & shared emergency handback retry + dedup (E):**
     `fan_emergency_handback_execute_ex()` performs one bounded emergency duty
     retry when `!autoWriteOk[f]` and attempt 1 leaves neither verified Auto nor
     verified emergency cooling (`recoveryEmergencyAttemptedCount`, `20587`,
-    `20980-15981`, `21020`, `M29`). Added
+    `20980-20981`, `21020`, `M29`). Added
     `AppData::lastRollbackFanHandbackAutoVerified` so verified rollback Auto
     skips a duplicate `nvml_emergency_fan_handback()` pass (`20981`, `M28`),
     keeping `source/main_service_lifecycle_apply.cpp` at 796 lines.
@@ -226,7 +226,7 @@ rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
     ownership (`21021`, `M30`); both `daemon_fan_ownership_release_for_uncertain()`
     (`source/linux_fan_ownership.h`) and `service_fan_fault_clear_stale_handback()`
     (`source/main_service_fan_fault.cpp`) clear stale `REPEATED_FAILURES`
-    non-Auto handback faults after verified Auto handback (`21022`, `21025-16026`,
+    non-Auto handback faults after verified Auto handback (`21022`, `21025-21026`,
     `M32`, `M35`). Fixed `tests/windows_full_sim_harness.h::reset_in_process_globals()`
     to clear `g_serviceFanFault` and `g_serviceFanFaultSerial`.
 - **Verification & infrastructure (G–M):**
@@ -243,7 +243,7 @@ rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
     explicit absolute edits, `HARD` pin (`expectedPinActive`),
     `expectedFlattenActive`, and untouched mem/power; separated Windows vs
     Linux legacy replacement semantics (`legacyGpuOffsetReplacesLockAndPoints`);
-    added `M33`/`M34` negative controls (`20588-15589`); added independent
+    added `M33`/`M34` negative controls (`20588-20589`); added independent
     `RetiredNonFanGuard` across fan-only Auto and resume in
     `tests/integrated_sim_fuzz.cpp`.
   - **Fuzzer & CI (G & L):** added `--count`/`--seed`/`--start`/`--seq`/
@@ -261,7 +261,7 @@ rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
     scenarios (incl. `flatten_scalar_uniform`), enforced `EXPECTED_COMMON`
     across both OSes (`--self-test` 9/9, live `10/10 matched`), and separated
     physical `safeTransitionCeilingMHz` from observable post-SIGKILL peak in
-    `tests/linux_full_sim_scenarios.h` (`21023-16024`).
+    `tests/linux_full_sim_scenarios.h` (`21023-21024`).
 - **Open note:** `linux_daemon.cpp` clears `ctl.stateUncertain` on a successful
   sparse fan-only Apply even if suspend reset hardware to stock while a retained
   `FLATTEN`/power intent remained in `ctl.activeDesired` (noted for future
@@ -294,7 +294,7 @@ rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
     incomplete rollback handback outcomes on `AppData`; rollback runs
     `nvml_emergency_fan_handback()` on attempted mutations and
     `service_release_owned_fan_on_write_failure()` publishes the fault without
-    a duplicate pass (`20980-15981`, `M21`).
+    a duplicate pass (`20980-20981`, `M21`).
   - **Silent ineffective emergency speed write (B):** removed the
     `!emgRes[f].dutyWriteOk` gate in `fan_emergency_handback_execute_ex()` so
     `SILENT_NOOP`, clamping, or contradictory/missing readbacks all trigger one
@@ -306,7 +306,7 @@ rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
   - **Linux 6-way selective→uniform cleanup (D):** cleared positive VF offsets
     before any incoming scalar sign and added
     `linux_clear_superseded_vf_after_scalar()` in
-    `source/linux_apply_graphics_submission.h` (`20988-15993`, `M24`).
+    `source/linux_apply_graphics_submission.h` (`20988-20993`, `M24`).
   - **Windows zero-gap & sign-mismatch guard (E):** clamped tolerance and
     counted zero gaps in `vf_live_selective_gpu_offset_matches_shape()` and
     clamped opposite-sign `oldComponent` in `gpu_backend_apply_targets.h`
@@ -327,7 +327,7 @@ rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
     `apply_clear_positive_vf_before_scalar()`, leaving `+53 MHz` residual from
     a replaced `HARD` anchor bump (`21000`).
 - **Simulation & tooling hardening (F–N):** ownership-aware exclusion checks
-  (`seed=8`, `20994-15995`), `RefWalkStats` independent of `ref_model_reset()`,
+  (`seed=8`, `20994-20995`), `RefWalkStats` independent of `ref_model_reset()`,
   `oracle_check_no_orphaned_manual_fan_ex()` across all fans & PCI-matched
   GPUs, live curve-runtime frozen-sensor tests (`20984`, `20996`),
   `g_serviceLifecycleInbox` / `g_serviceLifecycleState` assertions (`20971`),
@@ -355,25 +355,25 @@ rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
   - Retired all non-fan tuning domains when retaining emergency fan ownership
     (`service_fan_runtime_handback_publish(..., true)`,
     `service_disable_automatic_restore(..., true)`) so a later fan-only Apply
-    and resume cannot resurrect rolled-back OC/power/locks (`20950-15957`).
+    and resume cannot resurrect rolled-back OC/power/locks (`20950-20957`).
   - Allowed `apply_clear_positive_vf_before_scalar()` on mixed-sign curves and
     active `LOCK_MODE_FLATTEN` tails while preserving negative points through
-    the scalar write (`20958-15962`).
+    the scalar write (`20958-20962`).
   - Added `linux_clear_positive_vf_before_scalar()` and pre-write refusal when
     curve readback is missing on non-resetting Linux scalar transitions
-    (`20926-15931`); re-enabled non-resetting requests in the Linux random walk.
+    (`20926-20931`); re-enabled non-resetting requests in the Linux random walk.
   - Stopped `fan_emergency_handback_execute_ex()` from reusing stale pass-1 Auto
     evidence after intervening pass-2 manual writes when readback returns
     unsupported, adding one bounded Auto recovery attempt and honest status tags
-    (`20584-15586`, `20932-15935`, `20963-15967`).
+    (`20584-20586`, `20932-20935`, `20963-20967`).
   - Routed Linux graceful shutdown through
-    `linux_backend_emergency_fan_handback()` (`20936-15937`) and published
-    incomplete uncertainty handback outcomes into `ctl.fanFault` via
-    `linux_daemon_fan_fault_set()` / `linux_daemon_fan_fault_serial_ptr()`.
+    `linux_backend_emergency_fan_handback()` (`20936-20937`) and published
+    incomplete uncertainty handback outcomes into `ctl.fanFault`
+    (today `daemon_fan_fault_record()`).
   - **Additional defects caught by expanded verification:** Ampere `seed=97
     step=55` exposed `linux_apply_reset_baseline()` unlocking clocks before
     resetting raised VF offsets (fixed in `source/linux_apply_baseline.h`,
-    `20938-15939`, `M20`); 9-scenario differential comparison surfaced
+    `20938-20939`, `M20`); 9-scenario differential comparison surfaced
     `setClockOffsets` falling through to legacy global setters on operational
     errors (fixed in `source/linux_backend_clock_offsets.h` and
     `source/main_runtime_nvml.cpp`, `20944`).
@@ -411,12 +411,12 @@ rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
   `seed=27 step=102` (Turing) exposed uncapped positive scalar stacking over
   positive selective VF offsets during non-resetting Apply (fixed via
   `apply_clear_positive_vf_before_scalar()` in
-  `source/gpu_backend_apply_scalar_shift_runtime.h`, Suite 9D-2 `20844-15845`);
+  `source/gpu_backend_apply_scalar_shift_runtime.h`, Suite 9D-2 `20844-20845`);
   `seed=37 steps 85->87->88` (Ampere) exposed stale selective VF state masking
   a live non-zero NVML scalar in `source/main_gpu_state.cpp`, leaving `+89 MHz`
   live after releasing a hard pin on a `-8 MHz` selective Apply (fixed by
   treating live non-zero NVML scalar as authoritative on split backends, Suite
-  9D-3 `20846-15847`).
+  9D-3 `20846-20847`).
 - **Direct-IPC observation (Linux):** raw legacy direct-IPC requests sending
   `hasGpuOffset=1` with `resetOcBeforeApply=false` over an uncleared unlocked
   VF curve bypass `linux_tui_prepare_apply_request()`; documented as a design
@@ -424,12 +424,12 @@ rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 - Upgraded QA infrastructure: centralized `tests/test_exit_status.h` (preventing
   POSIX `% 256` silent pass), proper `pl_mutex_destroy(&g_lock)` across Linux
   restarts, wired `LockOrderOracle::check_disk_io()`, window-peak and
-  degraded-cooling thermal safety oracles (`20500`, `20512-15515`),
+  degraded-cooling thermal safety oracles (`20500`, `20512-20515`),
   `tests/sim_fault_scheduler.h` + 192-entry ring trace,
-  `tests/sim_reference_model.h` (`20550-15563`) with tight
-  `ref_transition_ceiling_mhz()`, extended Windows Suite 9 (`20820-15843`) and
-  Linux Suite 6 (`20900-15925`), fixed PnP disable/re-enable (`20779`) and
-  Linux true failed rollback (`20914-15918`), upgraded `stateful_sim` with
+  `tests/sim_reference_model.h` (`20550-20563`) with tight
+  `ref_transition_ceiling_mhz()`, extended Windows Suite 9 (`20820-20843`) and
+  Linux Suite 6 (`20900-20925`), fixed PnP disable/re-enable (`20779`) and
+  Linux true failed rollback (`20914-20918`), upgraded `stateful_sim` with
   production emergency handback + real `VfTailFloor` learning + persistent
   `fanOwned`/`fanFaultPublished` tracking, and added `tools/sim_mutation_check.py`
   (`M1`-`M11`, 11/11 killed, 0 survived).
@@ -464,7 +464,7 @@ rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
   Auto is refused and skipping NVML during `deviceRemoved`/crash recovery),
   covered by Suite 2E, Suite 8, and `tools/sim_gates.py`.
 - Added cross-platform differential tests (`tests/sim_differential_tests.cpp`,
-  `20850-15899`), the 10th libFuzzer target `stateful_sim`
+  `20850-20899`), the 10th libFuzzer target `stateful_sim`
   (`tests/stateful_sim_fuzz.h` + 6 binary corpus seeds under
   `tests/fuzz-corpus/stateful_sim/`), and `tools/sim_gates.py`.
 - Software-simulated verification only; physical GPUs, live SCM/systemd

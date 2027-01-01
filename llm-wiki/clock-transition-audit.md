@@ -117,7 +117,7 @@ or half-apply a VF write as modelled is unverified.
      positive-only VF offsets and resets retained selective tracking first,
      including on mixed-sign curves and active `LOCK_MODE_FLATTEN` tails, while
      leaving negative protective VF offsets untouched through the scalar write.
-     Covered by Suite 9D-2 (`20844-15845`), Suite 10B (`20958-15962`, 9-case
+     Covered by Suite 9D-2 (`20844-20845`), Suite 10B (`20958-20962`, 9-case
      matrix across Turing/Ampere/Lovelace/Pascal with `onBoundary` check), and
      mutations `M10`/`M13`.
   2. `seed=37 steps 85->87->88` (Ampere): `current_applied_gpu_offset_mhz()`
@@ -128,7 +128,7 @@ or half-apply a VF write as modelled is unverified.
      `zeroPriorScalarBeforeCurveBatch`, release the hard pin over live
      `+89 MHz` (`2235 MHz`), and report `"-8 MHz selective offset verified."`.
      A live non-zero NVML scalar on split backends is now authoritative.
-     Covered by Suite 9D-3 (`20846-15847`).
+     Covered by Suite 9D-3 (`20846-20847`).
 - **Linux non-resetting scalar transition & baseline unlock order fixes (2026-12-28):**
   - `linux_clear_positive_vf_before_scalar()`
     (`source/linux_apply_graphics_submission.h`) clears positive live `vfMask`
@@ -136,11 +136,11 @@ or half-apply a VF write as modelled is unverified.
     negative points and marking `vfBaselineResetAttempted` for rollback);
     `source/linux_backend_mutation.cpp` refuses before mutation if an outgoing
     selective offset lacks a valid curve snapshot. Covered by Linux Suite 6
-    (`20926-15931`) and mutation `M15`.
+    (`20926-20931`) and mutation `M15`.
   - `linux_apply_reset_baseline()` (`source/linux_apply_baseline.h`) now resets
     the VF curve **before** releasing locked clocks (matching
     `source/linux_backend_reset.h`), eliminating the unlocked-over-raised-curve
-    spike caught on Ampere `seed=97 step=55` (`20507`). Covered by `20938-15939`
+    spike caught on Ampere `seed=97 step=55` (`20507`). Covered by `20938-20939`
     and mutation `M20`.
 - **Third-review and extended-walk clock fixes (2026-12-29):**
   1. **Linux 6-way selective→uniform cleanup (Finding D):**
@@ -152,7 +152,7 @@ or half-apply a VF write as modelled is unverified.
      explicit points on legacy updates (`!replaceProfile && prevExplicit`).
      `source/linux_backend_mutation.cpp` extends pre-write refusal on missing
      curve snapshots to all incoming scalar signs. Covered by Linux Suite 8d
-     (`20988-15993`, Turing + Pascal) and `M24`.
+     (`20988-20993`, Turing + Pascal) and `M24`.
   2. **Windows zero-gap & sign-mismatch guard (Finding E):**
      `vf_live_selective_gpu_offset_matches_shape()`
      (`source/vf_live_offset_policy.h`) treats `actualOffsetKHz == 0` as a gap
@@ -165,7 +165,7 @@ or half-apply a VF write as modelled is unverified.
      loses `activeDesired` while offsets stay live, non-resetting selective
      Apply preserves unowned points below the outgoing owned `excludeLow`
      cutoff (while `resetOc=true` or active ownership clears them). Covered by
-     Linux Suite 8e (`20994-15995`).
+     Linux Suite 8e (`20994-20995`).
   4. **Windows CT-01 pre-write refusal ownership preservation (Seed 1):**
      `source/gpu_backend_apply.cpp` now sets `*hardwareWriteAttemptedOut = true`
      **after** `clockCeiling.must_refuse_transition()` passes at both arm sites
@@ -208,7 +208,7 @@ or half-apply a VF write as modelled is unverified.
        prior curve points/locks per `main_service_apply_runtime.cpp`, captured
        explicitly in differential scenario `flatten_scalar_uniform` and
        `RefDomainState::legacyGpuOffsetReplacesLockAndPoints`.) Covered by
-       Linux Suites `8g` (`21010-16013`) and `8h` (`21014-16016`), `20929`,
+       Linux Suites `8g` (`21010-21013`) and `8h` (`21014-21016`), `20929`,
        and `M26`/`M37`.
      - **Per-point unowned VF/scalar refusals (fourth review C/D, fifth
        review F4, `s14-st38`):** when
@@ -217,10 +217,10 @@ or half-apply a VF write as modelled is unverified.
        (`source/linux_curve_targets.h`) refuses before mutation (`dw=0`) any
        non-resetting uniform scalar over live VF offsets that are unowned
        (missing prior intent OR inside a prior selective offset's excluded
-       prefix `[0..prevExcl-1]`, `21017`, `21040-16043`, `M27`/`M39`). Likewise,
+       prefix `[0..prevExcl-1]`, `21017`, `21040-21043`, `M27`/`M39`). Likewise,
        a non-resetting selective VF offset refuses before mutation (`dw=0`)
        when a live NVML scalar must be zeroed and prior intent is absent OR
-       selective (`gpuOffsetExcludeLowCount > 0`, `21018-16019`, `21044`,
+       selective (`gpuOffsetExcludeLowCount > 0`, `21018-21019`, `21044`,
        `M31`). Explicit `resetOcBeforeApply=true` or `REPLACE_PROFILE` clears
        and replaces cleanly.
      - **Windows legacy uniform replacement over negative VF offsets
@@ -248,7 +248,7 @@ or half-apply a VF write as modelled is unverified.
      - **Physical vs observable post-SIGKILL pin (Finding M):** Linux random
        walks keep `safeTransitionCeilingMHz` at the true physical ceiling while
        recording unpersisted lost-pin events separately via
-       `hiddenPostCrashPin` (`21023-16024`).
+       `hiddenPostCrashPin` (`21023-21024`).
   8. **Windows `HARD`-lock transition anchor fixes (caught by full-curve
      `160×120` reference model):**
      - `source/gpu_backend_apply.cpp:611`: `curveRequest` previously checked
@@ -274,7 +274,7 @@ or half-apply a VF write as modelled is unverified.
   missing modern APIs; covered by `tests/linux_clock_offset_tests.cpp` (`20944`)
   and `failed_apply_rollback` in `tools/sim_differential_compare.py`.
 - Cross-platform differential tests (`tests/sim_differential_tests.cpp`,
-  `20850-15882`), automated 9-scenario end-to-end `DIFF_SUMMARY` comparison
+  `20850-20882`), automated 9-scenario end-to-end `DIFF_SUMMARY` comparison
   (`tools/sim_differential_compare.py`, 9/9 matched with documented
   `INTENTIONAL_DIFFS` incl. Linux `HARD` pin tail offsets vs Windows stock
   tail), the `stateful_sim` libFuzzer target (`tests/stateful_sim_fuzz.h`), and

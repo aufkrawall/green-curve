@@ -100,9 +100,9 @@ Source anchors: `source/fan_emergency_handback_policy.h`,
 `source/linux_backend_fan_control.h` (`linux_backend_emergency_fan_handback()`),
 `source/linux_fan_ownership.h`,
 `source/linux_fan_runtime.h`,
-`tests/windows_full_sim_scenarios_ext.h` (Suite 9A/9B, `20820-15831`),
-`tests/linux_full_sim_scenarios_ext.h` (`20905-15909`),
-`tests/sim_virtual_world_tests.cpp` (`20580-15583`),
+`tests/windows_full_sim_scenarios_ext.h` (Suite 9A/9B, `20820-20831`),
+`tests/linux_full_sim_scenarios_ext.h` (`20905-20909`),
+`tests/sim_virtual_world_tests.cpp` (`20580-20583`),
 `tools/sim_gates.py`.
 
 - **Why transactional fan writes failed emergency cooling:** ordinary manual
@@ -129,7 +129,7 @@ Source anchors: `source/fan_emergency_handback_policy.h`,
   confirms Auto; if `!autoWriteOk[f]`, one bounded emergency duty retry
   (`recoveryEmergencyAttemptedCount` / `recoveryEmergencyVerifiedCount`) runs
   so a transient error or one-shot `SILENT_NOOP` recovers to protective duty
-  when the manual emergency path works (`20587`, `20980-15981`, `21020`,
+  when the manual emergency path works (`20587`, `20980-20981`, `21020`,
   `M29`).
   Mixed-fan `unsupportedAutoCount` is tracked explicitly, and compact summary
   tags (`rec-auto-unverified`, `auto+emg-fail`, `emg-pol+duty-fail`,
@@ -144,7 +144,7 @@ Source anchors: `source/fan_emergency_handback_policy.h`,
   records with `handback != SERVICE_FAN_HANDBACK_DRIVER_AUTO` are cleared
   (preserving confirmed stalls and standby stashes): Windows via
   `service_fan_fault_clear_stale_handback()` (`source/main_service_fan_fault.cpp`,
-  `21025-16026`, `M35`) and Linux in `source/linux_fan_ownership.h` (`21022`,
+  `21025-21026`, `M35`) and Linux in `source/linux_fan_ownership.h` (`21022`,
   `M32`).
 - **First-Apply fan mutation tracking & rollback Auto dedup (Windows):**
   `AppData` tracks `fanMutationAttempted`,
@@ -160,9 +160,9 @@ Source anchors: `source/fan_emergency_handback_policy.h`,
   handback pass when rollback already verified Auto (`M28`, `20981`), or
   consumes an incomplete rollback record directly and publishes the non-Auto
   `ServiceFanFault` even when no prior manual fan intent existed.
-  Verified by Suite 10F-1 (`20980-15981`, fail-after-mutation, 1-shot
+  Verified by Suite 10F-1 (`20980-20981`, fail-after-mutation, 1-shot
   `SILENT_NOOP` recovery to 100%, persistent `SILENT_NOOP` at 35% with fault
-  and ownership, and `defaultFanCalls == 3` dedup), `10F-1c` (`21025-16026`),
+  and ownership, and `defaultFanCalls == 3` dedup), `10F-1c` (`21025-21026`),
   and `M21`/`M28`/`M29`/`M35`.
 - **Emergency ownership separation (Windows):** both
   `service_fan_runtime_handback_publish(..., retireNonFanIntent = true)`
@@ -193,7 +193,7 @@ Source anchors: `source/fan_emergency_handback_policy.h`,
   dormant worker flags) whenever the ownership marker matches the selected GPU
   and `fanFault` holds non-Auto emergency/unresolved ownership (`21021`,
   `M30`), so snapshots never claim `AUTO` while manual emergency cooling holds
-  a fan. Covered by Linux Suite 8b (`20986`), 8c (`20987`), 8j (`21020-16022`),
+  a fan. Covered by Linux Suite 8b (`20986`), 8c (`20987`), 8j (`21020-21022`),
   and `M23`/`M30`/`M32`.
 - **Watchdog coverage:** `service_release_owned_fan_on_write_failure()`,
   `service_shutdown_owned_fan()`, `escalate_fan_runtime_handback()`, and the
@@ -205,9 +205,9 @@ Source anchors: `source/fan_emergency_handback_policy.h`,
   owned manual fan was caught by Suite 8 random-walk exploration and fixed via
   `service_release_owned_fan_on_write_failure()`. Ordinary Reset continues to
   use `service_reset_fan_to_driver()`.
-- **Verification:** Suite 9A/9B (`20820-15831`, including standalone
-  no-worker watchdog check), Linux Suite 6 (`20905-15909`), virtual-world
-  policy permutations (`20580-15583`), `stateful_sim` libFuzzer (20,000 runs),
+- **Verification:** Suite 9A/9B (`20820-20831`, including standalone
+  no-worker watchdog check), Linux Suite 6 (`20905-20909`), virtual-world
+  policy permutations (`20580-20583`), `stateful_sim` libFuzzer (20,000 runs),
   mutation checks (`M1`-`M4`, `M8` all killed), and source gates in
   `tools/sim_gates.py`, `tools/fan_gates.py`, and `tools/apply_ceiling_gates.py`.
   Software-simulated only; physical multi-fan partial-refusal hardware remains
@@ -1147,10 +1147,10 @@ validates every byte of the summary as UTF-8 on Linux.
     `source/linux_fan_runtime.h`, `source/linux_fan_ownership.h`,
     `source/linux_auto_restore_runtime.h`). Unrelated non-fan Applies strip
     dormant `hasFan` intent and keep `fanRecoveryHold = true` so emergency
-    cooling never drops back to 35% or a custom curve (`21030-16034`, `M36`);
+    cooling never drops back to 35% or a custom curve (`21030-21034`, `M36`);
     fan-only Auto Applies clear only `SERVICE_MUTATION_DOMAIN_FAN` while
-    leaving untouched uncertain domains uncertain (`21035-16039`, `M38`), and
-    `linux_daemon_commit_record_state()` persists `LINUX_DAEMON_RECORD_UNCERTAIN`
+    leaving untouched uncertain domains uncertain (`21035-21039`, `M38`), and
+    the daemon stores its record as `LINUX_DAEMON_RECORD_UNCERTAIN`
     when uncertainty remains so crash/restart preserves recovery gating.
     Partial manual-fan Applies while other domains remain uncertain refuse
     pre-write.
