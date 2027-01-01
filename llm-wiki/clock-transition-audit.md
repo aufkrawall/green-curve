@@ -24,7 +24,9 @@ which they change decides whether a point runs above both settings for a moment.
 - **Whether points and a flat tail fit together is not judged with the outgoing offset.**
   It would refuse what fits without it, or hide what does not. Before the first write only
   the certain refuses: points the request does not name can at best drop by that offset
-  (`CurvePlanInput::unownedMayDropHz`, `linux_curve_targets_conflict_whatever_moves()`). The
+  (`CurvePlanInput::unownedMayDropHz`, `linux_curve_targets_conflict_whatever_moves()`), and
+  a typed clock or a lock anchor is out of range only when it is so by more than the offset
+  can move it (`LinuxCurveTargetBuildResult::pointBaselineDependent`). The
   Linux Apply checks the rest on the rebuilt targets. A conflict that could have been known
   must not be found by writing: the rollback leaves settings unconfirmed.
 - **No clock limit control is no reason to fail.** "Not supported" from the driver counts as
@@ -41,8 +43,6 @@ which they change decides whether a point runs above both settings for a moment.
   too; any other partial one leaves them. The doubt ends only with settings that say
   something about every point (`service_request_names_every_point()`), not with a profile
   for memory or the fan. On Linux it is decided anew for each Apply.
-- **How many low points the outgoing offset leaves out is known for our own one**
-  (`apply_outgoing_exclude_count()`); points set one by one mislead a guess from the curve.
 - **The same when the offset only changes its place** (driver control to VF table, or
   rewritten there): points the request sets itself do not rise until the curve write sets
   them (`apply_points_set_after_offset()`,
@@ -55,7 +55,15 @@ which they change decides whether a point runs above both settings for a moment.
 - **The own selective offset is looked up on the points it alone covers**
   (`service_own_offset_is_on_curve()`) before the curve is searched for one, and before a
   remembered guess: a run of raised points looks like another offset. Offset and left-out
-  points come from one lookup (`current_applied_gpu_offset_mhz()`).
+  points come from one lookup (`current_applied_gpu_offset_mhz()`). The reading tolerance of
+  12 MHz shrinks to half the offset for small ones (`offset_reading_tolerance_khz()`), or a
+  curve at stock passes for one that has 6 MHz and a resume restores nothing.
+- **An offset goes into the curve or into the driver's control, never both.** With points in
+  exact Hz the Windows Apply asks where the offset lives (`offsetInVfTable`), not whether the
+  curve is written because an earlier selective offset leaves it.
+- **Left-out points are not written again under exact settings**, so the step that clears the
+  outgoing offset must not touch them (`leftOut` in `nvapi_set_gpu_offset()`): it would leave
+  them raised by that offset for good, not for a moment.
 - **The correction after a curve write leaves settled points alone**
   (`apply_correction_point_settled()`, both systems, exact settings included). A readback is
   rounded to a clock step, so the base behind it is known to one step only; aiming again at
@@ -74,9 +82,11 @@ which they change decides whether a point runs above both settings for a moment.
 - **A batch in which nothing moved was dropped, not refused**
   (`vf_zero_readbacks_prove_refusal()`), and is repeated; single failed points once more.
 
-Tests `22120-22143`, `22700-22714`, `8161-8168`, `6547-6548`; mutations `M90-M121`,
-`M135-M150`, `M163-M166`. Open: whether real drivers ever drop
-or half-apply a VF write as modelled is unverified.
+Tests `22120-22145`, `22700-22716`, `8161-8168`, `6547-6548`; mutations `M90-M121`,
+`M135-M150`, `M163-M170`. Open: whether real drivers ever drop
+or half-apply a VF write as modelled is unverified, and so is whether one rounds offsets. A
+driver that does gets flat tails applied, but releasing single points to an offset between
+two of its steps is refused.
 
 ## Headless multi-generation overdrive verification (2026-12-29)
 

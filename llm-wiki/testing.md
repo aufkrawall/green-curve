@@ -137,7 +137,7 @@ Source anchors: `tests/sim_gpu_profiles.h`, `tests/sim_virtual_gpu.h`,
   `memReachable` modeling (matching `gpu_backend_apply.cpp` vs
   `linux_apply_ceiling.h`), configurable `--count`/`--seed`/`--start`/`--seq`/
   `--continue`/`--max-failures`, `--replay <file>`, decoded traces + C byte
-  dumps on failure, and 22 named byte-exact seeds plus 14 pinned sequences (among them: `r4_a_{turing,lovelace,blackwell}`, `r4_c_seq260`,
+  dumps on failure, and 22 named byte-exact seeds plus 18 pinned sequences (among them: `r4_a_{turing,lovelace,blackwell}`, `r4_c_seq260`,
   `r4_d_seq3810`, `r4_f_seq459`, `r4_h_seq71`).
   Counts per campaign are in the workflows; wired into `security_gates.py`.
 - **Hardened isolated mutation testing (`tools/sim_mutation_check.py`):**
@@ -146,7 +146,7 @@ Source anchors: `tests/sim_gpu_profiles.h`, `tests/sim_virtual_gpu.h`,
   `CRASH`), abbreviated `--only=M12` resolution with unknown-ID errors,
   mandatory unmodified baselines, strict pinned `llvm-mingw` selection on
   Windows, `--self-test` (10/10, one check requires every mutation anchor to exist exactly
-  once), and 165 mutations up to `M166`: `tools/sim_core_mutations.py` (`M1`-`M43`, with the
+  once), and 168 mutations up to `M170`: `tools/sim_core_mutations.py` (`M1`-`M43`, with the
   reference-model negative controls `M33`/`M34`) and the three files named below.
 - **CI workflows & source gates (`.github/workflows/ci.yml`,
   `.github/workflows/sim-extended.yml`, `tools/sim_gates.py`):**
@@ -275,8 +275,9 @@ Source anchors: `tests/sim_gpu_profiles.h`, `tests/sim_virtual_gpu.h`,
 - **Recorded inputs (`tests/wide_sim_corpus.h`):** shortened campaign inputs that once failed;
   every campaign and the default fuzz run replay them first. Add new ones there.
 - **Fixed sequences from the campaign**, for both services: `tests/sim_failed_write_scenarios.h`
-  (`22120-22125`), `tests/sim_left_out_scenarios.h` (`22130-22140`: points a new setting
-  leaves out, the way between two settings, a change that fails half way, a lost write) and
+  (`22120-22125`), `tests/sim_left_out_scenarios.h` (`22130-22145`: points a new setting
+  leaves out, the way between two settings, a change that fails half way, a lost write, a
+  driver that rounds offsets) and
   `tests/sim_quirk_matrix.h` (`22100-22106`: driver peculiarities times operations, judged right
   at the answer and 1.5 s later; a slow offset excuses offsets, nothing else).
   Linux only: `21427-21429` and `21480-21490` in `linux_recovery_scenarios.h` (fan curve
@@ -290,10 +291,17 @@ Source anchors: `tests/sim_gpu_profiles.h`, `tests/sim_virtual_gpu.h`,
   and the functions no simulation runs. A list to read, not a gate.
 - **Fans given back and held:** `tests/linux_fan_handback_scenarios.h` (suite 9, `22500-22519`)
   and `tests/windows_fan_hold_scenarios.h` (suite 17, `22600-22622`).
-- **Offset rises (`tests/sim_offset_rise_scenarios.h`, `22700-22714`):** raised points under a
+- **Offset rises (`tests/sim_offset_rise_scenarios.h`, `22700-22716`):** raised points under a
   negative offset leave in every way there is, also with an unreadable curve, in a rollback, for
   a named control and without a clock limit control; own points wait for their write, and a
-  clock limit that a failed change leaves is named. VF reads can be failed like writes.
+  clock limit that a failed change leaves is named; a clock out of reach is refused without a
+  write, one within reach is not. VF reads can be failed like writes.
+- **What another program changes after the last reading:** `SimServiceHost::beforeRequest` runs
+  between the reading a client bases an Apply on and that Apply. Anything earlier is hidden,
+  because every snapshot reads the card again.
+- **The extended fuzz format has its own operations** (`--extended`: scopes, impossible
+  requests, restarts). A change to an Apply needs it on both systems with several seeds; the
+  default format does not reach them.
 - **Mutations `M79`-`M121` (`tools/sim_extended_mutations.py`):** one per defect found this way;
   from `M122` on in `tools/sim_safety_mutations.py`. A new Windows id has to be named in a
   shard of `sim-extended.yml`.

@@ -5,6 +5,24 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2027-01-01: Mutations nobody noticed (PR #25 review)
+
+Six Windows mutations had gone unnoticed after the offset order changed. Closing them, and
+running the extended fuzz format with more seeds, found:
+
+- **Linux:** with an offset set, a clock out of reach was found out by writing and rolled back.
+  The check before the first write had lost its range test for offsets that move.
+- **Windows:** a selective offset of 12 MHz or less was not restored after a suspend; the
+  curve at stock was within the tolerance.
+- **Windows, cards with an offset control of their own:** a GPU-wide offset together with a
+  point in exact Hz counted twice when a selective offset was in force before.
+- **Removed:** a second lookup of how many points the outgoing offset leaves out. No sequence
+  reached it, not even a curve made of own points only; the first lookup answers.
+- **Rejected:** judging written offsets more loosely for drivers that round them. No case was
+  found in which the strict check refuses a flat tail whose clocks are right.
+- **Test model:** a fan hold after a partial handback covers the held fans only.
+- Not run on hardware.
+
 ## 2027-01-01: Stricter simulation (PR #25 review)
 
 - **Found by the stricter checks (Windows):** on a card without a clock limit control, own
