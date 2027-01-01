@@ -218,6 +218,13 @@ inline int sim_nvapi_vf_control_set(void* h, void* buffer) {
             (unsigned int)i * b.controlEntryStride + b.controlEntryDeltaOffset;
         int rawDelta = 0;
         std::memcpy(&rawDelta, bytes + at, 4);
+        if (g->vfOffsetStepKHz || g->vfOffsetHighestKHz) {
+            int kHz = vf_graphics_offset_khz(&b, rawDelta);
+            if (g->vfOffsetHighestKHz && kHz > g->vfOffsetHighestKHz) kHz = g->vfOffsetHighestKHz;
+            const int step = g->vfOffsetStepKHz ? g->vfOffsetStepKHz : 1;
+            kHz = (kHz >= 0 ? kHz : kHz - step + 1) / step * step;
+            rawDelta = kHz * (int)vf_graphics_frequency_scale(&b);
+        }
         g->rawControlDelta[i] = rawDelta;
         wroteOne = true;
     }

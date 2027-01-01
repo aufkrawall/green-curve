@@ -45,6 +45,18 @@ public:
             for (unsigned int nth = 1; nth <= 3; ++nth)
                 for (const unsigned int count : {2u, 40u})
                     if (const int rc = lost_write_is_noticed(profile, nth, count)) return rc;
+            for (const bool points : {false, true})
+                for (const unsigned int count : {2u, 5u, 40u})
+                    for (const SimFaultKind kind : {SIM_FAULT_FAIL_BEFORE_MUTATION, SIM_FAULT_SILENT_NOOP})
+                        if (const int rc = lost_flat_tail_release_is_noticed(profile, points, count, kind)) return rc;
+            for (const int next : {-20, 0, 30})
+                for (const int excluded : {0, 20})
+                    for (const bool exact : {false, true})
+                        for (const gc_u32 scope : {(gc_u32)DESIRED_SCOPE_LEGACY, (gc_u32)DESIRED_SCOPE_REPLACE_PROFILE, (gc_u32)DESIRED_SCOPE_UPDATE_INCLUDED})
+                            if (!exact || scope != DESIRED_SCOPE_LEGACY)  // exact values need a scope
+                                if (const int rc = left_out_points_stay_calm(profile, scope, next, excluded, exact)) return rc;
+            for (const int next : {-22, -9})  // not above the tail
+                if (const int rc = rounding_driver_is_no_failure(profile, next)) return rc;
             if (const int rc = points_end_the_flat_tail(profile)) return rc;
             for (unsigned int nth = 1; nth <= 5; ++nth)
                 if (const int rc = lost_offset_is_noticed(profile, nth)) return rc;
@@ -337,6 +349,96 @@ private:
             SimViolation v{};
             if (!watched(&next, r, v)) return fail(8, v.detail, r);
         }
+        return 0;
+    }
+
+    // A profile with an offset replaces a flat tail, and the driver loses the writes
+    // that would release it.  The clocks of the other points are right all the same.
+    int lost_flat_tail_release_is_noticed(const SimGpuProfile& profile, bool points, unsigned int count, SimFaultKind kind) {
+        if (!begin(profile)) return code;
+        DesiredSettings tail = flattened(points ? with_points(base, -20) : base);
+        tail.applicationScope = DESIRED_SCOPE_REPLACE_PROFILE;
+        ServiceResponse r = ops.apply(host, tail);
+        if (r.status != SERVICE_STATUS_OK) return 0;  // needs a lock control
+        const DesiredSettings next = offset(-30, 0, DESIRED_SCOPE_REPLACE_PROFILE);
+        for (unsigned int nth = 1; nth <= 4; ++nth) {
+            (void)host.world.faultScheduler.add_api_fault("vfSetControl", kind, nth, nth + count - 1u, -1, -1, SIM_FAULT_OP_WRITE);
+            r = ops.apply(host, points ? with_points(next, 30) : next);
+            host.world.faultScheduler.clear_rules();
+            if (r.status == SERVICE_STATUS_OK && !std::strstr(r.message, "points follow it") && wrong_point(-30, 0, r) >= 0)
+                return fail(9, "a flat tail that was never released was reported as success", r);
+            if (!begin(profile)) return code;
+            r = ops.apply(host, tail);
+            if (r.status != SERVICE_STATUS_OK) return fail(9, "the flat tail was refused the second time", r);
+        }
+        return 0;
+    }
+
+    // The points a negative selective offset left out never had it.  When another
+    // offset follows, they must not rise by what the others get back.  `exact`: with it
+    // comes a point in exact Hz, and then points nobody names are not written again.
+    int left_out_points_stay_calm(const SimGpuProfile& profile, gc_u32 scope, int next, int excluded, bool exact) {
+        if (!begin(profile)) return code;
+        unsigned int live[VF_NUM_POINTS] = {};
+        host.world.gpus[0].capped_curve_khz(live);
+        ServiceResponse r = ops.apply(host, offset(-120, 40, DESIRED_SCOPE_REPLACE_PROFILE));
+        if (r.status != SERVICE_STATUS_OK) return fail(14, "the selective offset was refused", r);
+        DesiredSettings second = offset(next, excluded, scope);
+        if (exact) {
+            const int ci = 60;
+            second.hasCurvePoint[ci] = true;
+            // A clock the card has: whole steps above the one it runs there now.
+            const int step = (int)profile.boostBinStepKHz;
+            const long long kHz = live[ci] + (long long)((std::max(next, 0) * 1000 + step - 1) / step * step);
+            second.curvePointMHz[ci] = (unsigned int)(kHz / 1000);
+            second.authoring.pointFrequencyPrecise[ci] = 1;
+            second.authoring.pointFrequencyHz[ci] = kHz * 1000;
+            second.authoring.topologyBound = 1;  // the voltages it was made for, as a client reads them
+            for (int i = 0; i < VF_NUM_POINTS; ++i) {
+                if (!r.snapshot.curve[i].freq_kHz || !r.snapshot.curve[i].volt_uV) continue;
+                second.authoring.voltageUv[i] = r.snapshot.curve[i].volt_uV;
+                ++second.authoring.topologyCount;
+            }
+        }
+        SimViolation v{};
+        const bool calm = watched(&second, r, v);
+        if (r.status != SERVICE_STATUS_OK) return fail(14, "the next offset was refused", r);
+        if (!calm) return fail(14, v.detail, r);
+        if (wrong_point(next, excluded, r) >= 0) return fail(14, "the selective offset stayed", r);
+        for (int ci = 11; ci < 36; ++ci) {
+            const int have = ref_effective_gpu_offset_mhz_at(host.world.gpus[0], ci);
+            if (std::abs(have - (ci < excluded ? 0 : next)) <= 17) continue;
+            std::fprintf(stderr, "  point %d has %d MHz, the offset is %d MHz from point %d on\n", ci, have, next, excluded);
+            return fail(14, "a point no offset covers got one", r);
+        }
+        return 0;
+    }
+
+    // A driver that keeps offsets in steps of its own did write them: a flat tail whose
+    // clocks are right is no failure.  The Linux daemon asks for the exact offset.
+    int rounding_driver_is_no_failure([[maybe_unused]] const SimGpuProfile& profile, [[maybe_unused]] int next) {
+#ifdef _WIN32
+        if (!profile.supportsClientLockTable) return 0;  // refuses the flat tail under an offset
+        if (!begin(profile)) return code;
+        host.world.gpus[0].vfOffsetStepKHz = 5000;  // less than the step between clocks
+        ServiceResponse r{};
+        for (const int mhz : {-38, next, 0}) {
+            DesiredSettings tail = flattened(mhz ? offset(mhz, 10, DESIRED_SCOPE_REPLACE_PROFILE) : base);
+            tail.applicationScope = DESIRED_SCOPE_REPLACE_PROFILE;
+            tail.lockMHz += 3u;  // between two of the driver's steps
+            r = ops.apply(host, tail);
+            if (r.status != SERVICE_STATUS_OK) return fail(15, "a rounded flat tail was taken for a failure", r);
+            for (int ci = 20; ci < 50; ++ci)
+                if (std::abs(ref_effective_gpu_offset_mhz_at(host.world.gpus[0], ci) - mhz) > 12) {  // two roundings
+                    std::fprintf(stderr, "  point %d has %d MHz, the offset is %d MHz\n", ci, ref_effective_gpu_offset_mhz_at(host.world.gpus[0], ci), mhz);
+                    return fail(15, "the earlier offset stayed under a rounded one", r);
+                }
+        }
+        r = ops.reset(host);
+        SimViolation v{};
+        if (r.status != SERVICE_STATUS_OK || !ref_verify_reset_to_stock(host.world.gpus[0], r.snapshot, "rounding driver", v))
+            return fail(15, "Reset failed on a rounding driver", r);
+#endif
         return 0;
     }
 

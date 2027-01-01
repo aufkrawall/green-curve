@@ -24,6 +24,8 @@ inline const SimQuirk* sim_quirks(int* count) {
         {"none", [](VirtualGpuDevice&) {}},
         {"one point per batch", [](VirtualGpuDevice& g) { g.onePointPerBatchWrite = true; }},
         {"batches ignored", [](VirtualGpuDevice& g) { g.ignoreBatchWrites = true; }},
+        {"curve offsets in 15 MHz steps", [](VirtualGpuDevice& g) { g.vfOffsetStepKHz = 15000; }},
+        {"curve offsets up to 45 MHz", [](VirtualGpuDevice& g) { g.vfOffsetHighestKHz = 45000; }},
         {"six points ignored", [](VirtualGpuDevice& g) { for (int i = 57; i < 63; ++i) g.ignoreVfMask[i] = true; }},
         {"memory write clears the curve", [](VirtualGpuDevice& g) { g.memoryWipesVfTable = true; }},
         {"memory write moves the voltages", [](VirtualGpuDevice& g) { g.memoryMovesTopology = true; }},
@@ -58,7 +60,7 @@ inline void sim_quirks_end(VirtualGpuDevice& g) {
     g.onePointPerBatchWrite = g.ignoreBatchWrites = g.memoryWipesVfTable = g.memoryMovesTopology = false;
     g.clockOffsetReadFails = g.clockOffsetWriteFails = g.memOffsetWriteFails = g.vfSetFails = false;
     g.lockWriteRefused = g.lockResetRefused = g.powerReadFails = g.powerWriteFails = false;
-    g.writeDelayMs = 0;
+    g.writeDelayMs = g.vfOffsetStepKHz = g.vfOffsetHighestKHz = 0;
     for (bool& ignored : g.ignoreVfMask) ignored = false;
     for (auto& f : g.fans) f.writeRefused = false;
 }

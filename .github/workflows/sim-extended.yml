@@ -117,8 +117,8 @@ jobs:
           - {name: gui3, only: "M159,M160,M161,M162"}
           - {name: loops, only: "M79,M80,M81,M82,M83,M84,M85,M88"}
           - {name: transitions, only: "M90,M93,M94,M95,M96"}
-          - {name: leftovers, only: "M100,M101,M102,M104,M109"}
-          - {name: changes, only: "M110,M112,M113,M115,M117,M118,M119,M120,M121,M168"}
+          - {name: leftovers, only: "M100,M101,M102,M109"}
+          - {name: changes, only: "M110,M112,M113,M115,M117,M118,M119,M120,M121,M168,M169"}
           - {name: recovery, only: "M49,M50,M51,M52,M60,M61,M62,M63,M64,M65,M66"}
           - {name: handback, only: "M122,M123,M124,M125,M126,M127"}
           - {name: rises, only: "M142,M143,M144,M145,M146,M147,M148,M149,M151,M152,M163,M164"}

@@ -260,7 +260,8 @@ static bool apply_desired_settings_service(const DesiredSettings* desired,
     bool memApplied = false;
     bool powerChanged = false;
     int currentAppliedGpuOffsetMHz = current_applied_gpu_offset_mhz();
-    int currentActiveGpuOffsetExcludeLowCount = apply_outgoing_exclude_count(currentAppliedGpuOffsetMHz);
+    int currentActiveGpuOffsetExcludeLowCount = current_applied_gpu_offset_excludes_low_points()
+        ? g_app.appliedGpuOffsetExcludeLowCount : 0;  // the own offset's count: service_own_offset_is_on_curve()
     int targetGpuOffsetkHz = currentAppliedGpuOffsetMHz * 1000;
     bool gpuOffsetValid = true;
     bool shouldApplyGpuOffset = false;
@@ -614,7 +615,8 @@ static bool apply_desired_settings_service(const DesiredSettings* desired,
     bool userCurveRequest = hasCurveEdits || hasLock;
     const bool authoringCurveWrite = curve_authoring_needs_exact_targets(desired);
     const bool authoringComposed = desired->authoring.graphicsPrecise
-        ? desired->authoring.graphicsSurface == DESIRED_GRAPHICS_VF_COMPONENT : gpuPolicyViaCurveBatch;
+        ? desired->authoring.graphicsSurface == DESIRED_GRAPHICS_VF_COMPONENT
+        : gpuPolicyViaCurveBatch && offsetInVfTable;  // never in the curve and in the driver's control at once
     if (apply_legacy_scalar_replaces_curve_offsets(desired, hasCurveEdits, hasLock, haveNonZeroCurveOffsets)) outgoingOwnedFlattenCi = 0; bool curveRequest = userCurveRequest || gpuPolicyViaCurveBatch || authoringCurveWrite || (outgoingOwnedFlattenCi >= 0 && !desired->resetOcBeforeApply && desired->hasGpuOffset && !desired_named_graphics_surface(*desired));
     apply_format_curve_request_plan(desired, currentAppliedGpuOffsetMHz, gpuOffsetValid,
         shouldApplyGpuOffset, gpuPolicyViaCurveBatch, desiredActiveGpuOffsetExcludeLowCount,

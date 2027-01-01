@@ -86,6 +86,9 @@ struct VirtualGpuDevice {
     bool onePointPerBatchWrite = false;
     bool ignoreBatchWrites = false;
     bool ignoreVfMask[VF_NUM_POINTS] = {};
+    // Keeps curve offsets in steps of this size, and none above the highest one (0: as written).
+    int vfOffsetStepKHz = 0;
+    int vfOffsetHighestKHz = 0;
     // Points the driver lists as not editable; it ignores writes to them.
     bool notEditable[VF_NUM_POINTS] = {};
     bool tempReadFails = false;
