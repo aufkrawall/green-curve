@@ -165,12 +165,12 @@ CORE_MUTATIONS = (
         "file": "source/fan_emergency_handback_policy.h",
         "old": "        if (!emergencyWriteAttempted[f]) continue;\n"
                "        const FanHandbackReadResult rd = readFan(f);\n"
-               "        if (rd.readOk && rd.policyKnown && rd.isAuto) {\n"
+               "        if (!coolEveryFan && rd.readOk && rd.policyKnown && rd.isAuto) {\n"
                "            report.perFan[f] = FAN_HANDBACK_FAN_VERIFIED_AUTO;\n"
                "        } else if (rd.readOk &&",
         "new": "        if (!emergencyWriteAttempted[f]) continue;\n"
                "        const FanHandbackReadResult rd = readFan(f);\n"
-               "        if (rd.readOk && rd.policyKnown && rd.isAuto) {\n"
+               "        if (!coolEveryFan && rd.readOk && rd.policyKnown && rd.isAuto) {\n"
                "            report.perFan[f] = FAN_HANDBACK_FAN_VERIFIED_AUTO;\n"
                "        } else if (rd.readOk && rd.policyUnsupported && autoWriteOk[f]) {\n"
                "            report.perFan[f] = FAN_HANDBACK_FAN_VERIFIED_AUTO;\n"

@@ -1,5 +1,21 @@
 # Linux Backend
 
+## PR #25 review hardening: TUI draft scope, lost intent, and power-less defaults (2027-01-02)
+
+- `tui_draft_rebase()` (`source/linux_tui_draft_rebase.h`) promotes `DESIRED_SCOPE_LEGACY` to
+  `DESIRED_SCOPE_UPDATE_INCLUDED` whenever precise scalar, captured, or authoring fields remain
+  set, keeping rebased drafts accepted by `service_request_reject_reason()`.
+- `desired_from_live_response()` (`source/linux_tui_desired_runtime.cpp`) promotes
+  `UPDATE_INCLUDED` to `DESIRED_SCOPE_REPLACE_PROFILE` after stripping lost graphics domains,
+  and `linux_tui_mutation_actions.cpp` does the same for a non-loaded editor graphics Apply while
+  `VF_CURVE` uncertainty remains.
+- `linux_daemon_owned_domains_mask()` (`source/linux_gpu_controller.h`) intersects the default
+  mask with probed `availableMutationDomains` so power-less laptops do not mark `POWER` uncertain.
+- `daemon_fan_ownership_can_release_on_apply()` (`source/linux_fan_ownership_marker.h`) ignores
+  non-fan `REPLACE_PROFILE` requests during an active emergency hold, and
+  `daemon_enter_uncertain_state()` clears `hasActiveDesired` and target bindings when stripping
+  a fan-only intent leaves no owned domain.
+
 ## Daemon persistence, crash-log fd safety, service removal, and TUI input guards (2026-12-26)
 
 Source anchors: `source/linux_daemon.cpp`, `source/linux_crash_breadcrumb.h`,

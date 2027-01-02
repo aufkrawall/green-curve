@@ -165,6 +165,38 @@ int drafts_and_live_changes() {
     draft = before;
     draft.fanPercent = 60;  // the same edit on both sides
     if (tui_draft_rebase(before, after, &draft).conflicts) return 17323;
+    // Precise scalar flags never end up under DESIRED_SCOPE_LEGACY after rebase.
+    {
+        DesiredSettings b = blank();
+        DesiredSettings a = blank();
+        a.applicationScope = DESIRED_SCOPE_UPDATE_INCLUDED;
+        a.hasPowerLimit = 1;
+        a.powerLimitRatio = 1;
+        a.powerRatioNumerator = 9;
+        a.powerRatioDenominator = 10;
+        DesiredSettings d = b;
+        d.hasGpuOffset = 1;
+        d.gpuOffsetMHz = 50;
+        a.hasGpuOffset = 1;
+        a.gpuOffsetMHz = 25;
+        r = tui_draft_rebase(b, a, &d);
+        if (!(r.conflicts & TUI_DRAFT_GROUP_GRAPHICS) ||
+            !d.powerLimitRatio ||
+            d.applicationScope != DESIRED_SCOPE_UPDATE_INCLUDED) return 17326;
+
+        b = a;
+        b.hasGpuOffset = 0;
+        b.gpuOffsetMHz = 0;
+        a = blank();
+        a.hasGpuOffset = 1;
+        a.gpuOffsetMHz = 25;
+        d = b;
+        d.powerRatioNumerator = 8;
+        r = tui_draft_rebase(b, a, &d);
+        if (!(r.conflicts & TUI_DRAFT_GROUP_POWER) ||
+            !d.powerLimitRatio ||
+            d.applicationScope != DESIRED_SCOPE_UPDATE_INCLUDED) return 17327;
+    }
     // Values without their flag mean nothing.
     DesiredSettings noise = blank();
     noise.lockMHz = 1500;

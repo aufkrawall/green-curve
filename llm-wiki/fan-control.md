@@ -29,11 +29,27 @@
   unconfirmed fan and the stopped manual setting together. Only a policy readback of
   Auto on every fan counts; without that getter the hold stays. A Windows standby
   restore that may still replay the older setting goes first.
-- **On Linux the hold ends on record first** (`daemon_record_fan_returned()`,
-  `source/linux_fan_driver_return.h`): the saved record loses the fan and, when nothing
-  else is in doubt, becomes active again or is removed. If that write fails the hold
-  stays and the next Apply or resume tries again. A resume without any saved settings
-  does this too (`22520-22523`, `M157`, `M158`).
+- **On Linux the hold retires the marker before updating `active.bin`**
+  (`daemon_fan_reconcile_driver_auto()`, `source/linux_fan_driver_return.h`,
+  `daemon_record_fan_returned()`): requires `ctl.gpu.writeIdentityResolved` and matching
+  GPU/UUID identity before trusting Auto, and retires `fan-owned.bin` before settling or
+  removing `active.bin` so a failed retirement never leaves `active.bin` cleared while the
+  hold remains active. A resume without any saved settings does this too (`22520-22523`,
+  `M157`, `M158`).
+- **Windows automatic restores and explicit holds (2027-01-02):** automatic logon refuses to
+  write while a fan emergency hold remains active after reconciling Auto; standby resume (outside
+  a standby-stash replay) and driver recovery reconcile Auto first or keep `fanHoldKept = true`
+  with the held fan stripped so the fault record stays intact and normal manual fan runtime does
+  not restart. An explicit non-fan Apply that keeps a hold leaves auto-restore lockout and restart
+  history intact. `guiFanChoice.chosen && holdSerial` counts as a pending/changed fan setting in
+  Windows pending-change evaluation and capture so confirming `FIXED 100%` can exit a hold.
+- **Windows owned fan count and fallback (2027-01-02):** `nvml_read_fans_for_count()` records a
+  GPU-matched `lastKnownFanCount` before any later failure clears `g_app.fanCount`,
+  `service_ownership_handback_run_locked()` always invokes `nvml_emergency_fan_handback()` instead
+  of gating on `g_app.fanSupported`, and `ServiceOwnershipMarker` v3 (232 B, still decoding v1/v2)
+  persists `ownedFanCount` so undercounted multi-fan cards pass `coolEveryFan = true` and return
+  `PARTIAL`. In `fan_emergency_handback_execute_ex2()`, `coolEveryFan` suppresses `VERIFIED_AUTO`
+  classification so visible Auto fans still take the bounded emergency retry.
 - **Choosing the duty a held fan already runs at is a choice.** It changes no value, so
   both editors keep it apart from the values: the TUI across its refresh, the window across
   Save, releasing a lock and another window's Apply (`M154`, `M159`, `M160`).

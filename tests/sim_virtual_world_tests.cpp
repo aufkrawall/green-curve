@@ -656,6 +656,47 @@ static int test_negative_controls_and_emergency_handback() {
                 dutyPct != 100)
                 return 20591;
         }
+        // coolEveryFan=true: a visible fan in Auto whose first emergency write
+        // silently no-ops must take the bounded emergency retry, never return
+        // VERIFIED_AUTO.
+        {
+            int autoCalls = 0, emgCalls = 0, dutyPct = 35;
+            bool isAuto = true;
+            const FanEmergencyHandbackReport repCoolAll = fan_emergency_handback_execute_ex2(
+                1, 30, 100, true,
+                [&](unsigned int) {
+                    ++autoCalls;
+                    return FanHandbackAutoResult{};
+                },
+                [&](unsigned int, int pct) {
+                    ++emgCalls;
+                    if (emgCalls >= 2) { isAuto = false; dutyPct = pct; }
+                    FanHandbackEmergencyResult res{};
+                    res.policyWriteAttempted = true;
+                    res.policyWriteOk = true;
+                    res.dutyWriteOk = true;
+                    return res;
+                },
+                [&](unsigned int) {
+                    FanHandbackReadResult r{};
+                    r.readOk = true;
+                    r.policyKnown = true;
+                    r.isAuto = isAuto;
+                    r.isManual = !isAuto;
+                    r.targetKnown = true;
+                    r.targetPct = dutyPct;
+                    r.measuredKnown = true;
+                    r.measuredPct = dutyPct;
+                    return r;
+                },
+                true);
+            if (repCoolAll.outcome != FAN_HANDBACK_OUTCOME_EMERGENCY_COOLING ||
+                autoCalls != 0 || emgCalls != 2 ||
+                repCoolAll.recoveryEmergencyAttemptedCount != 1 ||
+                repCoolAll.recoveryEmergencyVerifiedCount != 1 ||
+                dutyPct != 100)
+                return 20595;
+        }
     }
 
     // Fifth review Finding 7 negative controls: bounded first excursion MUST NOT

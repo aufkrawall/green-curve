@@ -206,5 +206,41 @@ int run_scoped_apply_tests() {
     own.gpuOffsetExcludeLowCount = 0;
     if (service_own_offset_is_on_curve(own, flat, kHz)) return 8168;
     if (offset_reading_tolerance_khz(0) != 12000 || offset_reading_tolerance_khz(-45000) != 12000) return 8168;
+    // Released points respect vfMask and report which indices were added.
+    {
+        unsigned char mask[32] = {};
+        mask[4 / 8] |= (unsigned char)(1u << (4 % 8));
+        bool releasedMask[VF_NUM_POINTS] = {};
+        offsets[6] = -2500000;
+        DesiredSettings relReq = {};
+        relReq.applicationScope = DESIRED_SCOPE_LEGACY;
+        relReq.hasGpuOffset = 1;
+        relReq.gpuOffsetMHz = 0;
+        DesiredSettings relHw = relReq;
+        if (service_release_dropped_points(nullptr, relReq, false, curve, floor, true,
+                &relHw, offsets, mask, releasedMask) != 0 ||
+            relHw.curvePointCaptured[6] || releasedMask[6]) return 8169;
+        mask[6 / 8] |= (unsigned char)(1u << (6 % 8));
+        if (service_release_dropped_points(nullptr, relReq, false, curve, floor, true,
+                &relHw, offsets, mask, releasedMask) != 1 ||
+            !relHw.curvePointCaptured[6] || !releasedMask[6]) return 8169;
+        offsets[6] = 0;
+    }
+    // Topology-bound GPU-offset/exclusion intents require a populated curve.
+    {
+        DesiredSettings bound = {};
+        bound.hasGpuOffset = 1;
+        bound.gpuOffsetMHz = 50;
+        bound.authoring.topologyBound = 1;
+        bound.authoring.topologyCount = 12;
+        bound.authoring.graphicsExcluded[0] = 1;
+        VFCurvePoint emptyCurve[VF_NUM_POINTS] = {};
+        if (vf_curve_has_intent_points(bound, emptyCurve)) return 8170;
+        if (!vf_curve_has_intent_points(bound, curve)) return 8170;
+        bound.hasLock = 1;
+        bound.lockMode = LOCK_MODE_FLATTEN;
+        bound.lockCi = 20;
+        if (vf_curve_has_intent_points(bound, curve)) return 8170;
+    }
     return 0;
 }

@@ -854,6 +854,75 @@ static int run() {
     manual[0] = manual[1] = true;
     if (!nvml_set_fan_auto(detail, sizeof(detail)) || writes != 12 ||
         !live_fan_policy_readback_unsupported() || !g_app.fanIsAuto) return 12926;
+
+    // Emergency handback fallback after a failed nvml_read_fans() zeroes
+    // g_app.fanCount: lastKnownFanCount keeps the emergency pass covering both
+    // fans instead of losing count.
+    static unsigned int emgSpeedWrites = 0;
+    static unsigned int emgSpeed[MAX_GPU_FANS] = {};
+    emgSpeedWrites = 0;
+    emgSpeed[0] = emgSpeed[1] = 35;
+    g_nvml_api.setFanSpeed = [](nvmlDevice_t, unsigned int fan, unsigned int pct) -> nvmlReturn_t {
+        ++emgSpeedWrites;
+        emgSpeed[fan] = pct;
+        manual[fan] = true;
+        return NVML_SUCCESS;
+    };
+    g_nvml_api.getFanSpeed = [](nvmlDevice_t, unsigned int fan, unsigned int* pct) -> nvmlReturn_t {
+        *pct = emgSpeed[fan];
+        return NVML_SUCCESS;
+    };
+    g_nvml_api.getFanControlPolicy = [](nvmlDevice_t, unsigned int fan, unsigned int* policy) -> nvmlReturn_t {
+        *policy = manual[fan] ? NVML_FAN_POLICY_MANUAL : NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW;
+        return NVML_SUCCESS;
+    };
+    g_nvml_api.setDefaultFanSpeed = [](nvmlDevice_t, unsigned int) -> nvmlReturn_t {
+        return NVML_ERROR_UNKNOWN;
+    };
+    g_app.selectedGpu = {};
+    g_app.lastKnownFanCount = 0;
+    g_app.lastKnownFanCountValid = false;
+    g_app.lastKnownFanCountGpu = {};
+    g_app.ownedFanCount = 0;
+    g_app.ownedFanCountGpu = {};
+    g_app.persistedOwnedFanCount = 0;
+    countAvailable = true;
+    count = 2;
+    if (!nvml_read_fans(detail, sizeof(detail))) return 12927;
+    countAvailable = false;
+    if (nvml_read_fans(detail, sizeof(detail)) || g_app.fanCount != 0) return 12927;
+    FanEmergencyHandbackReport hb = {};
+    if (nvml_emergency_fan_handback(&hb, detail, sizeof(detail)) ||
+        hb.outcome != FAN_HANDBACK_OUTCOME_EMERGENCY_COOLING ||
+        hb.fanCount != 2 || emgSpeedWrites != 2) return 12927;
+
+    // Crash-recovery handback when initial fan read left fanSupported=false and
+    // fanCount=0 must still query getNumFans instead of returning ABSENT.
+    g_app.fanSupported = false;
+    g_app.fanCount = 0;
+    g_app.lastKnownFanCount = 0;
+    g_app.lastKnownFanCountValid = false;
+    g_app.ownedFanCount = 0;
+    g_app.persistedOwnedFanCount = 0;
+    countAvailable = true;
+    count = 2;
+    manual[0] = manual[1] = true;
+    emgSpeedWrites = 0;
+    emgSpeed[0] = emgSpeed[1] = 35;
+    if (nvml_emergency_fan_handback(&hb, detail, sizeof(detail)) ||
+        hb.outcome != FAN_HANDBACK_OUTCOME_EMERGENCY_COOLING ||
+        hb.fanCount != 2 || emgSpeedWrites != 2) return 12928;
+
+    // Undercounted multi-fan card (3 owned, 1 listed) must return PARTIAL and
+    // drive the visible fan to emergency 100%, never VERIFIED_AUTO.
+    g_app.ownedFanCount = 3;
+    count = 1;
+    manual[0] = false;
+    emgSpeedWrites = 0;
+    emgSpeed[0] = 35;
+    if (nvml_emergency_fan_handback(&hb, detail, sizeof(detail)) ||
+        hb.outcome != FAN_HANDBACK_OUTCOME_PARTIAL ||
+        emgSpeedWrites < 1 || emgSpeed[0] != 100) return 12929;
     return 0;
 }
 } // namespace nvml_fan_handback_fixture

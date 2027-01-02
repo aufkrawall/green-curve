@@ -5,6 +5,25 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2027-01-02: PR #25 review fixes (code-level, uncompiled in this pass)
+
+- **Scope:** addressed all 16 review blockers plus 6 non-blocking items across Windows and Linux
+  in commits on PR #25: fan emergency holds across automatic restores and unrelated explicit
+  Applies, Windows last-known/owned fan count (`ServiceOwnershipMarker` v3, decoding v1/v2),
+  `coolEveryFan` emergency retries, Windows resume control-read check and bounded watchdog wait,
+  Windows FLATTEN/global-VF/released-point/authoring/overdrive fixes, Linux early VF rollback
+  propagation, `REPLACE_PROFILE` VF cleanup, `MEM_OFFSET` rollback ordering, refused clock limit
+  tracking, TUI draft scope preservation, lost-intent `REPLACE_PROFILE` promotion, and
+  identity-checked marker-first fan reconciliation.
+- **Non-blocking and docs:** Windows GUI `FIXED 100%` hold confirmation, power-less Linux
+  default uncertainty mask, non-fan `REPLACE_PROFILE` hold preservation, fan-only uncertainty
+  intent cleanup, pipe response-read charging and stop-event wake, `ci.yml`
+  `persist-credentials: false`, `sim_mutation_check.py` `errors="replace"`, and trimmed
+  `CHANGELOG.md` `Unreleased` (372 words, max 142 chars).
+- **Verification note:** tests, lint, and full build were intentionally deferred to the next
+  pass per user request; regression assertions were added (`12927-12929`, `20595`, `17326-17327`,
+  `8169-8170`).
+
 ## 2027-01-01: Refused clock limits and early reads after a resume (PR #25 review)
 
 - **A refused clock limit never takes another one away (Windows).** Recovery asked for the

@@ -13,6 +13,28 @@ A driver can set a limit and still report an error, so a refusal is followed by 
   for a Reset instead of saying that nothing changed, and the limit goes on record so that the
   next Apply releases it. A hard lock stays on record as a lock, which no unrelated Apply ends.
   A driver without this control cannot have left anything.
+- On Linux (`source/linux_apply_ceiling_transaction.h`, `source/linux_backend_rollback.h`,
+  `source/linux_daemon.cpp`), a refused `LINUX_MUTATION_LOCK_CEILING` whose rollback clamp also
+  fails without proving clock control absent sets `limitMayRemain`, records
+  `retainedTransitionCeilingMHz` when `bound > 0`, and adds `SERVICE_MUTATION_DOMAIN_LOCK` to
+  `daemon_enter_uncertain_state()`.
+- **PR #25 review hardening (2027-01-02):**
+  - Windows `apply_untargeted_points_hold()` skips locked-tail points so verified FLATTEN/HARD
+    locks are not rolled back when `curveBatchOk` is false.
+  - Windows `apply_clear_positive_vf_before_scalar()` skips global-VF backends (Blackwell/unknown),
+    and `nvapi_set_gpu_offset()` receives `heldForCurveBatch` on global-VF backends to prevent
+    transient overshoots on own/tail points.
+  - `service_release_dropped_points()` filters by `vfMask` and marks `releasedPoints` so
+    auto-released legacy/in-doubt points do not force `exactCurveWrite`.
+  - Post-scalar `authoringComposed` matches precheck `offsetInVfTable` (when `gpuOffsetValid`).
+  - `nvapi_offset_rises_to()` treats unreadable scalar readback as rising, and
+    `apply_hold_own_points_before_rise()` uses resolved lock targets, includes captured points,
+    and covers topology-bound and named graphics-surface rises when unguarded.
+  - Linux `linux_backend_apply()` propagates `vfBaselineResetAttempted` into
+    `mutation.attemptedPhases` (`LINUX_MUTATION_CURVE`); `linux_clear_superseded_vf_after_scalar()`
+    clears stale VF offsets on `DESIRED_SCOPE_REPLACE_PROFILE` even without a prior offset or
+    inside `prevExcl`; rollback lowers VF before restoring the outgoing graphics scalar when
+    `MEM_OFFSET` was attempted too.
 - Pinned by `tests/clock_transition_tests.cpp` and `17478`, `17479`.
 
 ## Order of offset and point writes (2027-01-01)
