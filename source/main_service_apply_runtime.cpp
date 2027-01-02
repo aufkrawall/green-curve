@@ -170,16 +170,18 @@ static bool service_apply_desired_settings(const DesiredSettings* desired, bool 
     // The owned settings below follow the request itself; only the write differs.
     const DesiredSettings* hardwareRequest = desired;
     DesiredSettings legacyHardware = {};
+    bool releasedPoints[VF_NUM_POINTS] = {};
+    int released = 0;
     bool curveDoubtSettled = desired->resetOcBeforeApply != 0;
     if ((g_serviceCurveInDoubt || (g_serviceHasActiveDesired && desired->applicationScope == DESIRED_SCOPE_LEGACY)) &&
         !desired->resetOcBeforeApply && desired_updates_curve_or_gpu_offset_state(desired) &&
         nvapi_read_curve() && nvapi_read_offsets()) {
         vf_floor_binding_update(&g_app.vfFloorBinding, g_app.curve, g_app.freqOffsets, VF_NUM_POINTS, 0);
         legacyHardware = *desired;
-        const int released = service_release_dropped_points(
+        released = service_release_dropped_points(
             g_serviceHasActiveDesired ? &g_serviceActiveDesired : nullptr, *desired, !replaceActiveIntent,
             g_app.curve, g_app.vfFloorBinding.floor, vf_curve_global_gpu_offset_supported(), &legacyHardware,
-            g_serviceCurveInDoubt ? g_app.freqOffsets : nullptr);
+            g_serviceCurveInDoubt ? g_app.freqOffsets : nullptr, g_app.vfMask, releasedPoints);
         curveDoubtSettled |= service_request_names_every_point(*desired);
         if (released) {
             debug_log("service apply: %d own curve point(s) the request leaves out are released on the GPU\n", released);
@@ -219,7 +221,8 @@ static bool service_apply_desired_settings(const DesiredSettings* desired, bool 
     const int outgoingOwnedFlattenCi = outgoingOwnedLock ? g_serviceActiveDesired.lockCi : -1;
     bool ok = apply_desired_settings_service(hardwareRequest, interactive,
         result, resultSize, &hardwareWriteAttempted, &backendSeverity,
-        scopedPlan.releasesCurveCeiling, outgoingOwnedFlatten, outgoingOwnedFlattenCi);
+        scopedPlan.releasesCurveCeiling, outgoingOwnedFlatten, outgoingOwnedFlattenCi,
+        released > 0 ? releasedPoints : nullptr);
     if (writeAttemptedOut) *writeAttemptedOut = hardwareWriteAttempted;
     if (!ok) g_serviceCurveInDoubt |= hardwareWriteAttempted;
     else if (g_serviceCurveInDoubt) {

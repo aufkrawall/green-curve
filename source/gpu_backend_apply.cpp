@@ -32,7 +32,8 @@
 
 static bool apply_desired_settings_service(const DesiredSettings* desired,
     bool interactive, char* result, size_t resultSize,
-    bool* hardwareWriteAttemptedOut, gc_u32* outcomeSeverityOut, bool releasesCurveCeiling, bool outgoingOwnedFlatten, int outgoingOwnedFlattenCi) {
+    bool* hardwareWriteAttemptedOut, gc_u32* outcomeSeverityOut, bool releasesCurveCeiling,
+    bool outgoingOwnedFlatten, int outgoingOwnedFlattenCi, const bool* releasedPoints) {
     if (hardwareWriteAttemptedOut) *hardwareWriteAttemptedOut = false;
     // Any early return below is a refusal or a failure, so ERROR is the correct
     // starting value: a caller that forgets to look at the bool still cannot
@@ -545,14 +546,25 @@ static bool apply_desired_settings_service(const DesiredSettings* desired,
     if (gpuOffsetValid && shouldApplyGpuOffset) {
         if (!apply_clear_positive_vf_before_scalar(desired, shouldApplyGpuOffset, targetGpuOffsetkHz, originalCurvePopulated, originalCurveOffsets, &currentAppliedGpuOffsetMHz, &currentActiveGpuOffsetExcludeLowCount, hardwareWriteAttemptedOut, &gpuApplied, result, resultSize)) return apply_recover_clock_failure(clockCeiling, result, result, resultSize);
         bool pointsLowered = false;
+        bool ownHoldMask[VF_NUM_POINTS] = {};
+        for (int ci = 0; ci < VF_NUM_POINTS; ++ci)
+            ownHoldMask[ci] = explicitCurveMask[ci] || desired->curvePointCaptured[ci] != 0;
         if (!apply_lower_points_before_named_rise(desired, lockedTailMask, clockCeiling.armed, &pointsLowered) ||
-            !apply_hold_own_points_before_rise(desired, lockedTailMask, explicitCurveMask, targetGpuOffsetkHz, clockCeiling.armed, &pointsLowered))
+            !apply_hold_own_points_before_rise(desired, lockedTailMask, ownHoldMask, hasLock, lockMode, lockMhz,
+                targetGpuOffsetkHz, clockCeiling.armed, &pointsLowered))
             return apply_recover_clock_failure(clockCeiling, "Curve points could not be taken down before the GPU offset", result, resultSize);
+        bool heldForCurveBatch[VF_NUM_POINTS] = {};
+        if (vf_curve_global_gpu_offset_supported()) {
+            for (int ci = 0; ci < VF_NUM_POINTS; ++ci)
+                heldForCurveBatch[ci] = lockedTailMask[ci] || explicitCurveMask[ci] ||
+                    desired_curve_point_present(desired, ci);
+        }
         set_last_apply_phase("apply: dedicated GPU offset write");
         if (desired_named_graphics_surface(*desired)
             ? nvapi_set_gpu_offset_precise_checked(desired_graphics_hz(*desired), desired_named_graphics_surface(*desired),
                 false, &scalarReview)
-            : nvapi_set_gpu_offset(targetGpuOffsetkHz)) {
+            : nvapi_set_gpu_offset(targetGpuOffsetkHz, false,
+                vf_curve_global_gpu_offset_supported() ? heldForCurveBatch : nullptr)) {
             successCount++;
             gpuApplied = true;
             wroteIncomingGpuScalar = true;
@@ -618,7 +630,7 @@ static bool apply_desired_settings_service(const DesiredSettings* desired,
     const bool authoringCurveWrite = curve_authoring_needs_exact_targets(desired);
     const bool authoringComposed = desired->authoring.graphicsPrecise
         ? desired->authoring.graphicsSurface == DESIRED_GRAPHICS_VF_COMPONENT
-        : gpuPolicyViaCurveBatch && offsetInVfTable;  // never in the curve and in the driver's control at once
+        : gpuOffsetValid && offsetInVfTable;  // match precheck route; never double-apply scalar and curve
     if (apply_legacy_scalar_replaces_curve_offsets(desired, hasCurveEdits, hasLock, haveNonZeroCurveOffsets)) outgoingOwnedFlattenCi = 0; bool curveRequest = userCurveRequest || gpuPolicyViaCurveBatch || authoringCurveWrite || (outgoingOwnedFlattenCi >= 0 && !desired->resetOcBeforeApply && desired->hasGpuOffset && !desired_named_graphics_surface(*desired));
     apply_format_curve_request_plan(desired, currentAppliedGpuOffsetMHz, gpuOffsetValid,
         shouldApplyGpuOffset, gpuPolicyViaCurveBatch, desiredActiveGpuOffsetExcludeLowCount,
@@ -684,7 +696,8 @@ static bool apply_desired_settings_service(const DesiredSettings* desired,
     if (!authoringCurveWrite && curveRequest) apply_release_own_floor_offsets(desired, originalCurvePopulated, originalCurveOffsets, targetCurveOffsets, targetCurveMask);
     bool exactCurveWrite = preserveCurveAcrossMem || authoringCurveWrite;
     for (int ci = 0; ci < VF_NUM_POINTS; ++ci) {
-        exactCurveWrite |= desired->curvePointCaptured[ci] != 0;
+        if (desired->curvePointCaptured[ci] && (!releasedPoints || !releasedPoints[ci]))
+            exactCurveWrite = true;
         if (preserveCurveAcrossMem && !(g_app.vfMask[ci / 8] & (1u << (ci % 8))) &&
             !desired_curve_point_present(desired, ci) && !lockedTailMask[ci]) targetCurveMask[ci] = false;
     }
@@ -1138,7 +1151,8 @@ static bool apply_desired_settings_service(const DesiredSettings* desired,
                 // Log if the curve request converged but the batch verification
                 // initially reported a mismatch (non-fatal).
                 if (curveRequestOk && !curveBatchOk) {
-                    curveRequestOk = apply_untargeted_points_hold(verifyDesired, targetCurveMask, targetCurveOffsets, curveVerifyDetail, sizeof(curveVerifyDetail));
+                    curveRequestOk = apply_untargeted_points_hold(verifyDesired, targetCurveMask, targetCurveOffsets,
+                        curveVerifyDetail, sizeof(curveVerifyDetail), hasLock ? lockedTailMask : nullptr);
                     if (curveRequestOk) debug_log("curve request matched live targets after offset verification mismatch\n");
                 }
                 // Check monotonicity after correction without raising the locked

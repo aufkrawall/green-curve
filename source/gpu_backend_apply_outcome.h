@@ -35,9 +35,10 @@ static int apply_note_uniform_offset_shortfall(int offsetMHz, char* summary, siz
 // A point without a clock of its own in the request is judged by its offset: its
 // clock says nothing, and an offset of earlier settings would stay unnoticed.
 static bool apply_untargeted_points_hold(const DesiredSettings& verified, const bool* mask,
-    const int* targetKHz, char* why, size_t whySize) {
+    const int* targetKHz, char* why, size_t whySize, const bool* lockedTailMask = nullptr) {
     for (int ci = 0; ci < VF_NUM_POINTS; ++ci) {
-        if (!mask[ci] || g_app.curve[ci].freq_kHz == 0 || desired_curve_point_present(&verified, ci) ||
+        if (!mask[ci] || (lockedTailMask && lockedTailMask[ci]) ||
+            g_app.curve[ci].freq_kHz == 0 || desired_curve_point_present(&verified, ci) ||
             abs(g_app.freqOffsets[ci] - targetKHz[ci]) <= 1000 ||
             vf_offset_zero_readback_is_benign(targetKHz[ci], g_app.freqOffsets[ci], g_app.curve[ci].freq_kHz,
                 VF_PLACEHOLDER_MAX_FREQ_MHz * 1000u)) continue;

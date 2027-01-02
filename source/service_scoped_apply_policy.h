@@ -420,7 +420,8 @@ static inline bool service_request_names_every_point(const DesiredSettings& requ
 // names, so for a request that replaces everything each one found counts as owned.
 static inline int service_release_dropped_points(const DesiredSettings* active, const DesiredSettings& request,
     bool keepsActiveOffset, const VFCurvePoint* curve, const VfFloorTopology& floor,
-    bool uniformGpuOffsetInVf, DesiredSettings* hardware, const int* offsetsInDoubtKHz = nullptr) {
+    bool uniformGpuOffsetInVf, DesiredSettings* hardware, const int* offsetsInDoubtKHz = nullptr,
+    const unsigned char* vfMask = nullptr, bool* releasedMaskOut = nullptr) {
     const bool unscoped = request.applicationScope == DESIRED_SCOPE_LEGACY;
     // So does one for a GPU offset: it names what every point it does not list carries.
     const bool namesOffset = offsetsInDoubtKHz && request.hasGpuOffset;
@@ -446,11 +447,13 @@ static inline int service_release_dropped_points(const DesiredSettings* active, 
         const bool was = (active && unscoped && (desired_curve_point_present(active, ci) || ownTail)) ||
             (offsetsInDoubtKHz && offsetsInDoubtKHz[ci] != 0);
         if (!was || desired_curve_point_present(&request, ci) || request.curvePointCaptured[ci] ||
-            vf_point_target_status(floor, curve, ci) != VF_POINT_TARGET_OK) continue;
+            vf_point_target_status(floor, curve, ci) != VF_POINT_TARGET_OK ||
+            (vfMask && !(vfMask[ci / 8] & (1u << (ci % 8))))) continue;
         if (request.hasLock && request.lockMode != LOCK_MODE_NONE && ci >= request.lockCi) continue;
         hardware->curvePointCaptured[ci] = 1;
         hardware->curvePointCapturedOffsetHz[ci] =
             service_scoped_point_owned(next, ci, pointOrdinal, viaVf) ? desired_graphics_hz(next) : 0;
+        if (releasedMaskOut) releasedMaskOut[ci] = true;
         ++released;
     }
     return released;

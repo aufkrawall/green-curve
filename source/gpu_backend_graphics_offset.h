@@ -147,7 +147,7 @@ static bool nvapi_lower_raised_points(const bool* only, bool* wrote) {
 // clocks.  One that cannot be read counts as if it did.
 static bool nvapi_offset_rises_to(int targetMHz, gc_u32 surfaces) {
     if (!vf_curve_global_gpu_offset_supported() &&
-        (g_app.gpuOffsetUncertainSurface || g_app.gpuClockOffsetkHz < targetMHz * 1000)) return true;
+        (!g_app.readback.gpuOffset || g_app.gpuOffsetUncertainSurface || g_app.gpuClockOffsetkHz < targetMHz * 1000)) return true;
     const gc_u32 named[] = {(gc_u32)CLOCK_OFFSET_SURFACE_P0, (gc_u32)CLOCK_OFFSET_SURFACE_GLOBAL};
     for (gc_u32 surface : named) {
         if (!(surfaces & graphics_scalar_recovery_bit(surface))) continue;
