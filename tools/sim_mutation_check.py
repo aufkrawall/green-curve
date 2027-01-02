@@ -174,7 +174,7 @@ def run_self_tests():
 
 def run_bounded(cmd, cwd, env, timeout_s):
     try:
-        r = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout_s)
+        r = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, errors="replace", timeout=timeout_s)
         return r.returncode, r.stdout, r.stderr, False
     except subprocess.TimeoutExpired:
         return 0, "", f"timed out after {timeout_s}s", True

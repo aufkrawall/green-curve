@@ -270,7 +270,8 @@ enum ServicePipeCloseWait {
 // succeeded unknown.  The client closes its end once it has the response, so wait
 // for that within one deadline.  What is still unread of its request is thrown away
 // on the way: seeing it says nothing about the response.
-static ServicePipeCloseWait service_pipe_wait_for_client_close(HANDLE pipe, DWORD timeoutMs) {
+static ServicePipeCloseWait service_pipe_wait_for_client_close(HANDLE pipe, DWORD timeoutMs,
+    HANDLE stopEvent = nullptr) {
     enum { CHUNK_BYTES = 1024, MAX_CHUNKS = 16 };  // the largest request fits twice
     unsigned char scratch[CHUNK_BYTES];
     const ULONGLONG startMs = GetTickCount64();
@@ -278,6 +279,8 @@ static ServicePipeCloseWait service_pipe_wait_for_client_close(HANDLE pipe, DWOR
     ov.hEvent = CreateEventA(nullptr, TRUE, FALSE, nullptr);
     if (!ov.hEvent) return SERVICE_PIPE_CLIENT_LINGERED;
     ServicePipeCloseWait result = SERVICE_PIPE_CLIENT_KEPT_SENDING;
+    HANDLE waits[2] = { ov.hEvent, stopEvent };
+    const DWORD waitCount = stopEvent ? 2u : 1u;
     for (int chunk = 0; chunk < MAX_CHUNKS; ++chunk) {
         const ULONGLONG spentMs = GetTickCount64() - startMs;
         const DWORD remainingMs = spentMs >= timeoutMs ? 0 : timeoutMs - (DWORD)spentMs;
@@ -289,7 +292,8 @@ static ServicePipeCloseWait service_pipe_wait_for_client_close(HANDLE pipe, DWOR
             break;
         }
         DWORD transferred = 0;
-        if (WaitForSingleObject(ov.hEvent, remainingMs) != WAIT_OBJECT_0) {
+        const DWORD waited = WaitForMultipleObjects(waitCount, waits, FALSE, remainingMs);
+        if (waited != WAIT_OBJECT_0) {
             CancelIoEx(pipe, &ov);
             GetOverlappedResult(pipe, &ov, &transferred, TRUE);
             result = SERVICE_PIPE_CLIENT_LINGERED;

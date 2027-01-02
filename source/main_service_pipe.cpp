@@ -358,7 +358,7 @@ static void service_execute_checked_request(ServiceRequest* request,
 
 // False when the client did not close its connection in time (or kept sending).
 static bool service_pipe_await_response_read(HANDLE pipe, DWORD timeoutMs, const char* what) {
-    const ServicePipeCloseWait wait = service_pipe_wait_for_client_close(pipe, timeoutMs);
+    const ServicePipeCloseWait wait = service_pipe_wait_for_client_close(pipe, timeoutMs, g_serviceStopEvent);
     if (wait != SERVICE_PIPE_CLIENT_CLOSED)
         debug_log("service_pipe_server: client %s after the %s (budget %lu ms)\n",
             wait == SERVICE_PIPE_CLIENT_LINGERED ? "kept its connection open" : "kept sending",
@@ -414,7 +414,8 @@ static bool service_finish_admitted_connection(HANDLE pipe,
             pipeErr[0] ? pipeErr : "unknown");
         outcome = SERVICE_IPC_CONNECTION_TRANSPORT_FAULT;
     } else {
-        (void)service_pipe_await_response_read(pipe, SERVICE_PIPE_SERVER_IO_TIMEOUT_MS, "response");
+        outcome = service_ipc_outcome_after_response(outcome,
+            service_pipe_await_response_read(pipe, SERVICE_PIPE_SERVER_IO_TIMEOUT_MS, "response"));
     }
     service_admission_charge(caller->throttleKey, requestClass,
         service_ipc_connection_cost_tokens(outcome));

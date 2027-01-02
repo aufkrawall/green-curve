@@ -143,12 +143,15 @@ static inline void linux_gpu_controller_init(LinuxGpuController* ctl) {
 
 static inline gc_u32 linux_daemon_owned_domains_mask(const LinuxGpuController& ctl) {
     if (!ctl.hasActiveDesired) {
-        return (gc_u32)(SERVICE_MUTATION_DOMAIN_GPU_OFFSET |
-                        SERVICE_MUTATION_DOMAIN_MEM_OFFSET |
-                        SERVICE_MUTATION_DOMAIN_POWER |
-                        SERVICE_MUTATION_DOMAIN_VF_CURVE |
-                        SERVICE_MUTATION_DOMAIN_LOCK |
-                        SERVICE_MUTATION_DOMAIN_FAN);
+        gc_u32 mask = (gc_u32)(SERVICE_MUTATION_DOMAIN_GPU_OFFSET |
+                               SERVICE_MUTATION_DOMAIN_MEM_OFFSET |
+                               SERVICE_MUTATION_DOMAIN_POWER |
+                               SERVICE_MUTATION_DOMAIN_VF_CURVE |
+                               SERVICE_MUTATION_DOMAIN_LOCK |
+                               SERVICE_MUTATION_DOMAIN_FAN);
+        if (ctl.gpu.health.availableMutationDomains != 0)
+            mask &= ctl.gpu.health.availableMutationDomains;
+        return mask;
     }
     return service_desired_mutation_domains(&ctl.activeDesired) |
            (ctl.activeDesired.hasGpuOffset ? (gc_u32)SERVICE_MUTATION_DOMAIN_GPU_OFFSET : 0u);

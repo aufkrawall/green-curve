@@ -10,14 +10,17 @@
 
 static inline bool daemon_fan_ownership_can_release_on_apply(const LinuxGpuController& ctl,
     const DesiredSettings* requested, const DesiredSettings* committed,
-    const LinuxHardwareSnapshot* before, char* err, size_t errSize) {
+    const LinuxHardwareSnapshot* before, char* err, size_t errSize,
+    const DesiredSettings* hardware = nullptr) {
     if (!ctl.fanOwnershipMarkerCommitted) return true;
     const gc_u32 scope = requested ? desired_application_scope_kind(requested->applicationScope)
                                    : (gc_u32)DESIRED_SCOPE_LEGACY;
+    const bool keepsHold = linux_daemon_fan_in_emergency_hold(ctl) &&
+        !(hardware ? hardware->hasFan : (requested && requested->hasFan));
     const bool releasesFan =
         (requested && requested->hasFan &&
          (requested->fanMode == FAN_MODE_AUTO || scope == DESIRED_SCOPE_EXPLICIT_RELEASE)) ||
-        (scope == DESIRED_SCOPE_REPLACE_PROFILE && committed && !committed->hasFan);
+        (!keepsHold && scope == DESIRED_SCOPE_REPLACE_PROFILE && committed && !committed->hasFan);
     if (!releasesFan) return true;
     const unsigned int requiredFans =
         ctl.gpu.ownedFanCount > ctl.fanOwnershipRecord.ownedFanCount

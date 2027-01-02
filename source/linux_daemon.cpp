@@ -298,7 +298,7 @@ static void handle_request(LinuxGpuController& ctl, const ServiceRequest* wireRe
             if (!capture_uncertain_record(ctl, wasUncertain, &uncertainRecord, &capturedUncertain, stateErr, sizeof(stateErr)) ||
                 !daemon_fan_ownership_allows_selected_write(ctl, stateErr, sizeof(stateErr)) ||
                 !linux_backend_capture_apply_snapshot(&ctl.gpu, &d, &before, stateErr, sizeof(stateErr), effectivePrevious, &committedDesired) ||
-                !daemon_fan_ownership_can_release_on_apply(ctl, &d, &committedDesired, &before, stateErr, sizeof(stateErr)) ||
+                !daemon_fan_ownership_can_release_on_apply(ctl, &d, &committedDesired, &before, stateErr, sizeof(stateErr), &hardware) ||
                 !daemon_fan_ownership_ensure_before_write(ctl, &committedDesired, stateErr, sizeof(stateErr), learnedUuid, before.fanCountReported ? before.fanCount : 0u) ||
                 !daemon_boot_end_note_write(ctl, "explicit apply", stateErr, sizeof(stateErr)) ||
                 !store_daemon_record(ctl, LINUX_DAEMON_RECORD_PREPARED, &ctl.gpu.selectedGpu, &committedDesired,

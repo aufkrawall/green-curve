@@ -33,48 +33,47 @@ Safer recovery after a failed Apply, sleep or a crash.
 
 ### New
 
-- **Critical temperature:** a warning appears when the GPU overheats under your own fan setting.
-- **Auxiliary clocks:** the Windows dialog shows SYS and VIDEO offsets.
+- **Critical temperature:** warns on overheating under your own fan setting.
+- **Auxiliary clocks:** Windows shows SYS and VIDEO offsets.
 
 ### Improved
 
-- **Several windows or users:** a draft follows settings changed elsewhere.
-- **Settings lost in sleep:** what could not be restored is named.
-- **GPU offset:** the message says when the driver delivered less.
-- **Config file:** the Windows service keeps its records out of your `config.ini`.
-- **Diagnostics:** logs say what a read waited for, crash notes keep the last log lines, and Linux `--status` tells why restore is paused.
+- **Several windows or users:** drafts follow changes made elsewhere.
+- **Sleep recovery:** lists settings that could not be restored.
+- **GPU offset:** reports when the driver delivered less.
+- **Config file:** Windows service records stay out of `config.ini`.
+- **Diagnostics:** logs read waits, keeps final lines in crash notes, and `--status` explains paused restores.
 
 ### Fixed
 
-- **Fan after a failed Apply:** the driver gets it back; only if it refuses, the fan stays at 100% until you choose otherwise.
-- **Linux fan curve:** it no longer freezes after an incomplete resume.
-- **Windows fan control:** checks respect hysteresis, and 1-2% changes apply.
-- **Windows resume from sleep:** power limits and GPU offsets, small ones too, really return.
-- **Offsets, curve points and locks:** switching settings no longer stacks or leaves any behind.
-- **Brief overshoots:** changes no longer lift points above both the old and new curve.
-- **Curves with many points:** Apply no longer fails over points that already fit.
+- **Fan holds:** returns fans to the driver, keeps 100% across unrelated Applies and automatic restores, and catches missing fans.
+- **Linux fan curve:** no longer freezes after an incomplete resume.
+- **Windows fans:** respects hysteresis, applies 1-2% steps, and confirms 100% to exit a hold.
+- **Windows resume:** restores power limits and small offsets, waits for the curve, and avoids stale reads.
+- **Offsets and curves:** prevents stacking, leftovers, overshoots, and false rollbacks on verified flat tails and released points.
+- **Many-point curves:** Apply no longer fails over points that already fit.
 - **Windows hard lock:** unrelated changes no longer release it.
-- **Lost driver writes:** dropped curve writes are repeated, not reported as success.
-- **GPUs without a clock limit:** Apply and Reset work, and a failed lock no longer blocks the memory offset.
-- **Windows display:** the temperature updates with a fixed fan, the fan curve window stays on screen, and the whole curve is editable after switching GPUs.
-- **Windows profiles:** Save stores what is shown, fixed-fan slots load, and large files or ones without a final line break stay intact.
-- **Unreachable profiles:** refused before anything changes.
-- **Windows service:** a stuck driver call no longer stops it, and it recognizes every Windows restart.
-- **Linux after a failed write:** unconfirmed settings are not reapplied at the next start.
-- **Linux TUI and setup:** broken input cannot trigger Apply; uninstall removes all units.
-- **Linux multi-GPU:** saved settings stay with their GPU.
+- **Lost writes:** repeats dropped curve writes instead of reporting success.
+- **No clock limit:** Apply and Reset work; failed locks stop blocking memory, and refused Linux limits stay tracked.
+- **Windows display:** updates fixed-fan temperature, keeps dialogs on screen, and fixes GPU-switch edits.
+- **Windows profiles:** Save stores what is shown, loads fixed-fan slots, and keeps large or newline-free files intact.
+- **Unreachable profiles:** refused before changing anything.
+- **Windows service:** stuck driver calls stop hanging, lingering clients stop delaying shutdown, and restarts are detected.
+- **Linux daemon and TUI:** tracks unconfirmed settings, rolls back early curve writes, keeps draft scopes valid, and clears replaced offsets.
+- **Linux edge cases:** prevents hidden re-applies, handles power-less laptops, and fixes bad input and uninstall.
+- **Multi-GPU:** keeps saved settings and hold reconciliation bound to the matching adapter and UUID.
 
 ### Changed
 
-- **Automatic restore after an unexpected shutdown:** settings wait for your next Apply.
+- **After an unexpected shutdown:** settings wait for your next Apply.
 
 ### Security
 
-- **Windows service and installer:** hardened the app connection, temporary folders and relaunch after an update.
+- **Windows service and installer:** hardened connections, temporary folders and update relaunches.
 
 ### Compatibility notes
 
-- Linux setup needs `flock`. Update the app and its service or daemon together.
+- Linux setup needs `flock`. Update app and service/daemon together.
 
 ## 0.34.0
 

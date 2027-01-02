@@ -376,6 +376,12 @@ static void daemon_enter_uncertain_state(LinuxGpuController& ctl, const char* re
         dlog("daemon state: manual fan intent dropped with the uncertain state (mode=%d)\n",
              (int)ctl.activeDesired.fanMode);
         fan_intent_strip(&ctl.activeDesired);
+        if (!service_scoped_has_owned_intent(ctl.activeDesired)) {
+            ctl.hasActiveDesired = false;
+            ctl.activeTarget = {};
+            ctl.activeTargetRole = GPU_LOCATION_ROLE_REQUIRED;
+            ctl.activeTargetUuid = {};
+        }
     }
 }
 

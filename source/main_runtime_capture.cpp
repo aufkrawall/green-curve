@@ -212,7 +212,11 @@ static GuiEditorCurrentScalars gui_editor_current_scalars(const DesiredSettings&
     c.xbarMsvddProjected = g_app.guiXbarMsvddOffsetFromProfileLoad;
     c.sysClkProjected = g_app.guiSysClkOffsetFromProfileLoad;
     c.videoClkProjected = g_app.guiVideoClkOffsetFromProfileLoad;
-    c.fanChanged = editor.hasFan && !fan_setting_matches_current(editor.fanMode, editor.fanPercent, &editor.fanCurve);
+    const bool fanChoiceConfirmsHold = g_app.guiFanChoice.chosen &&
+        g_app.guiFanChoice.holdSerial != 0 &&
+        fan_recovery_hold_published(g_app.serviceFanFault);
+    c.fanChanged = editor.hasFan && (fanChoiceConfirmsHold ||
+        !fan_setting_matches_current(editor.fanMode, editor.fanPercent, &editor.fanCurve));
     return c;
 }
 
