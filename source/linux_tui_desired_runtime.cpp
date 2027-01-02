@@ -56,6 +56,12 @@ void desired_from_live_response(const ServiceResponse& response,
         // Shown as active, a missing setting would come back unseen with any other edit.
         const gc_u32 lost = tui_domains_not_in_force(response);
         *desired = intent_in_force(response.desired, lost);
+        // Never keep UPDATE_INCLUDED after stripping lost graphics intent, or a
+        // later Power/Mem edit would merge back the hidden curve points and lock.
+        if ((lost & UNVERIFIED_GRAPHICS_DOMAINS) != 0 &&
+            desired_application_scope_kind(desired->applicationScope) == DESIRED_SCOPE_UPDATE_INCLUDED) {
+            desired->applicationScope = DESIRED_SCOPE_REPLACE_PROFILE;
+        }
         desired_from_controls(response.controlState, lost, desired);
     } else {
         initialize_desired_settings_defaults(desired);

@@ -20,6 +20,8 @@
 #include <string.h>
 
 #include "gpu_core.h"
+#include "desired_authoring_intent.h"
+#include "desired_curve_intent.h"
 #include "desired_settings_ui_policy.h"
 
 enum TuiDraftGroup : unsigned int {
@@ -161,6 +163,14 @@ static inline TuiDraftRebase tui_draft_rebase(const DesiredSettings& before,
     if ((result.conflicts & TUI_DRAFT_GROUP_GRAPHICS) == 0 &&
         draft->applicationScope == before.applicationScope)
         draft->applicationScope = after.applicationScope;
+    // Never leave precise scalar flags, captured points, or authoring fields
+    // under DESIRED_SCOPE_LEGACY (service_protocol_validation.h rejects that).
+    if (draft->applicationScope == DESIRED_SCOPE_LEGACY &&
+        (draft->memOffsetPrecise || draft->powerLimitRatio ||
+         !desired_authoring_is_zero(draft->authoring) ||
+         desired_curve_captured_any(draft))) {
+        draft->applicationScope = DESIRED_SCOPE_UPDATE_INCLUDED;
+    }
     return result;
 }
 

@@ -75,6 +75,15 @@ void apply_to_gpu(TuiState* state) {
         linux_debug_logf("tui-apply: unconfirmed graphics settings (0x%x); %s",
                          (unsigned)state->service.state.unverifiedDomains,
                          canReset ? "rebuilding from stock" : "no baseline reset on this GPU, applying over them");
+    } else if (!state->loadedProfile &&
+               desired_application_scope_kind(normalized.applicationScope) == DESIRED_SCOPE_UPDATE_INCLUDED &&
+               (state->service.state.unverifiedDomains & SERVICE_MUTATION_DOMAIN_VF_CURVE) != 0 &&
+               (service_desired_mutation_domains(&normalized) & graphics) != 0) {
+        // unverified_after_apply() preserves VF_CURVE uncertainty on
+        // UPDATE_INCLUDED; promote a full editor graphics Apply to replacement.
+        normalized.applicationScope = DESIRED_SCOPE_REPLACE_PROFILE;
+        linux_debug_logf("tui-apply: unconfirmed VF curve (0x%x); promoting editor Apply to REPLACE_PROFILE",
+                         (unsigned)state->service.state.unverifiedDomains);
     }
     const bool fanHeld = fan_recovery_prepare_request(state->fanChoice,
         state->service.snapshot.fanFault, &normalized);

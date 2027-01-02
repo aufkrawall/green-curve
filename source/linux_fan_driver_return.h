@@ -51,17 +51,28 @@ static bool daemon_record_fan_returned(LinuxGpuController& ctl, const DesiredSet
 static bool daemon_fan_reconcile_driver_auto(LinuxGpuController& ctl, const char* why) {
     const gc_u32 fanBit = SERVICE_MUTATION_DOMAIN_FAN;
     if (!linux_daemon_fan_in_emergency_hold(ctl) || !ctl.gpuReady ||
+        !ctl.gpu.writeIdentityResolved ||
         !linux_backend_fans_are_auto(&ctl.gpu)) return false;
+    const LinuxGpuUuid* seen = linux_backend_selected_uuid(&ctl.gpu);
+    if (ctl.hasActiveDesired) {
+        if (!linux_gpu_identity_matches(&ctl.activeTarget, &ctl.gpu.selectedGpu) ||
+            (seen && !linux_gpu_uuid_compatible(&ctl.activeTargetUuid, seen))) return false;
+    } else if (ctl.fanOwnershipRecord.targetGpu.valid) {
+        if (!linux_gpu_identity_matches(&ctl.fanOwnershipRecord.targetGpu, &ctl.gpu.selectedGpu) ||
+            (seen && !linux_gpu_uuid_compatible(&ctl.fanOwnershipRecord.targetUuid, seen))) return false;
+    }
     // The setting that stopped with the failure must not start again by itself.
     DesiredSettings kept = ctl.activeDesired;
     const bool stripped = ctl.hasActiveDesired && daemon_desired_takes_manual_fan(&kept);
     if (stripped) fan_intent_strip(&kept);
-    // Not recorded: the hold stays, and the next Apply or resume tries again.
-    if (ctl.stateUncertain && !daemon_record_fan_returned(ctl, kept, !(ctl.uncertainDomains & ~fanBit))) return false;
+    // Retire the ownership marker before settling/removing active.bin so a
+    // failed retirement never leaves active.bin cleared while the hold stays.
     if (ctl.fanOwnershipMarkerCommitted) {
         daemon_fan_ownership_retire(ctl, why);
         if (ctl.fanOwnershipMarkerCommitted) return false;  // another GPU's fan, or not removable
     }
+    // Not recorded: the hold stays, and the next Apply or resume tries again.
+    if (ctl.stateUncertain && !daemon_record_fan_returned(ctl, kept, !(ctl.uncertainDomains & ~fanBit))) return false;
     ctl.fanRecoveryHold = false;
     linux_daemon_clear_stale_handback_fault(ctl);
     const gc_u32 before = linux_daemon_unverified_domains(ctl);
