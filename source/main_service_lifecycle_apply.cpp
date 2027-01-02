@@ -591,6 +591,12 @@ static void service_lifecycle_attempt_standby_restore() {
 
     DWORD lockoutReason = SERVICE_AUTO_RESTORE_LOCKOUT_NONE;
     if (service_auto_restore_is_locked_out(&lockoutReason)) {
+        lock_service_runtime_as("standby restore paused");
+        if (!service_update_install_release_and_block()) {
+            if (g_serviceHasActiveDesired && !service_unverified_domains_locked())
+                service_mark_settings_not_in_force("resume while automatic restore is paused");
+            unlock_service_runtime();
+        }
         EnterCriticalSection(&g_appLock);
         ServiceLifecycleEvent event = {};
         event.type = SERVICE_LIFECYCLE_EVENT_LOCKOUT;
@@ -604,6 +610,8 @@ static void service_lifecycle_attempt_standby_restore() {
     if (service_update_install_release_and_block()) return;
     lockoutReason = SERVICE_AUTO_RESTORE_LOCKOUT_NONE;
     if (service_auto_restore_is_locked_out(&lockoutReason)) {
+        if (g_serviceHasActiveDesired && !service_unverified_domains_locked())
+            service_mark_settings_not_in_force("resume while automatic restore is paused");
         unlock_service_runtime();
         EnterCriticalSection(&g_appLock);
         ServiceLifecycleEvent event = {};

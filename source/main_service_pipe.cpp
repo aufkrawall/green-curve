@@ -414,8 +414,7 @@ static bool service_finish_admitted_connection(HANDLE pipe,
             pipeErr[0] ? pipeErr : "unknown");
         outcome = SERVICE_IPC_CONNECTION_TRANSPORT_FAULT;
     } else {
-        outcome = service_ipc_outcome_after_response(outcome,
-            service_pipe_await_response_read(pipe, SERVICE_PIPE_SERVER_IO_TIMEOUT_MS, "response"));
+        (void)service_pipe_await_response_read(pipe, SERVICE_PIPE_SERVER_IO_TIMEOUT_MS, "response");
     }
     service_admission_charge(caller->throttleKey, requestClass,
         service_ipc_connection_cost_tokens(outcome));

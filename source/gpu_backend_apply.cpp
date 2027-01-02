@@ -937,7 +937,9 @@ static bool apply_desired_settings_service(const DesiredSettings* desired,
                     lockMode, lockCi, detailOut, detailOutSize);
                 return apply_verify_curve_targets(&verifyDesired, explicitCurveMask, targetCurveOffsets,
                     curveRequest, gpuPolicyViaCurveBatch, hasLock, lockMode, lockedTailMask, lockMhz,
-                    detailOut, detailOutSize, (desired->resetOcBeforeApply && !wroteIncomingGpuScalar) ? originalCurveFreqkHz : nullptr, (!userCurveRequest && !gpuPolicyViaCurveBatch && curveRequest) ? targetCurveMask : nullptr);
+                    detailOut, detailOutSize, (desired->resetOcBeforeApply && !wroteIncomingGpuScalar) ? originalCurveFreqkHz : nullptr,
+                    (!userCurveRequest && !gpuPolicyViaCurveBatch && curveRequest) ? targetCurveMask : nullptr,
+                    releasedPoints);
             };
             // The correction loop, the post-correction monotonic check and the
             // boost tallies all read the request through this one struct.

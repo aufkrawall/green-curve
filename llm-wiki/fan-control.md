@@ -48,7 +48,11 @@
   `service_ownership_handback_run_locked()` always invokes `nvml_emergency_fan_handback()` instead
   of gating on `g_app.fanSupported`, and `ServiceOwnershipMarker` v3 (232 B, still decoding v1/v2)
   persists `ownedFanCount` so undercounted multi-fan cards pass `coolEveryFan = true` and return
-  `PARTIAL`. In `fan_emergency_handback_execute_ex2()`, `coolEveryFan` suppresses `VERIFIED_AUTO`
+  `PARTIAL`. If `getNumFans` returns `NOT_SUPPORTED`/`FUNCTION_NOT_FOUND` with no owned or known
+  fans, handback reports `ABSENT`; if `getNumFans` fails with `ownedFloor > 0`, it falls back to
+  `ownedFloor` (`12930`, `12931`). A resume while auto-restore is paused marks pre-sleep settings
+  not-in-force, re-reads controls, and reconciles a held fan if sleep returned it to Auto. In
+  `fan_emergency_handback_execute_ex2()`, `coolEveryFan` suppresses `VERIFIED_AUTO`
   classification so visible Auto fans still take the bounded emergency retry.
 - **Choosing the duty a held fan already runs at is a choice.** It changes no value, so
   both editors keep it apart from the values: the TUI across its refresh, the window across

@@ -25,7 +25,8 @@ A driver can set a limit and still report an error, so a refusal is followed by 
     and `nvapi_set_gpu_offset()` receives `heldForCurveBatch` on global-VF backends to prevent
     transient overshoots on own/tail points.
   - `service_release_dropped_points()` filters by `vfMask` and marks `releasedPoints` so
-    auto-released legacy/in-doubt points do not force `exactCurveWrite`.
+    auto-released legacy/in-doubt points neither force `exactCurveWrite` nor fail exact-Hz
+    verification in `apply_verify_curve_targets()` (checked with kHz/placeholder tolerance).
   - Post-scalar `authoringComposed` matches precheck `offsetInVfTable` (when `gpuOffsetValid`).
   - `nvapi_offset_rises_to()` treats unreadable scalar readback as rising, and
     `apply_hold_own_points_before_rise()` uses resolved lock targets, includes captured points,

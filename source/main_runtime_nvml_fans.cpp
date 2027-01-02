@@ -304,6 +304,20 @@ static bool nvml_emergency_fan_handback(FanEmergencyHandbackReport* reportOut,
                 count = g_app.fanCount;
                 debug_log("nvml_emergency_fan_handback: fan count query failed (%s); falling back to cached count=%u\n",
                     nvml_err_name(countRc), count);
+            } else if (ownedFloor > 0) {
+                count = ownedFloor <= MAX_GPU_FANS ? ownedFloor : MAX_GPU_FANS;
+                debug_log("nvml_emergency_fan_handback: fan count query failed (%s); falling back to ownedFanCount=%u\n",
+                    nvml_err_name(countRc), count);
+            } else if (!g_app.fanSupported &&
+                       (countRc == NVML_ERROR_NOT_SUPPORTED ||
+                        countRc == NVML_ERROR_FUNCTION_NOT_FOUND)) {
+                empty.outcome = FAN_HANDBACK_OUTCOME_ABSENT;
+                set_message(empty.summary, sizeof(empty.summary), "no controllable fans");
+                if (reportOut) *reportOut = empty;
+                set_message(detail, detailSize, "%s", empty.summary);
+                debug_log("nvml_emergency_fan_handback: fan count API returned %s with no owned/known fans; treating as fanless\n",
+                    nvml_err_name(countRc));
+                return true;
             } else {
                 empty.outcome = FAN_HANDBACK_OUTCOME_FAILED;
                 set_message(empty.summary, sizeof(empty.summary),

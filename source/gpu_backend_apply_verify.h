@@ -16,7 +16,7 @@ static bool apply_verify_curve_targets(const DesiredSettings* desired,
     bool curveRequest, bool selective, bool hasLock,
     LockMode mode, const bool* tailMask, unsigned int lockMHz,
     char* detail, size_t detailSize, const int* stockBaseKHz = nullptr,
-    const bool* cleanupMask = nullptr) {
+    const bool* cleanupMask = nullptr, const bool* releasedPoints = nullptr) {
     if (!curveRequest) return true;
     // A point the request marks offset-derived carries offset intent, not
     // absolute intent, whatever routing this apply uses for the offset itself.
@@ -34,7 +34,7 @@ static bool apply_verify_curve_targets(const DesiredSettings* desired,
             return false;
         }
         sawPoint = true;
-        if (desired->curvePointCaptured[ci]) {
+        if (desired->curvePointCaptured[ci] && (!releasedPoints || !releasedPoints[ci])) {
             long long expected = 0;
             if (!desired_curve_point_offset_hz(desired, ci, 0, 0, &expected) ||
                 !g_app.vfOffsetsHzValid || g_app.freqOffsetsHz[ci] != expected) {
@@ -42,6 +42,21 @@ static bool apply_verify_curve_targets(const DesiredSettings* desired,
                     "Captured VF point %d did not retain its requested programmed offset", ci);
                 debug_log("curve captured verification failed: ci=%d actual=%lld target=%lld Hz valid=%d\n",
                     ci, g_app.freqOffsetsHz[ci], expected, g_app.vfOffsetsHzValid ? 1 : 0);
+                return false;
+            }
+            continue;
+        }
+        if (releasedPoints && releasedPoints[ci]) {
+            const int expected = targetOffsets[ci];
+            const int actual = g_app.freqOffsets[ci];
+            if (abs(actual - expected) > 12000 &&
+                !vf_offset_zero_readback_is_benign(expected, actual, g_app.curve[ci].freq_kHz,
+                    VF_PLACEHOLDER_MAX_FREQ_MHz * 1000u)) {
+                set_message(detail, detailSize,
+                    "Released VF point %d kept an offset of %d kHz instead of %d kHz",
+                    ci, actual, expected);
+                debug_log("curve released verification failed: ci=%d actual=%d target=%d kHz\n",
+                    ci, actual, expected);
                 return false;
             }
             continue;

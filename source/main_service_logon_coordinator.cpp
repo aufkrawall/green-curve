@@ -87,6 +87,31 @@ static void service_lifecycle_process_wake(bool lifecycleWake, bool configReadin
             (unsigned long)inbox.resumeDiagnosticEventType,
             inbox.resumeDiagnosticWake ? 1 : 0,
             inbox.resumeDiagnosticCoalesced ? 1 : 0);
+        // When automatic restore is paused (locked out), standby restore exits
+        // early before marking pre-sleep settings as lost or checking whether
+        // sleep returned a held fan to driver Auto.
+        lock_service_runtime();
+        if (!service_update_install_release_and_block()) {
+            if (g_serviceHasActiveDesired) {
+                EnterCriticalSection(&g_appLock);
+                const bool restorePaused = g_serviceLifecycleState.lockedOut;
+                LeaveCriticalSection(&g_appLock);
+                DWORD pauseReason = SERVICE_AUTO_RESTORE_LOCKOUT_NONE;
+                if (restorePaused || service_auto_restore_is_locked_out(&pauseReason)) {
+                    service_mark_settings_not_in_force("resume while automatic restore is paused");
+                    char detail[256] = {};
+                    if (hardware_initialize(detail, sizeof(detail)) && !g_app.deviceRemoved) {
+                        const bool targetOk = !g_serviceActiveDesiredGpu.valid ||
+                            service_select_restart_reapply_gpu(&g_serviceActiveDesiredGpu, detail, sizeof(detail));
+                        if (targetOk) {
+                            (void)service_read_controls_after_loss("resume (paused)");
+                            service_fan_hold_reconcile_locked("resume (paused)", true, true);
+                        }
+                    }
+                }
+            }
+            unlock_service_runtime();
+        }
     }
 
     if (inbox.logoffPending &&

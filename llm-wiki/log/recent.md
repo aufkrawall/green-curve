@@ -5,6 +5,24 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2027-01-02: PR #25 follow-up fixes (3 blockers from CI/review on `fcaec7c`)
+
+- **Windows resume under lockout:** `inbox.resumeDiagnosticPending`
+  (`source/main_service_logon_coordinator.cpp`) and lockout early exits in
+  `service_lifecycle_attempt_standby_restore()` now call
+  `service_mark_settings_not_in_force()`, re-read controls, and reconcile a held fan on
+  resume even when automatic restore is paused; `tests/integrated_sim_fuzz.cpp` keeps
+  `model.lockedOut` latched across explicit non-fan Applies while `heldByFailure` is true.
+- **Windows fanless handback & owned-count fallback:** `nvml_emergency_fan_handback()`
+  (`source/main_runtime_nvml_fans.cpp`) returns `ABSENT` when `getNumFans` answers
+  `NOT_SUPPORTED`/`FUNCTION_NOT_FOUND` with no owned/known fans, and falls back to
+  `ownedFloor` when `getNumFans` fails in a freshly restarted process (`12930`, `12931`).
+- **Windows released-point verification:** `apply_verify_curve_targets()`
+  (`source/gpu_backend_apply_verify.h`) accepts `releasedPoints` and checks them with
+  kHz/placeholder tolerance instead of exact-Hz captured equality.
+- **Pipe note:** reverted the no-op `service_ipc_outcome_after_response()` call on admitted
+  connections (`main_service_pipe.cpp`) to match `22219`; the `g_serviceStopEvent` wake stays.
+
 ## 2027-01-02: PR #25 review fixes (code-level, uncompiled in this pass)
 
 - **Scope:** addressed all 16 review blockers plus 6 non-blocking items across Windows and Linux

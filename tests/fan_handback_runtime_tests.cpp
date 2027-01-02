@@ -923,6 +923,33 @@ static int run() {
     if (nvml_emergency_fan_handback(&hb, detail, sizeof(detail)) ||
         hb.outcome != FAN_HANDBACK_OUTCOME_PARTIAL ||
         emgSpeedWrites < 1 || emgSpeed[0] != 100) return 12929;
+
+    // Fanless GPU where getNumFans returns NVML_ERROR_NOT_SUPPORTED with no
+    // owned or known fans must report ABSENT (true), never FAILED.
+    g_app.fanSupported = false;
+    g_app.fanCount = 0;
+    g_app.lastKnownFanCount = 0;
+    g_app.lastKnownFanCountValid = false;
+    g_app.ownedFanCount = 0;
+    g_app.persistedOwnedFanCount = 0;
+    g_nvml_api.getNumFans = [](nvmlDevice_t, unsigned int*) -> nvmlReturn_t {
+        return NVML_ERROR_NOT_SUPPORTED;
+    };
+    if (!nvml_emergency_fan_handback(&hb, detail, sizeof(detail)) ||
+        hb.outcome != FAN_HANDBACK_OUTCOME_ABSENT) return 12930;
+
+    // Restarted service with persisted ownedFanCount=2 and failing getNumFans
+    // (no lastKnownFanCount yet) must fall back to ownedFanCount and drive both.
+    g_app.persistedOwnedFanCount = 2;
+    manual[0] = manual[1] = true;
+    emgSpeedWrites = 0;
+    emgSpeed[0] = emgSpeed[1] = 35;
+    g_nvml_api.getNumFans = [](nvmlDevice_t, unsigned int*) -> nvmlReturn_t {
+        return NVML_ERROR_UNKNOWN;
+    };
+    if (nvml_emergency_fan_handback(&hb, detail, sizeof(detail)) ||
+        hb.outcome != FAN_HANDBACK_OUTCOME_EMERGENCY_COOLING ||
+        hb.fanCount != 2 || emgSpeedWrites != 2) return 12931;
     return 0;
 }
 } // namespace nvml_fan_handback_fixture

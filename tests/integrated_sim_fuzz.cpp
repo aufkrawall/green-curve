@@ -252,6 +252,9 @@ static int run_integrated_input(const uint8_t* data, size_t size,
         if (r.status == SERVICE_STATUS_OK) {
             if (statsOut) ++statsOut->appliesSucceeded;
 #if defined(_WIN32)
+            // An explicit Apply that keeps an active fan hold leaves
+            // auto-restore lockout latched (main_service_pipe_switch.cpp).
+            if (heldByFailure && !d.hasFan) model.lockedOut = prevModel.lockedOut;
             if (d.hasFan) heldByFailure = false;
 #endif
             retiredGuard.clear_replaced_by(d, rst);
