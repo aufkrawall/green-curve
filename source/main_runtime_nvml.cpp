@@ -329,6 +329,7 @@ static bool nvml_set_fan_manual(int pct, bool* exactApplied, char* detail, size_
             char phase[128] = {};
             StringCchPrintfA(phase, ARRAY_COUNT(phase), "Fan manual policy write: fan=%u", fan);
             set_last_apply_phase(phase);
+            nvml_note_owned_fan_count(g_app.fanCount);
             g_app.fanMutationAttempted = true;
             nvmlReturn_t pr = g_nvml_api.setFanControlPolicy(g_app.nvmlDevice, fan, NVML_FAN_POLICY_MANUAL);
             if (pr == NVML_SUCCESS) {
@@ -344,6 +345,7 @@ static bool nvml_set_fan_manual(int pct, bool* exactApplied, char* detail, size_
         StringCchPrintfA(phase, ARRAY_COUNT(phase), "Fan manual speed write: fan=%u pct=%d", fan, pct);
         // Runtime duty steps are summarized by log_fan_runtime_write().
         set_last_apply_phase(phase, !runtimeTick);
+        nvml_note_owned_fan_count(g_app.fanCount);
         g_app.fanMutationAttempted = true;
         nvmlReturn_t r = g_nvml_api.setFanSpeed(g_app.nvmlDevice, fan, (unsigned int)pct);
         if (r != NVML_SUCCESS) {

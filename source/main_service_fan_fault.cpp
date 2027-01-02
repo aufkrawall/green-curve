@@ -33,6 +33,8 @@ static void service_clear_restart_reapply_snapshot();
 // main_service_lifecycle_events.cpp: the reducer state is guarded by g_appLock,
 // which this takes; call it WITHOUT g_appLock.
 static bool service_lifecycle_standby_fan_handback_window(gc_u64* epochOut);
+static bool service_fan_hold_reconcile_locked(const char* why, bool readFans,
+    bool ignoreStandbyWindow = false);
 
 // Guarded by g_appLock.
 static ServiceFanFault g_serviceFanFault = {};

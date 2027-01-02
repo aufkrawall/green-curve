@@ -201,7 +201,7 @@ static inline FanEmergencyHandbackReport fan_emergency_handback_execute_ex2(
 
     for (unsigned int f = 0; f < fanCount && !coolEveryFan; ++f) {
         const FanHandbackReadResult rd = readFan(f);
-        if (rd.readOk && rd.policyKnown && rd.isAuto) {
+        if (!coolEveryFan && rd.readOk && rd.policyKnown && rd.isAuto) {
             report.perFan[f] = FAN_HANDBACK_FAN_VERIFIED_AUTO;
         } else if (rd.readOk && rd.policyUnsupported && autoWriteOk[f]) {
             // When policy readback is unsupported, an explicit failure from
@@ -228,7 +228,7 @@ static inline FanEmergencyHandbackReport fan_emergency_handback_execute_ex2(
     for (unsigned int f = 0; f < fanCount; ++f) {
         if (!emergencyWriteAttempted[f]) continue;
         const FanHandbackReadResult rd = readFan(f);
-        if (rd.readOk && rd.policyKnown && rd.isAuto) {
+        if (!coolEveryFan && rd.readOk && rd.policyKnown && rd.isAuto) {
             report.perFan[f] = FAN_HANDBACK_FAN_VERIFIED_AUTO;
         } else if (rd.readOk &&
                    (!rd.policyKnown || rd.isManual) &&
@@ -272,7 +272,7 @@ static inline FanEmergencyHandbackReport fan_emergency_handback_execute_ex2(
                 }
                 emgRes[f] = finalEmg;
                 const FanHandbackReadResult finRd = readFan(f);
-                if (finRd.readOk && finRd.policyKnown && finRd.isAuto) {
+                if (!coolEveryFan && finRd.readOk && finRd.policyKnown && finRd.isAuto) {
                     report.perFan[f] = FAN_HANDBACK_FAN_VERIFIED_AUTO;
                     ++report.recoveryEmergencyVerifiedCount;
                     continue;
@@ -309,7 +309,7 @@ static inline FanEmergencyHandbackReport fan_emergency_handback_execute_ex2(
                 }
                 emgRes[f] = retryEmg;
                 const FanHandbackReadResult recRd = readFan(f);
-                if (recRd.readOk && recRd.policyKnown && recRd.isAuto) {
+                if (!coolEveryFan && recRd.readOk && recRd.policyKnown && recRd.isAuto) {
                     report.perFan[f] = FAN_HANDBACK_FAN_VERIFIED_AUTO;
                     ++report.recoveryEmergencyVerifiedCount;
                     continue;

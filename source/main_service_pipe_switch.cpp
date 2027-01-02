@@ -351,28 +351,34 @@ if (!service_route_admits(request, response)) {
             // time proving period. Automatic writes never clear history.
             bool proofRecorded = service_record_oc_apply_stamp();
             if (explicitUserApply && proofRecorded) {
-                // Only a deliberate successful user write with a
-                // durably published fresh proof acknowledges
-                // instability/TDR history.
-                //
-                // The recorded cause goes FIRST, before the lockout can
-                // read NONE: if re-arming then fails and re-latches
-                // below, that lockout is this Apply's, and a snapshot
-                // taken in between must not re-announce the old
-                // automatic failure as if it had just happened.
-                service_auto_apply_failure_clear();
-                bool lockoutCleared =
-                    service_clear_auto_restore_lockout();
-                bool historyCleared =
-                    service_clear_restart_history();
-                if (lockoutCleared && historyCleared) {
-                    EnterCriticalSection(&g_appLock);
-                    g_serviceLifecycleState.lockedOut = false;
-                    LeaveCriticalSection(&g_appLock);
+                if (fanHoldKept) {
+                    // An unrelated Apply kept the emergency fan hold active:
+                    // do not re-arm automatic restoration until the fan hold ends.
+                    debug_log("service APPLY: keeping auto-restore lockout and history while fan emergency hold remains active\n");
                 } else {
-                    service_latch_auto_restore_lockout(
-                        SERVICE_AUTO_RESTORE_LOCKOUT_AUTOMATIC_APPLY_FAILED,
-                        "explicit Apply could not durably re-arm automatic restoration");
+                    // Only a deliberate successful user write with a
+                    // durably published fresh proof acknowledges
+                    // instability/TDR history.
+                    //
+                    // The recorded cause goes FIRST, before the lockout can
+                    // read NONE: if re-arming then fails and re-latches
+                    // below, that lockout is this Apply's, and a snapshot
+                    // taken in between must not re-announce the old
+                    // automatic failure as if it had just happened.
+                    service_auto_apply_failure_clear();
+                    bool lockoutCleared =
+                        service_clear_auto_restore_lockout();
+                    bool historyCleared =
+                        service_clear_restart_history();
+                    if (lockoutCleared && historyCleared) {
+                        EnterCriticalSection(&g_appLock);
+                        g_serviceLifecycleState.lockedOut = false;
+                        LeaveCriticalSection(&g_appLock);
+                    } else {
+                        service_latch_auto_restore_lockout(
+                            SERVICE_AUTO_RESTORE_LOCKOUT_AUTOMATIC_APPLY_FAILED,
+                            "explicit Apply could not durably re-arm automatic restoration");
+                    }
                 }
             }
         } else if (writeAttempted) {

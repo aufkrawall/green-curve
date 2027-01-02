@@ -647,6 +647,13 @@ struct AppData {
     bool fanRangeKnown;
     bool fanIsAuto;
     unsigned int fanCount;
+    unsigned int lastKnownFanCount;
+    bool lastKnownFanCountValid;
+    GpuAdapterInfo lastKnownFanCountGpu;
+    unsigned int ownedFanCount;
+    GpuAdapterInfo ownedFanCountGpu;
+    unsigned int persistedOwnedFanCount;
+    void (*onOwnedFanCount)(unsigned int count);
     unsigned int fanMinPct;
     unsigned int fanMaxPct;
     unsigned int fanPercent[MAX_GPU_FANS];

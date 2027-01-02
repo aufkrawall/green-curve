@@ -398,6 +398,7 @@ static void service_lifecycle_attempt_logon() {
     bool writeAttempted = false;
     bool success = false;
     bool ownerRefused = false;
+    bool fanHoldRefused = false;
     do {
         if (!service_lifecycle_logon_still_current(&identity, generation)) break;
         identityCheck = service_verify_active_session_identity(
@@ -426,6 +427,20 @@ static void service_lifecycle_attempt_logon() {
         if (!service_lifecycle_revalidate_logon_context(&context, &desired,
                 slot, profileSource, detail, sizeof(detail))) {
             break;
+        }
+        service_fan_hold_reconcile_locked("before logon apply", true);
+        {
+            EnterCriticalSection(&g_appLock);
+            const bool fanHoldActive = fan_recovery_hold_published(g_serviceFanFault);
+            const unsigned int fanHoldSerial = g_serviceFanFault.serial;
+            LeaveCriticalSection(&g_appLock);
+            if (fanHoldActive) {
+                fanHoldRefused = true;
+                set_message(detail, sizeof(detail),
+                    "fan emergency hold is active (serial=%u); refusing automatic logon apply",
+                    fanHoldSerial);
+                break;
+            }
         }
         identityCheck = service_verify_active_session_identity(
             &identity, nullptr, detail, sizeof(detail));
@@ -504,14 +519,16 @@ static void service_lifecycle_attempt_logon() {
     } else if (identityCheck == SERVICE_SESSION_IDENTITY_SUPERSEDED) {
         service_lifecycle_finish_logon_without_write(&identity, generation, trigger,
             SERVICE_LIFECYCLE_RESULT_SUPERSEDED);
-    } else if (ownerRefused) {
+    } else if (ownerRefused || fanHoldRefused) {
         // Waiting cannot resolve it: only the owner's explicit Reset (which
-        // supersedes automatic work) releases the intent. Finish without a
+        // supersedes automatic work) releases the intent, or a deliberate
+        // user fan choice ends an emergency hold. Finish without a
         // write rather than retrying on every readiness signal.
         service_lifecycle_finish_logon_without_write(&identity, generation, trigger,
             SERVICE_LIFECYCLE_RESULT_FAILED);
-        debug_log("lifecycle logon: configured GPU refused without hardware mutation; another GPU owns the active intent: %s\n",
-            detail[0] ? detail : "owner conflict");
+        debug_log("lifecycle logon: configured GPU refused without hardware mutation (%s): %s\n",
+            fanHoldRefused ? "fan emergency hold active" : "another GPU owns the active intent",
+            detail[0] ? detail : "refused");
     } else {
         EnterCriticalSection(&g_appLock);
         service_lifecycle_set_result_locked(trigger,
@@ -597,6 +614,46 @@ static void service_lifecycle_attempt_standby_restore() {
     // or is refused.
     if (ready) service_read_controls_after_loss("resume");
 
+    bool fanHoldKept = false;
+    if (ready && !replayFanStash) {
+        if (service_fan_hold_reconcile_locked("before standby restore", true, true)) {
+            if (!service_standby_restore_select(false, nullptr,
+                    g_serviceHasActiveDesired, &g_serviceActiveDesired,
+                    &g_serviceActiveDesiredGpu, &restoreIntent, &target)) {
+                unlock_service_runtime();
+                EnterCriticalSection(&g_appLock);
+                g_serviceLifecycleState.standbyPending = false;
+                g_serviceLastLifecycleTrigger = SERVICE_LIFECYCLE_TRIGGER_STANDBY_RESUME;
+                g_serviceLastLifecycleResult = SERVICE_LIFECYCLE_RESULT_NO_PROFILE;
+                LeaveCriticalSection(&g_appLock);
+                debug_log("lifecycle standby: held fan returned to driver Auto on resume; no other intent to restore\n");
+                return;
+            }
+            service_build_full_restore_request(restoreIntent, &desired);
+        } else {
+            EnterCriticalSection(&g_appLock);
+            fanHoldKept = fan_recovery_hold_published(g_serviceFanFault);
+            const unsigned int fanHoldSerial = g_serviceFanFault.serial;
+            LeaveCriticalSection(&g_appLock);
+            if (fanHoldKept) {
+                fan_intent_strip(&desired);
+                if (!service_scoped_has_owned_intent(desired)) {
+                    unlock_service_runtime();
+                    EnterCriticalSection(&g_appLock);
+                    g_serviceLifecycleState.standbyPending = false;
+                    g_serviceLastLifecycleTrigger = SERVICE_LIFECYCLE_TRIGGER_STANDBY_RESUME;
+                    g_serviceLastLifecycleResult = SERVICE_LIFECYCLE_RESULT_NO_PROFILE;
+                    LeaveCriticalSection(&g_appLock);
+                    debug_log("lifecycle standby: keeping fan emergency hold (serial=%u); no non-fan intent to restore\n",
+                        fanHoldSerial);
+                    return;
+                }
+                debug_log("lifecycle standby: keeping fan emergency hold (serial=%u) across resume restore\n",
+                    fanHoldSerial);
+            }
+        }
+    }
+
     // Judged by an unfilled curve, a good intent looks impossible or is written
     // half.  The restore stays pending; the next readiness signal tries again.
     if (ready && !vf_curve_has_intent_points(*restoreIntent, g_app.curve)) {
@@ -637,7 +694,7 @@ static void service_lifecycle_attempt_standby_restore() {
         if (service_selected_gpu_write_epoch_is_current(gpuEpoch)) {
             success = service_apply_desired_settings(&desired, false,
                 detail, sizeof(detail), &writeAttempted, true, nullptr,
-                &applySeverity, replayFanStash);
+                &applySeverity, replayFanStash, fanHoldKept);
             notPossible = !success && !writeAttempted && g_app.lastApplyRefusedAsImpossible;
         } else {
             StringCchCopyA(detail, ARRAY_COUNT(detail),

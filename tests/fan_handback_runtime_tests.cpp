@@ -8,6 +8,7 @@
 // 12887-12888, and the standby fan stash a handback keeps for the standby
 // restore, 14350-14357 and 14366, against a scripted driver and clock.  No GPU, no sleeps.
 #include "app_shared.h"
+#include "gpu_adapter_identity.h"
 #include "fan_curve.h"
 #include "desired_settings_ui_policy.h"
 #include "fan_intent_policy.h"

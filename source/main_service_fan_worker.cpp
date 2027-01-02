@@ -45,14 +45,16 @@ static bool service_telemetry_cache_is_fresh(ULONGLONG now) {
 // driver restart returned it to the driver, and no restore followed.  Only a
 // policy readback of Auto on every fan counts, and a standby restore that may
 // still replay the older fan setting goes first.  Runtime lock held.
-static bool service_fan_hold_reconcile_locked(const char* why, bool readFans) {
+static bool service_fan_hold_reconcile_locked(const char* why, bool readFans,
+    bool ignoreStandbyWindow) {
     EnterCriticalSection(&g_appLock);
     const ServiceFanFault fault = g_serviceFanFault;
     LeaveCriticalSection(&g_appLock);
     gc_u64 epoch = 0;
     if (!fan_recovery_hold_published(fault) || g_app.fanCurveRuntimeActive ||
         g_app.fanFixedRuntimeActive || !g_app.loaded || g_app.deviceRemoved ||
-        nvml_crash_recovery_active() || service_lifecycle_standby_fan_handback_window(&epoch)) return false;
+        nvml_crash_recovery_active() ||
+        (!ignoreStandbyWindow && service_lifecycle_standby_fan_handback_window(&epoch))) return false;
     char detail[128] = {};
     if (readFans && !nvml_read_fans(detail, sizeof(detail))) return false;
     if (!live_fan_policy_readback_complete() || !g_app.fanIsAuto) return false;

@@ -26,6 +26,8 @@ struct ServiceDriverRecoveryRuntime {
     DesiredSettings desired;
     ServiceSelectedGpuWriteEpoch gpuEpoch;
     ServiceOcApplyProofStamp matureProof;
+    bool fanHoldKept;
+    bool skipNoNonFanIntent;
 
     bool proof_allows(uint32_t* lockoutReason, uint64_t* proofAgeMs) {
         DWORD reason = SERVICE_AUTO_RESTORE_LOCKOUT_NONE;
@@ -91,10 +93,32 @@ struct ServiceDriverRecoveryRuntime {
             ready = service_select_restart_reapply_gpu(
                 &g_serviceActiveDesiredGpu, detail, detailSize);
         }
+        if (ready) service_fan_hold_reconcile_locked("before driver recovery", true);
         return ready;
     }
     void prepare_write() {
-        service_build_full_restore_request(&g_serviceActiveDesired, &desired);
+        fanHoldKept = false;
+        skipNoNonFanIntent = false;
+        if (!g_serviceHasActiveDesired) {
+            skipNoNonFanIntent = true;
+        } else {
+            EnterCriticalSection(&g_appLock);
+            fanHoldKept = fan_recovery_hold_published(g_serviceFanFault);
+            const unsigned int fanHoldSerial = g_serviceFanFault.serial;
+            LeaveCriticalSection(&g_appLock);
+            service_build_full_restore_request(&g_serviceActiveDesired, &desired);
+            if (fanHoldKept) {
+                fan_intent_strip(&desired);
+                if (!service_scoped_has_owned_intent(desired)) {
+                    skipNoNonFanIntent = true;
+                    debug_log("lifecycle driver recovery: keeping fan emergency hold (serial=%u); no non-fan intent to restore\n",
+                        fanHoldSerial);
+                } else {
+                    debug_log("lifecycle driver recovery: keeping fan emergency hold (serial=%u) across recovery restore\n",
+                        fanHoldSerial);
+                }
+            }
+        }
         GpuAdapterInfo driverTarget = g_app.selectedGpu.valid
             ? g_app.selectedGpu : g_serviceActiveDesiredGpu;
         service_refresh_selected_gpu_notification_best_effort(
@@ -111,8 +135,16 @@ struct ServiceDriverRecoveryRuntime {
         return service_selected_gpu_write_epoch_is_current(gpuEpoch);
     }
     bool apply_full_intent(char* detail, size_t detailSize, bool* writeAttempted) {
+        if (skipNoNonFanIntent) {
+            if (writeAttempted) *writeAttempted = false;
+            if (detail && detailSize)
+                set_message(detail, detailSize, fanHoldKept
+                    ? "kept fan emergency hold; no non-fan settings to restore"
+                    : "held fan returned to driver Auto; no other settings to restore");
+            return true;
+        }
         return service_apply_desired_settings(&desired, false,
-            detail, detailSize, writeAttempted, true);
+            detail, detailSize, writeAttempted, true, nullptr, nullptr, false, fanHoldKept);
     }
     void refresh_target_after_success() {
         service_refresh_selected_gpu_notification_best_effort(
@@ -123,10 +155,14 @@ struct ServiceDriverRecoveryRuntime {
                               : service_record_oc_apply_stamp();
     }
     void publish_recovered_profile() {
+        if (skipNoNonFanIntent) return;
         g_serviceActiveProfileSource = g_serviceControlledRecoveryProfileSource;
         g_serviceActiveProfileSlot = g_serviceControlledRecoveryProfileSlot;
     }
-    void write_restart_snapshot() { service_write_restart_reapply_snapshot(); }
+    void write_restart_snapshot() {
+        if (skipNoNonFanIntent) return;
+        service_write_restart_reapply_snapshot();
+    }
     void retire_controlled_recovery() {
         service_forget_controlled_recovery();
         InterlockedExchange(&g_serviceReapplyInProgress, 0);

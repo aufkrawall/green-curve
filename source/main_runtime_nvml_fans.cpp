@@ -6,6 +6,36 @@
 // validity, split out of main_runtime_nvml.cpp (size ratchet), which
 // includes it in place.
 
+static void nvml_note_last_known_fan_count(unsigned int count) {
+    if (count == 0) return;
+    if (count > MAX_GPU_FANS) count = MAX_GPU_FANS;
+    g_app.lastKnownFanCount = count;
+    g_app.lastKnownFanCountValid = true;
+    g_app.lastKnownFanCountGpu = g_app.selectedGpu;
+}
+
+static unsigned int nvml_fan_owned_floor() {
+    const bool sameOwnedGpu = g_app.ownedFanCount > 0 &&
+        (!g_app.selectedGpu.valid || !g_app.ownedFanCountGpu.valid ||
+         gpu_adapter_has_same_pci_identity(&g_app.ownedFanCountGpu, &g_app.selectedGpu));
+    const unsigned int runtimeOwned = sameOwnedGpu ? g_app.ownedFanCount : 0u;
+    return runtimeOwned > g_app.persistedOwnedFanCount
+        ? runtimeOwned : g_app.persistedOwnedFanCount;
+}
+
+static void nvml_note_owned_fan_count(unsigned int count) {
+    if (count == 0) return;
+    if (count > MAX_GPU_FANS) count = MAX_GPU_FANS;
+    const bool sameOwnedGpu = g_app.ownedFanCount > 0 &&
+        (!g_app.selectedGpu.valid || !g_app.ownedFanCountGpu.valid ||
+         gpu_adapter_has_same_pci_identity(&g_app.ownedFanCountGpu, &g_app.selectedGpu));
+    if (!sameOwnedGpu || count > g_app.ownedFanCount) {
+        g_app.ownedFanCount = count;
+        g_app.ownedFanCountGpu = g_app.selectedGpu;
+        if (g_app.onOwnedFanCount) g_app.onOwnedFanCount(count);
+    }
+}
+
 static bool nvml_read_fans_for_count(char* detail, size_t detailSize, unsigned int expectedCount) {
     if (!nvml_ensure_ready()) {
         set_message(detail, detailSize, "NVML not ready");
@@ -38,6 +68,7 @@ static bool nvml_read_fans_for_count(char* detail, size_t detailSize, unsigned i
         return false;
     }
 
+    nvml_note_last_known_fan_count(count);
     if (expectedCount != 0 && count != expectedCount) {
         set_message(detail, detailSize, "Fan count changed from %u to %u", expectedCount, count);
         return false;
@@ -182,9 +213,27 @@ static bool nvml_set_fan_auto(char* detail, size_t detailSize) {
     for (int attempt = 0; attempt < 8; attempt++) {
         if (attempt > 0) Sleep(10);
         if (!nvml_read_fans_for_count(detail, detailSize, count)) continue;
-        if (live_fan_policy_readback_complete() && g_app.fanIsAuto) return true;
+        if (live_fan_policy_readback_complete() && g_app.fanIsAuto) {
+            const unsigned int ownedFloor = nvml_fan_owned_floor();
+            if (count >= ownedFloor) {
+                g_app.ownedFanCount = 0;
+                g_app.ownedFanCountGpu = {};
+            } else {
+                debug_log("nvml_set_fan_auto: driver lists %u fan(s) but %u are owned; keeping owned floor\n",
+                    count, ownedFloor);
+            }
+            return true;
+        }
         if (allWritesSucceeded && live_fan_policy_readback_unsupported()) {
             g_app.fanIsAuto = true;
+            const unsigned int ownedFloor = nvml_fan_owned_floor();
+            if (count >= ownedFloor) {
+                g_app.ownedFanCount = 0;
+                g_app.ownedFanCountGpu = {};
+            } else {
+                debug_log("nvml_set_fan_auto: driver lists %u fan(s) but %u are owned; keeping owned floor\n",
+                    count, ownedFloor);
+            }
             debug_log("nvml_set_fan_auto: fan policy readback unsupported by driver/GPU;"
                       " accepted Auto from verified writes across %u fans\n", count);
             return true;
@@ -214,28 +263,61 @@ static bool nvml_emergency_fan_handback(FanEmergencyHandbackReport* reportOut,
         set_message(detail, detailSize, "%s", empty.summary);
         return false;
     }
-    if (!g_app.fanSupported && g_app.fanCount == 0) {
+    const unsigned int ownedFloor = nvml_fan_owned_floor();
+    unsigned int count = 0;
+    const nvmlReturn_t countRc = g_nvml_api.getNumFans
+        ? g_nvml_api.getNumFans(g_app.nvmlDevice, &count) : NVML_ERROR_NOT_SUPPORTED;
+    const bool countQueried = (countRc == NVML_SUCCESS);
+    if (countQueried && count == 0) {
+        if (ownedFloor > 0) {
+            empty.outcome = FAN_HANDBACK_OUTCOME_FAILED;
+            set_message(empty.summary, sizeof(empty.summary),
+                "driver reports no fans but %u are owned", ownedFloor);
+            if (reportOut) *reportOut = empty;
+            set_message(detail, detailSize, "%s", empty.summary);
+            return false;
+        }
         empty.outcome = FAN_HANDBACK_OUTCOME_ABSENT;
         set_message(empty.summary, sizeof(empty.summary), "no controllable fans");
         if (reportOut) *reportOut = empty;
         set_message(detail, detailSize, "%s", empty.summary);
         return true;
     }
-    unsigned int count = 0;
-    if (!nvml_read_controllable_fan_count(&count, detail, detailSize)) {
-        if (g_app.fanCount > 0 && g_app.fanCount <= MAX_GPU_FANS) {
-            count = g_app.fanCount;
-            debug_log("nvml_emergency_fan_handback: fan count query failed; falling back to cached count=%u\n",
-                count);
+    if (countQueried && count <= MAX_GPU_FANS) {
+        nvml_note_last_known_fan_count(count);
+    } else {
+        if (countQueried && count > MAX_GPU_FANS) {
+            debug_log("nvml_emergency_fan_handback: driver reported %u fans; clamping to %u\n",
+                count, (unsigned int)MAX_GPU_FANS);
+            count = MAX_GPU_FANS;
+            nvml_note_last_known_fan_count(count);
         } else {
-            empty.outcome = FAN_HANDBACK_OUTCOME_FAILED;
-            set_message(empty.summary, sizeof(empty.summary),
-                detail && detail[0] ? "%s" : "fan count unavailable for emergency handback",
-                detail && detail[0] ? detail : "");
-            if (reportOut) *reportOut = empty;
-            set_message(detail, detailSize, "%s", empty.summary);
-            return false;
+            const bool lastKnownSameGpu = g_app.lastKnownFanCountValid &&
+                g_app.lastKnownFanCount > 0 && g_app.lastKnownFanCount <= MAX_GPU_FANS &&
+                (!g_app.selectedGpu.valid || !g_app.lastKnownFanCountGpu.valid ||
+                 gpu_adapter_has_same_pci_identity(&g_app.lastKnownFanCountGpu, &g_app.selectedGpu));
+            if (lastKnownSameGpu) {
+                count = g_app.lastKnownFanCount;
+                debug_log("nvml_emergency_fan_handback: fan count query failed (%s); falling back to last-known count=%u\n",
+                    nvml_err_name(countRc), count);
+            } else if (g_app.fanCount > 0 && g_app.fanCount <= MAX_GPU_FANS) {
+                count = g_app.fanCount;
+                debug_log("nvml_emergency_fan_handback: fan count query failed (%s); falling back to cached count=%u\n",
+                    nvml_err_name(countRc), count);
+            } else {
+                empty.outcome = FAN_HANDBACK_OUTCOME_FAILED;
+                set_message(empty.summary, sizeof(empty.summary),
+                    "fan count unavailable for emergency handback: %s", nvml_err_name(countRc));
+                if (reportOut) *reportOut = empty;
+                set_message(detail, detailSize, "%s", empty.summary);
+                return false;
+            }
         }
+    }
+    const bool undercounted = count < ownedFloor;
+    if (undercounted) {
+        debug_log("nvml_emergency_fan_handback: driver lists %u fan(s) but %u are owned; cooling the visible ones\n",
+            count, ownedFloor);
     }
     g_app.fanSupported = true;
     g_app.fanCount = count;
@@ -284,6 +366,7 @@ static bool nvml_emergency_fan_handback(FanEmergencyHandbackReport* reportOut,
             debug_log("nvml_emergency_fan_handback: fan=%u setFanSpeed missing\n", fan);
             return res;
         }
+        nvml_note_owned_fan_count(count);
         if (g_nvml_api.setFanControlPolicy) {
             char phase[128] = {};
             StringCchPrintfA(phase, ARRAY_COUNT(phase), "Emergency handback manual policy: fan=%u", fan);
@@ -358,12 +441,28 @@ static bool nvml_emergency_fan_handback(FanEmergencyHandbackReport* reportOut,
         }
         return rd;
     };
-    const FanEmergencyHandbackReport report = fan_emergency_handback_execute_ex2(
+    FanEmergencyHandbackReport report = fan_emergency_handback_execute_ex2(
         count, (int)g_app.fanMinPct, (int)g_app.fanMaxPct, g_app.fanRangeKnown,
-        tryAutoEx, tryEmergency, readFan);
+        tryAutoEx, tryEmergency, readFan, undercounted);
+    unsigned int countAfter = count;
+    if (undercounted && fan_emergency_handback_is_safe(report.outcome)) {
+        report.outcome = FAN_HANDBACK_OUTCOME_PARTIAL;
+        set_message(report.summary, sizeof(report.summary),
+            "only %u of %u owned fan(s) reachable (auto=%u cooling=%u)",
+            count, ownedFloor, report.autoVerifiedCount, report.emergencyVerifiedCount);
+    } else if (countQueried && fan_emergency_handback_is_fully_auto(report.outcome) &&
+               (g_nvml_api.getNumFans(g_app.nvmlDevice, &countAfter) != NVML_SUCCESS || countAfter != count)) {
+        report.outcome = FAN_HANDBACK_OUTCOME_PARTIAL;
+        set_message(report.summary, sizeof(report.summary),
+            "driver took %u fan(s) back (listed now: %u)", count, countAfter);
+    }
     const bool fullyAuto = fan_emergency_handback_is_fully_auto(report.outcome);
     g_app.fanIsAuto = fullyAuto;
-    if (fullyAuto) g_app.fanMutationAttempted = false;
+    if (fullyAuto) {
+        g_app.fanMutationAttempted = false;
+        g_app.ownedFanCount = 0;
+        g_app.ownedFanCountGpu = {};
+    }
     if (reportOut) *reportOut = report;
     set_message(detail, detailSize, "%s", report.summary);
     debug_log("nvml_emergency_fan_handback: outcome=%s %s\n",
