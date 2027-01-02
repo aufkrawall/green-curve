@@ -95,6 +95,9 @@ static bool service_main_watchdog_pass() {
     // launch recovery so reset/apply works again even when no fan
     // runtime is active.
     service_maybe_launch_recovery_from_main_loop("main loop");
+    if (service_standby_curve_wait_consume_retry()) {
+        service_lifecycle_signal();
+    }
 
     // NOTE: there is deliberately NO continuous VF-drift monitor / auto-reapply
     // here (removed in 0.18). NVIDIA's VF curve legitimately shifts a few MHz

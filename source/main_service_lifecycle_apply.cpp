@@ -539,14 +539,55 @@ static void service_lifecycle_attempt_logon() {
     }
 }
 
+static volatile LONG g_serviceStandbyCurveWaitPending = 0;
+// Guarded by g_appLock.
+static gc_u64 g_serviceStandbyCurveWaitGeneration = 0;
+static unsigned int g_serviceStandbyCurveWaitRetries = 0;
+static const unsigned int SERVICE_STANDBY_CURVE_WAIT_MAX_RETRIES = 20u;
+
+static bool service_standby_curve_wait_consume_retry() {
+    if (InterlockedExchangeAdd(&g_serviceStandbyCurveWaitPending, 0) == 0) return false;
+    bool exhausted = false;
+    unsigned int attempts = 0;
+    bool wake = false;
+    EnterCriticalSection(&g_appLock);
+    const bool pending = g_serviceLifecycleState.standbyPending &&
+        !g_serviceLifecycleState.standbyWriteIssued &&
+        !g_serviceLifecycleState.driverPending &&
+        !g_serviceLifecycleState.lockedOut &&
+        !g_serviceLifecycleState.stopped;
+    const gc_u64 gen = g_serviceLifecycleState.suspendGeneration;
+    if (!pending || gen != g_serviceStandbyCurveWaitGeneration) {
+        InterlockedExchange(&g_serviceStandbyCurveWaitPending, 0);
+        g_serviceStandbyCurveWaitRetries = 0;
+    } else if (g_serviceStandbyCurveWaitRetries >= SERVICE_STANDBY_CURVE_WAIT_MAX_RETRIES) {
+        InterlockedExchange(&g_serviceStandbyCurveWaitPending, 0);
+        exhausted = true;
+        attempts = g_serviceStandbyCurveWaitRetries;
+    } else {
+        ++g_serviceStandbyCurveWaitRetries;
+        wake = true;
+    }
+    LeaveCriticalSection(&g_appLock);
+    if (exhausted) {
+        debug_log("lifecycle standby: curve-wait retry budget exhausted (%u attempts); waiting for a real PnP/readiness signal\n",
+            attempts);
+    }
+    return wake;
+}
+
 static void service_lifecycle_attempt_standby_restore() {
     EnterCriticalSection(&g_appLock);
     bool pending = g_serviceLifecycleState.standbyPending &&
         !g_serviceLifecycleState.standbyWriteIssued &&
         !g_serviceLifecycleState.driverPending &&
         !g_serviceLifecycleState.lockedOut;
+    const gc_u64 suspendGeneration = g_serviceLifecycleState.suspendGeneration;
     LeaveCriticalSection(&g_appLock);
-    if (!pending) return;
+    if (!pending) {
+        InterlockedExchange(&g_serviceStandbyCurveWaitPending, 0);
+        return;
+    }
 
     DWORD lockoutReason = SERVICE_AUTO_RESTORE_LOCKOUT_NONE;
     if (service_auto_restore_is_locked_out(&lockoutReason)) {
@@ -611,8 +652,12 @@ static void service_lifecycle_attempt_standby_restore() {
     }
 
     // Clients see what the GPU runs now, also when the restore below has to wait
-    // or is refused.
-    if (ready) service_read_controls_after_loss("resume");
+    // or is refused.  Never validate or apply against a stale curve if reading
+    // fresh controls after suspend failed.
+    if (ready && !service_read_controls_after_loss("resume")) {
+        ready = false;
+        set_message(detail, sizeof(detail), "fresh VF controls are not readable yet after resume");
+    }
 
     bool fanHoldKept = false;
     if (ready && !replayFanStash) {
@@ -737,6 +782,10 @@ static void service_lifecycle_attempt_standby_restore() {
     unlock_service_runtime();
 
     if (writeAuthorized) {
+        EnterCriticalSection(&g_appLock);
+        InterlockedExchange(&g_serviceStandbyCurveWaitPending, 0);
+        g_serviceStandbyCurveWaitRetries = 0;
+        LeaveCriticalSection(&g_appLock);
         ServiceLifecycleEvent finish = {};
         finish.type = SERVICE_LIFECYCLE_EVENT_STANDBY_WRITE_FINISHED;
         finish.success = success;
@@ -756,8 +805,19 @@ static void service_lifecycle_attempt_standby_restore() {
             detail[0] ? detail : "none");
     } else {
         // Readiness did not authorize a hardware write.  Keep the single
-        // generation pending until a real PnP/readiness signal arrives.
-        debug_log("lifecycle standby: GPU prerequisite not ready; restore remains pending: %s\n",
+        // generation pending and let the watchdog retry boundedly in case the
+        // driver emits no PnP/DXGI event when the VF curve finishes populating.
+        unsigned int retries = 0;
+        EnterCriticalSection(&g_appLock);
+        if (suspendGeneration != g_serviceStandbyCurveWaitGeneration) {
+            g_serviceStandbyCurveWaitGeneration = suspendGeneration;
+            g_serviceStandbyCurveWaitRetries = 0;
+        }
+        retries = g_serviceStandbyCurveWaitRetries;
+        InterlockedExchange(&g_serviceStandbyCurveWaitPending, 1);
+        LeaveCriticalSection(&g_appLock);
+        debug_log("lifecycle standby: GPU prerequisite not ready; restore remains pending (retry=%u/%u): %s\n",
+            retries, SERVICE_STANDBY_CURVE_WAIT_MAX_RETRIES,
             detail[0] ? detail : "unknown");
     }
 }
