@@ -100,12 +100,12 @@ static bool linux_clear_superseded_vf_after_scalar(LinuxApplyTransactionContext*
         context->composedGpuOffset || desired_named_graphics_surface(*d) != 0) {
         return true;
     }
-    if (!prev || !prev->hasGpuOffset) return true;
     const bool replaceProfile = (d->applicationScope == DESIRED_SCOPE_REPLACE_PROFILE);
-    const int prevExcl = prev->gpuOffsetExcludeLowCount > 0 ? prev->gpuOffsetExcludeLowCount : 0;
+    if (!replaceProfile && (!prev || !prev->hasGpuOffset)) return true;
+    const int prevExcl = (prev && prev->gpuOffsetExcludeLowCount > 0) ? prev->gpuOffsetExcludeLowCount : 0;
     const int incomingLockCi = (d->hasLock && d->lockCi >= 0) ? d->lockCi : -1;
     const int preservedLockCi = (!d->hasLock && d->applicationScope == DESIRED_SCOPE_LEGACY &&
-        prev->hasLock && prev->lockCi >= 0) ? prev->lockCi : -1;
+        prev && prev->hasLock && prev->lockCi >= 0) ? prev->lockCi : -1;
     const int activeLockCi = incomingLockCi >= 0 ? incomingLockCi : preservedLockCi;
     int zeroTargets[VF_NUM_POINTS] = {};
     gc_i64 zeroHz[VF_NUM_POINTS] = {};
@@ -119,15 +119,15 @@ static bool linux_clear_superseded_vf_after_scalar(LinuxApplyTransactionContext*
         if (activeLockCi >= 0 && ci >= activeLockCi) continue;
         if (desired_curve_point_has_target(d, ci)) continue;
         if ((g->vfMask[ci / 8] & (1u << (ci % 8))) == 0) continue;
-        const bool prevExplicit = desired_curve_point_has_target(prev, ci);
+        const bool prevExplicit = prev && desired_curve_point_has_target(prev, ci);
         if (!replaceProfile && prevExplicit) continue;
-        if (prevExcl > 0 && ord < prevExcl && !(replaceProfile && prevExplicit)) continue;
+        if (!replaceProfile && prevExcl > 0 && ord < prevExcl) continue;
         clearMask[ci] = true;
         ++clearCount;
     }
     if (clearCount == 0) return true;
-    lb_log("apply: clearing %d superseded VF offset(s) after %+d MHz NVML scalar (prevOff=%+d prevExcl=%d)\n",
-           clearCount, d->gpuOffsetMHz, prev->gpuOffsetMHz, prevExcl);
+    lb_log("apply: clearing %d superseded VF offset(s) after %+d MHz NVML scalar (replaceProfile=%d prevOff=%+d prevExcl=%d)\n",
+           clearCount, d->gpuOffsetMHz, replaceProfile ? 1 : 0, prev ? prev->gpuOffsetMHz : 0, prevExcl);
     context->vfBaselineResetAttempted = true;
     if (!apply_curve_offsets_verified(g, zeroTargets, clearMask, 2, zeroHz, clearMask)) {
         lb_log("apply: failed to clear superseded VF offsets after scalar write\n");

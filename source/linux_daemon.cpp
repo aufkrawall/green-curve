@@ -344,7 +344,9 @@ static void handle_request(LinuxGpuController& ctl, const ServiceRequest* wireRe
                     hadPrevious, &previousTarget, &previousDesired, capturedUncertain ? &uncertainRecord : nullptr,
                     &committedDesired, journalPreimage, committedRole, learnedUuid);
                 if (linux_failed_operation_leaves_uncertain(wasUncertain, rollbackOk, recordOk))
-                    daemon_enter_uncertain_state(ctl, "apply persistence failed", linux_daemon_request_domains(hardware));
+                    daemon_enter_uncertain_state(ctl, "apply persistence failed",
+                        linux_daemon_request_domains(hardware) |
+                        (ceiling.limitMayRemain ? (gc_u32)SERVICE_MUTATION_DOMAIN_LOCK : 0u));
                 gc_snprintf(resp->message, sizeof(resp->message), "Apply persistence failed; hardware rollback %s",
                     rollbackOk ? "succeeded" : "is uncertain");
             } else if (!mutation.success && (mutation.rollbackSucceeded || !mutation.anyWrite)) {
@@ -356,7 +358,9 @@ static void handle_request(LinuxGpuController& ctl, const ServiceRequest* wireRe
                 settle_failed_operation_record(ctl, "apply", false, wasUncertain, hadPrevious,
                     &previousTarget, &previousDesired, capturedUncertain ? &uncertainRecord : nullptr,
                     &committedDesired, journalPreimage, committedRole, learnedUuid);
-                daemon_enter_uncertain_state(ctl, "apply rollback failed", linux_daemon_request_domains(hardware));
+                daemon_enter_uncertain_state(ctl, "apply rollback failed",
+                    linux_daemon_request_domains(hardware) |
+                    (ceiling.limitMayRemain ? (gc_u32)SERVICE_MUTATION_DOMAIN_LOCK : 0u));
             }
             if (committed) {
                 ctl.activeDesired = committedDesired;

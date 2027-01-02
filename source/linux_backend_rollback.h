@@ -126,8 +126,14 @@ bool linux_backend_restore_snapshot(LinuxGpuState* g, LinuxApplyCeilingTransacti
             protectedRestore = g->nvml.setGpuLockedClocks(
                 g->nvmlDevice, bound, bound) == NVML_SUCCESS;
         if (!protectedRestore && !noClockControl) {
+            if (t.armResult == APPLY_CEILING_ARM_REFUSED) {
+                t.limitMayRemain = true;
+                if (bound > 0 && !g->retainedTransitionCeilingMHz)
+                    g->retainedTransitionCeilingMHz = bound;
+            }
             gc_strlcpy(err, errSize, "Rollback cannot establish clock protection; existing restriction preserved");
-            lb_log("rollback: refusing clock restore without protection at %u MHz\n", bound);
+            lb_log("rollback: refusing clock restore without protection at %u MHz (limitMayRemain=%d retained=%u)\n",
+                   bound, t.limitMayRemain ? 1 : 0, g->retainedTransitionCeilingMHz);
             return false;
         }
         if (protectedRestore) {
@@ -141,7 +147,8 @@ bool linux_backend_restore_snapshot(LinuxGpuState* g, LinuxApplyCeilingTransacti
     }
     bool ok = true;
     bool baseline = (phaseMask & LINUX_MUTATION_RESET_BASELINE) != 0;
-    if ((baseline || ((phaseMask & LINUX_MUTATION_GPU_OFFSET) && (phaseMask & LINUX_MUTATION_CURVE))) &&
+    if ((baseline || ((phaseMask & LINUX_MUTATION_GPU_OFFSET) &&
+                      (phaseMask & (LINUX_MUTATION_CURVE | LINUX_MUTATION_MEM_OFFSET)))) &&
         !linux_rollback_lower_vf_first(g, snapshot)) {
         ok = false;
     } else if ((baseline || (phaseMask & LINUX_MUTATION_GPU_OFFSET)) && g->graphicsRecovery.attempted) {

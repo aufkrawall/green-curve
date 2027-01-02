@@ -656,6 +656,8 @@ LinuxMutationResult linux_backend_apply(LinuxGpuState* g, LinuxApplyCeilingTrans
     if (d->hasVideoClkOffsetKhz) requested |= LINUX_MUTATION_VIDEO_CLK;
     LinuxMutationResult mutation = linux_execute_transaction(
         requested, linux_apply_transaction_step, linux_apply_transaction_rollback, &context);
+    if (context.vfBaselineResetAttempted)
+        mutation.attemptedPhases |= LINUX_MUTATION_CURVE;
     scalar_curve_finalize_write_evidence(context.scalarReview, LINUX_MUTATION_GPU_OFFSET, mutation);
     if (context.scalarReview.refusedWithoutWrite)
         mutation.attemptedPhases &= ~LINUX_MUTATION_GPU_OFFSET;
