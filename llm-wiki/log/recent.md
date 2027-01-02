@@ -5,6 +5,155 @@ Newest-first rolling memory. Archive older entries to `archive-YYYY-Www.md` when
 This log is PUBLIC (tracked since 2026-10-22): every entry follows the same
 rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
 
+## 2027-01-02: PR #25 follow-up fixes (3 blockers from CI/review on `fcaec7c`)
+
+- **Windows resume under lockout:** `inbox.resumeDiagnosticPending`
+  (`source/main_service_logon_coordinator.cpp`) and lockout early exits in
+  `service_lifecycle_attempt_standby_restore()` now call
+  `service_mark_settings_not_in_force()`, re-read controls, and reconcile a held fan on
+  resume even when automatic restore is paused; `tests/integrated_sim_fuzz.cpp` keeps
+  `model.lockedOut` latched across explicit non-fan Applies while `heldByFailure` is true.
+- **Windows fanless handback & owned-count fallback:** `nvml_emergency_fan_handback()`
+  (`source/main_runtime_nvml_fans.cpp`) returns `ABSENT` when `getNumFans` answers
+  `NOT_SUPPORTED`/`FUNCTION_NOT_FOUND` with no owned/known fans, and falls back to
+  `ownedFloor` when `getNumFans` fails in a freshly restarted process (`12930`, `12931`).
+- **Windows released-point verification:** `apply_verify_curve_targets()`
+  (`source/gpu_backend_apply_verify.h`) accepts `releasedPoints` and checks them with
+  kHz/placeholder tolerance instead of exact-Hz captured equality.
+- **Pipe note:** reverted the no-op `service_ipc_outcome_after_response()` call on admitted
+  connections (`main_service_pipe.cpp`) to match `22219`; the `g_serviceStopEvent` wake stays.
+
+## 2027-01-02: PR #25 review fixes (code-level, uncompiled in this pass)
+
+- **Scope:** addressed all 16 review blockers plus 6 non-blocking items across Windows and Linux
+  in commits on PR #25: fan emergency holds across automatic restores and unrelated explicit
+  Applies, Windows last-known/owned fan count (`ServiceOwnershipMarker` v3, decoding v1/v2),
+  `coolEveryFan` emergency retries, Windows resume control-read check and bounded watchdog wait,
+  Windows FLATTEN/global-VF/released-point/authoring/overdrive fixes, Linux early VF rollback
+  propagation, `REPLACE_PROFILE` VF cleanup, `MEM_OFFSET` rollback ordering, refused clock limit
+  tracking, TUI draft scope preservation, lost-intent `REPLACE_PROFILE` promotion, and
+  identity-checked marker-first fan reconciliation.
+- **Non-blocking and docs:** Windows GUI `FIXED 100%` hold confirmation, power-less Linux
+  default uncertainty mask, non-fan `REPLACE_PROFILE` hold preservation, fan-only uncertainty
+  intent cleanup, pipe response-read charging and stop-event wake, `ci.yml`
+  `persist-credentials: false`, `sim_mutation_check.py` `errors="replace"`, and trimmed
+  `CHANGELOG.md` `Unreleased` (372 words, max 142 chars).
+- **Verification note:** tests, lint, and full build were intentionally deferred to the next
+  pass per user request; regression assertions were added (`12927-12929`, `20595`, `17326-17327`,
+  `8169-8170`).
+
+## 2027-01-01: Refused clock limits and early reads after a resume (PR #25 review)
+
+- **A refused clock limit never takes another one away (Windows).** Recovery asked for the
+  limit again, the driver declined, and the undo released the one that still held a
+  half-written curve down. Rules: `clock-transition-audit.md`, "A clock limit the driver refuses".
+- **A refused limit that could not be undone is on record** and the message says so.
+- **A resume waits for the curve (Windows).** An empty or half-filled table made good settings
+  look impossible, or had them written half (`windows-architecture.md`).
+- Checked with `tests/clock_transition_tests.cpp` and `17475-17479`; each fails without its
+  fix. Whether a real driver returns such a table after a wake is not known. Not run on hardware.
+
+## 2027-01-01: Mutations nobody noticed (PR #25 review)
+
+Six Windows mutations had gone unnoticed after the offset order changed. Closing them, and
+running the extended fuzz format with more seeds, found:
+
+- **Linux:** with an offset set, a clock out of reach was found out by writing and rolled back.
+  The check before the first write had lost its range test for offsets that move.
+- **Windows:** a selective offset of 12 MHz or less was not restored after a suspend; the
+  curve at stock was within the tolerance.
+- **Windows, cards with an offset control of their own:** a GPU-wide offset together with a
+  point in exact Hz counted twice when a selective offset was in force before.
+- **Removed:** a second lookup of how many points the outgoing offset leaves out. No sequence
+  reached it, not even a curve made of own points only; the first lookup answers.
+- **Rejected:** judging written offsets more loosely for drivers that round them. No case was
+  found in which the strict check refuses a flat tail whose clocks are right.
+- **Test model:** a fan hold after a partial handback covers the held fans only.
+- Not run on hardware.
+
+## 2027-01-01: Stricter simulation (PR #25 review)
+
+- **Found by the stricter checks (Windows):** on a card without a clock limit control, own
+  curve points ran faster by a new GPU-wide offset until the curve write, and the curve
+  correction kept moving points that were close enough. Rules:
+  `clock-transition-audit.md`, "Order of offset and point writes".
+- **Found by the fuzzer with a stricter reference (Linux):** the clock limit of a failed
+  change stayed on the card and nothing said so.
+- **The recorded RTX 5070 table** has 127 graphics points; its last entry belongs to another
+  clock domain (405 MHz at 540 mV) and the simulation now says so.
+- **Not modelled, because nothing was recorded:** what the NVML graphics offset does to the
+  VF table of a Blackwell card. The virtual driver keeps it in a register of its own.
+- **Rejected:** holding own points down by the whole rise. Under their lower neighbours they
+  read back a foreign clock, and an Apply that fits was refused.
+
+## 2027-01-01: Notices, drafts and refused connections (PR #25 review)
+
+- **Heat warning:** derived from the setting instead of the driver's target readback, one
+  episode per GPU, and no longer lost while the tray icon is missing.
+- **Linux TUI:** settings the GPU does not run are left out and named, like in the Windows
+  window. "Nothing was written" is only said for a request refused as outdated.
+- **Rejected:** treating everything unconfirmed as missing in the TUI. After a failed Apply
+  the previous settings are normally back, so there only what the readback contradicts is
+  left out (`tui_domains_not_in_force()`); otherwise the next edit dropped them.
+- **Linux record of a returned fan:** see `fan-control.md`, "Emergency hold".
+- **Found on the way (Windows):** after a switch of the GPU the curve rows were first drawn
+  from the draft of the card shown before.
+- **Refused pipe connections:** `ReadFile()` on the unread rest of a request returned at once
+  and the answer was thrown away. The rest is now discarded and the wait for the client is
+  short; whoever stays connected pays for it.
+- Not run on hardware.
+
+## 2027-01-01: Offsets that rise, and conflicts seen too late (PR #25 review)
+
+- Every path that raises the driver's offset lowers raised points first and stops when it
+  cannot. A flat tail is judged without the offset the request replaces. Rules and test
+  numbers: `clock-transition-audit.md`, "Order of offset and point writes".
+- **Found by the new scenarios:** a Windows Apply failed on a card whose driver has no clock
+  limit control, and a remembered guess of the selective offset hid the own one.
+- **Rejected:** checking the conflict only on the rebuilt targets. It turned a clean refusal
+  into a failed Apply with unconfirmed settings; the driver-quirk matrix showed it.
+- **Kept:** on Windows an impossible flat tail under an offset that sits in the VF table is
+  found after the reset to stock, because a shaped curve is only an estimate there.
+- Not run on hardware.
+
+## 2026-12-31: Fans given back, held and reported (PR #25 review)
+
+- A GPU without fan-policy control is returned to Auto after a failed Apply instead of being
+  held at 100 %. With a fan out of reach the others cool for it. A held fan is no longer part
+  of what an unrelated Apply changes, and clients see the state that runs. Rules and test
+  numbers: `fan-control.md`, "What an emergency handback may count as safe".
+- **Rejected:** adding the held fan to the request ("carry"). It was written, restarted or
+  released depending on the scope of that request.
+- The scheduled campaign unpacks and verifies its compiler (`.github/actions/windows-toolchain`
+  with `msvc: "false"`); `--fetch-toolchain` alone only downloads archives. A gate checks it.
+- The mutation tool refuses unknown options, reports every moved anchor at once and runs the
+  Linux daemon suites side by side.
+
+## 2026-12-31: Two-GPU campaign, write order and leftovers (PR #25)
+
+- **New layers:** the `--wide` campaign with shrinking, a driver-quirk matrix, simulated
+  service loops, race detection on the Linux daemon, coverage lists and two accounts
+  against the packaged daemon. See `testing.md`.
+- **Found and fixed:** points of earlier settings that stayed under the new ones, short
+  overshoots while offsets and points change places, a hard lock released by unrelated
+  changes, curve writes the driver dropped, a clamp that stayed after a refused Apply, the
+  editable points of one GPU used for another, Reset without a clock-limit control, and a
+  Linux fan curve that stood still after an incomplete resume. Rules:
+  `clock-transition-audit.md`, `fan-control.md`.
+- **Later seeds, five more:** a lost exact write that passed as success because no clock was
+  asked for that point, low points that kept the outgoing offset, an offset set on a curve
+  whose recovery had failed, a negative offset that changes its place under raised points
+  (both systems), and a hard lock refused after a flat tail (Linux). A shortened sequence can
+  fail for another reason than the original: replay both.
+- **Harness:** the Windows simulation no longer forces writes to the disk, which took most
+  of its run time.
+- **Rejected:** keeping settings lost in a suspend apart from uncertain ones after a partial
+  Apply. The next resume would then replay values nobody confirmed (`21425`).
+- **Scenarios need the original numbers:** offsets of 30 MHz or less are noise to the
+  detector, so a scenario with 30 never met the defect a 24 MHz offset showed. Every fix
+  here has a mutation that must fail its scenario.
+- Not run on hardware: all of it. Open points are in `hardware-checks.md`.
+
 ## 2026-12-30: Linux fan polls and saved settings after a restart
 
 - One unreadable GPU UUID no longer ends manual fan control: it is a failed poll
@@ -15,6 +164,378 @@ rules as the topic pages (`secret-leak-prevention.md`, "Public wiki safety").
   settings an earlier boot saved; a daemon restart within the boot still does
   (`16084-16087`). See [multi-gpu.md](../multi-gpu.md).
 - Not run on hardware: how NVML answers a UUID query right after a wake.
+
+## 2026-12-29: Seventh-review fixes: recovery answers, drafts, settings not in force (PR #25)
+
+- **Fan recovery is bound to one failure** on both systems, and a hold ends together
+  with everything it published once the driver verifiably has the fan. Rules:
+  `fan-control.md`, "Emergency hold". Supersedes `ServiceFanHoldCarryScope`.
+- **Windows drafts no longer write back foreign changes:** control revision, draft
+  rebase; `windows-architecture.md`, "Drafts, control revision".
+- **Failed Windows restores stay visible per setting.** The case behind it: a hard lock
+  that fits a warm curve lies below neighbouring points of the cold one. Refusing it is
+  correct; reporting it as active was not. The initial Apply succeeds because the curve
+  is lower when warm.
+- **Found by the new tests:** withdrawing an outdated fan setting counted as choosing
+  100 % in the window; a refused crash handback was not published on Windows; the
+  Windows hold outlived a suspend while automatic restore was paused; marks of a
+  dropped intent could return with the next one.
+- **Fuzz model:** the general exemption for an uncertain state is gone. Two model rules
+  were corrected to the documented behaviour: an offset without a reset does not
+  confirm the curve below it, and a whole profile releases owned settings only.
+
+## 2026-12-29: Sixth-review fixes, production clients under simulation (PR #25)
+
+- **Fan hold (`fan_recovery_policy.h`, shared):** a manual fan setting from before a
+  failure is dormant. Clients leave it out of unrelated requests; the service and
+  the daemon refuse one that is not marked as a deliberate choice
+  (`SERVICE_REQUEST_FLAG_FAN_RECOVERY`, protocol v43). An Apply without a fan, in
+  any scope, keeps the hold (`ServiceFanHoldCarryScope`, Windows) and the ownership
+  marker (`linux_apply_settlement.h`) until the driver confirmed Auto.
+- **Linux unconfirmed settings:** kept per domain with their reason (failed write or
+  lost in a suspend). Only a write of that domain, a complete restore or Reset ends
+  it. `expectedControlRevision` refuses a request built on an outdated state.
+  Repeating an operation id answers from the journal.
+- **Windows defects found by running the real window or the extended fuzzer:**
+  - a scoped Apply compared an offset with a cached reading, so a uniform offset
+    lost in a suspend was reported as restored; it is read again now;
+  - a lock-only baseline reset dropped an offset that lives in the VF table while
+    the service still reported it (`service_legacy_reset_keeps_offset()`). The
+    Linux daemon releases it and says so; that difference is intended;
+  - recovery to defaults kept the lock marker, and a GPU without clock-pin support
+    then refused every memory write;
+  - the service dropped the connection before the client had read the answer;
+  - profile Save, newer drafts, lock moves and 1-2 % fan steps (see the changelog).
+- **Known limit:** Pascal cannot restore a uniform offset together with a FLATTEN
+  after a suspend although two separate Applies can create that state; the service
+  reports the restore as refused. An impossible lock on top of applied settings is
+  decided after the baseline reset and ends at verified defaults.
+- Test structure, models and mutations: `testing.md`, "Client session simulations".
+
+## 2026-12-29: Fifth-review fixes, client-session sims, and extended fuzz discoveries (PR #25)
+
+- **Production fixes:**
+  - **Linux emergency fan hold & per-domain uncertainty (F1, F3, `rand 282`):**
+    separated `ctl.fanRecoveryHold` from `ctl.uncertainDomains` in
+    `source/linux_gpu_controller.h`, `source/linux_daemon.cpp` (800 lines),
+    `source/linux_daemon_snapshot_runtime.cpp`, `source/linux_fan_runtime.h`,
+    `source/linux_fan_ownership.h`, and `source/linux_auto_restore_runtime.h`.
+    Unrelated Applies strip dormant fan intent during hold; fan-only Auto
+    clears only `FAN` uncertainty; partial manual-fan Applies refuse pre-write
+    while other domains stay uncertain; the daemon stores its record as
+    `LINUX_DAEMON_RECORD_UNCERTAIN` when uncertainty remains across
+    restart.
+  - **Linux pre-write conflict & per-point unowned refusals (F2, F4, `s14-st38`):**
+    added `linux_curve_targets_conflict_with_absolute_intent()` and
+    `linux_find_unowned_vf_scalar_conflict()` in `source/linux_curve_targets.h`
+    and widened the unowned-scalar guard in `source/linux_backend_mutation.cpp`
+    (789 lines) so conflicting `FLATTEN`/explicit updates and non-resetting
+    uniform/selective transitions over unowned offsets refuse with `dw=0`.
+  - **Fan handback setter conflict & final emergency retry (F8A/B):** added
+    `FanHandbackAutoResult`, `assumedAutoCount`, and
+    `fan_emergency_handback_execute_ex2()` in
+    `source/fan_emergency_handback_policy.h` (wired on both OSes).
+  - **Additional fuzz-discovered production fixes:**
+    - `apply_legacy_scalar_replaces_curve_offsets()`
+      (`source/gpu_backend_apply_scalar_shift_runtime.h`,
+      `source/gpu_backend_apply.cpp` 1476 lines,
+      `source/gpu_backend_apply_targets.h`) clears leftover negative VF offsets
+      on Windows legacy uniform replacement (`r5_f5_pascal_sel_uni_sel`).
+    - `reset_oc_before_gui_apply()` (`source/gpu_backend_reset_baseline.cpp`)
+      and `apply_power_settings()` (`source/gpu_backend_apply_power.h`) read
+      live NVML power before comparing `g_app.powerLimitPct` so Windows standby
+      restore rewrites limits reset to 100% (fuzz `seq=62`, `21052`, `M43`).
+    - `SimDaemonHost::start_daemon()` increments `g_daemonServiceInstanceId`
+      across simulated restarts so stale clients hit `SERVICE_STATUS_STALE_STATE`.
+- **Verification & infrastructure (F5, F6, F7, F9, F10):**
+  - Updated `sim_reference_model.h` for `SERVICE_MUTATION_DOMAIN_VF_CURVE`
+    replacement (resolving all 4 pinned fifth-review seqs) and hardened
+    `VirtualGpuDevice::clear_excursions_if_all_bounded()` (`20592-20594`, `M40`).
+  - Added persistent `windows_gui_session_sim_fixture.cpp` (`21200-21234`) and
+    `linux_tui_session_sim_fixture.cpp` (`21100-21193`, incl. `AF_UNIX`
+    round-trip), wired into `tools/security_gates.py` and `tools/sim_gates.py`.
+  - Expanded `integrated_sim_fuzz.cpp` (19 seeds + 4 pinned seqs, per-domain
+    `RetiredNonFanGuard`, coverage gates, clean-stock-rollback-unlock check
+    for `rand 1570`), added `M36-M43` to `tools/sim_mutation_check.py`, and
+    expanded `sim-extended.yml` to 25,000 multi-seed Linux fuzz sequences plus
+    Windows `part3` mutations.
+
+## 2026-12-29: Fourth-review production fixes, fuzz/ref-model/diff/CI hardening (PR #25)
+
+- **Fourth-review production fixes (A–F + fuzz discoveries):**
+  - **Linux retained lock/explicit-point composition (A & B):** in
+    `source/linux_backend_mutation.cpp`, non-resetting legacy GPU-offset
+    requests when `committedIntent` retains a `FLATTEN`/`HARD` lock or explicit
+    curve edits now compose into the VF curve (`retainedCurveIntent` copies
+    retained graphics constraints into `combinedGraphics` while keeping
+    non-graphics domains untouched). Feasible `+20`/`0`/`-30` preserve the
+    retained ceiling/edits with `scalar=0`; conflicting `+105` over `FLATTEN@55`
+    (Turing/Lovelace/Blackwell) and `+180` over explicit `ci=32` fail safely
+    with zero ceiling breach (`21010-21016`, `20929`, `M26`).
+  - **Linux post-crash unowned VF/scalar refusals (C & D):** refuse non-resetting
+    uniform scalar over unowned live VF offsets (`seq=260`, `21017`, `M27`) and
+    non-resetting selective VF offset over an unowned live NVML scalar
+    (`seq=3810`, `21018-21019`, `M31`) before mutation unless `resetOcBeforeApply`
+    or `DESIRED_SCOPE_REPLACE_PROFILE` is requested.
+  - **Windows & shared emergency handback retry + dedup (E):**
+    `fan_emergency_handback_execute_ex()` performs one bounded emergency duty
+    retry when `!autoWriteOk[f]` and attempt 1 leaves neither verified Auto nor
+    verified emergency cooling (`recoveryEmergencyAttemptedCount`, `20587`,
+    `20980-20981`, `21020`, `M29`). Added
+    `AppData::lastRollbackFanHandbackAutoVerified` so verified rollback Auto
+    skips a duplicate `nvml_emergency_fan_handback()` pass (`20981`, `M28`),
+    keeping `source/main_service_lifecycle_apply.cpp` at 796 lines.
+  - **Linux emergency ownership snapshot & stale fault cleanup (F, rand 709,
+    Windows rand 251):** `populate_snapshot()` reports `FAN_MODE_FIXED` (with
+    emergency duty and dormant worker flags) whenever the ownership marker
+    matches the selected GPU and `fanFault` holds non-Auto emergency/unresolved
+    ownership (`21021`, `M30`); both `daemon_fan_ownership_release_for_uncertain()`
+    (`source/linux_fan_ownership.h`) and `service_fan_fault_clear_stale_handback()`
+    (`source/main_service_fan_fault.cpp`) clear stale `REPEATED_FAILURES`
+    non-Auto handback faults after verified Auto handback (`21022`, `21025-21026`,
+    `M32`, `M35`). Fixed `tests/windows_full_sim_harness.h::reset_in_process_globals()`
+    to clear `g_serviceFanFault` and `g_serviceFanFaultSerial`.
+- **Verification & infrastructure (G–M):**
+  - **Pascal `seq=71` reachability (H):** confirmed Linux CT-01 legitimately
+    refuses non-resetting MEM Apply over live negative VF offsets on Pascal
+    (`memoryMayDropFlatten` in `linux_apply_ceiling.h`), whereas Windows only
+    flags `outgoingOwnedFlatten` (`gpu_backend_apply.cpp`); modeled per-platform
+    reachability explicitly in `tests/integrated_sim_fuzz.cpp` and verified
+    zero-write refusal on Linux (`r4_h_seq71_pascal_neg_mem`).
+  - **Reference model & retired-intent guard (I & J):** upgraded
+    `tests/sim_reference_model.h` to check every populated editable VF point,
+    retained `FLATTEN` ceilings (with exact zero allowance on graphics writes
+    and quantized thermal-boost shift on sparse non-graphics updates), retained
+    explicit absolute edits, `HARD` pin (`expectedPinActive`),
+    `expectedFlattenActive`, and untouched mem/power; separated Windows vs
+    Linux legacy replacement semantics (`legacyGpuOffsetReplacesLockAndPoints`);
+    added `M33`/`M34` negative controls (`20588-20589`); added independent
+    `RetiredNonFanGuard` across fan-only Auto and resume in
+    `tests/integrated_sim_fuzz.cpp`.
+  - **Fuzzer & CI (G & L):** added `--count`/`--seed`/`--start`/`--seq`/
+    `--continue`/`--max-failures`, decoded trace dumps, C byte dumps, and 14
+    named seeds (all Round 3 & Round 4 reviewer byte sequences) to
+    `tests/integrated_sim_fuzz.cpp`; added `GC_SIM_SEED_START`/`GC_SIM_SEED_END`/
+    `GC_SIM_PROGRESS` sharding; updated `.github/workflows/ci.yml` with
+    self-tests, fuzz corpus, fast critical mutations, and split-OS
+    `differential-compare` job, plus `.github/workflows/sim-extended.yml` for
+    scheduled `160x400` Linux walks, 5,000-sequence fuzzing, ASan+UBSan sim,
+    sharded 4x40x120 Windows walks, and full mutation suites.
+  - **Differential compare & `hiddenPostCrashPin` (K & M):** fixed stale `r` in
+    `tests/linux_full_sim_scenarios_ext.h`, expanded `DIFF_SUMMARY` to 20 fields
+    (incl. `vfMin`, `vfMax`, `vfHash`, `lock`, `excl`, `faultKind`) and 10
+    scenarios (incl. `flatten_scalar_uniform`), enforced `EXPECTED_COMMON`
+    across both OSes (`--self-test` 9/9, live `10/10 matched`), and separated
+    physical `safeTransitionCeilingMHz` from observable post-SIGKILL peak in
+    `tests/linux_full_sim_scenarios.h` (`21023-21024`).
+- **Open note:** `linux_daemon.cpp` clears `ctl.stateUncertain` on a successful
+  sparse fan-only Apply even if suspend reset hardware to stock while a retained
+  `FLATTEN`/power intent remained in `ctl.activeDesired` (noted for future
+  scoping; `linux_daemon_commit_rollback_tests.cpp` was kept unchanged).
+- **Additional Windows `HARD`-lock defects caught by the upgraded `160x120`
+  full-curve reference model:**
+  - `source/gpu_backend_apply.cpp:611` checked `outgoingOwnedFlatten`
+    (`FLATTEN` only) instead of `outgoingOwnedFlattenCi >= 0`, so releasing an
+    owned `HARD` pin via a non-resetting uniform GPU offset skipped
+    `apply_build_curve_targets()` and left the `HARD` anchor stale/shifted
+    (reproduced across all 4 shards: `s12-st84`, `s55-st85`, `s95-st13`,
+    `s122-st3`).
+  - `source/gpu_backend_apply_targets.h:234` computed `FLATTEN -> HARD` anchor
+    deltas against hardware-clamped flattened plateau points (`-2181/-2182 MHz`);
+    now resets that point to the incoming batch offset and lets the NVML `HARD`
+    pin enforce `lockMhz`.
+  - Covered by strengthened `10F-7b` and new `10F-7c` (`20999`), verified by
+    4-shard Windows `160x120` (`507.0s` wall-clock, 0 failures).
+  - Fixed Windows ASan stack overflow in `windows_full_sim_fixture.exe` by
+    making `SimServiceHost host{}` `static` and splitting `run_suite_10f_*`
+    into `GC_NOINLINE` siblings (was 641 KB in one frame under ASan).
+- **Ratchets preserved:** `source/main.cpp` = 796,
+  `source/gpu_backend_apply.cpp` = 1476,
+  `source/main_service_lifecycle_apply.cpp` = 796.
+
+## 2026-12-29: Third-review production fixes and extended-walk discoveries (PR #25)
+
+- **Third-review production fixes (A–E):**
+  - **First-Apply manual fan ownership (A):** tracked `fanMutationAttempted` and
+    incomplete rollback handback outcomes on `AppData`; rollback runs
+    `nvml_emergency_fan_handback()` on attempted mutations and
+    `service_release_owned_fan_on_write_failure()` publishes the fault without
+    a duplicate pass (`20980-20981`, `M21`).
+  - **Silent ineffective emergency speed write (B):** removed the
+    `!emgRes[f].dutyWriteOk` gate in `fan_emergency_handback_execute_ex()` so
+    `SILENT_NOOP`, clamping, or contradictory/missing readbacks all trigger one
+    bounded Auto recovery attempt (`20982`, `20986`, `M22`).
+  - **Linux transient `getNumFans` failure (C):** cached identity-verified
+    `lastKnownFanCount` across `linux_backend_nvml_write.cpp` and
+    `linux_backend_fan_control.h`; `daemon_release_fan_to_driver()` publishes
+    `ctl.fanFault` when shutdown handback is incomplete (`20987`, `M23`).
+  - **Linux 6-way selective→uniform cleanup (D):** cleared positive VF offsets
+    before any incoming scalar sign and added
+    `linux_clear_superseded_vf_after_scalar()` in
+    `source/linux_apply_graphics_submission.h` (`20988-20993`, `M24`).
+  - **Windows zero-gap & sign-mismatch guard (E):** clamped tolerance and
+    counted zero gaps in `vf_live_selective_gpu_offset_matches_shape()` and
+    clamped opposite-sign `oldComponent` in `gpu_backend_apply_targets.h`
+    (`seed=23, 63`, `20983`, `M25`).
+- **Four additional real Windows bugs caught by upgraded `RefDomainState`:**
+  - `seed=1 step=32` (Pascal): CT-01 clamp-unavailable refusal set
+    `*hardwareWriteAttemptedOut = true`, wiping active `FLATTEN` ownership; moved
+    assignment after `clockCeiling.must_refuse_transition()` (`20997`).
+  - `seed=8 steps 27/30` (Blackwell): `zeroPriorScalarBeforeCurveBatch` forgot
+    `currentActiveGpuOffsetExcludeLowCount = 0`, leaking shifted deltas onto
+    excluded low points (`20998`).
+  - `seed=20 step=32` (Lovelace) & `seed=12 steps 79->84` (Future Arch):
+    non-resetting replacements over owned `FLATTEN` tails left `-2500 MHz`
+    crushed tails or broke `uniform_curve_offset_khz()`; wired
+    `outgoingOwnedFlattenCi` (for owned `FLATTEN` and `HARD` locks), batch
+    offset replacement, and `cleanupMask` verification (`20999`).
+  - `seed=41 steps 91->97` (Turing): negative uniform scalar skipped
+    `apply_clear_positive_vf_before_scalar()`, leaving `+53 MHz` residual from
+    a replaced `HARD` anchor bump (`21000`).
+- **Simulation & tooling hardening (F–N):** ownership-aware exclusion checks
+  (`seed=8`, `20994-20995`), `RefWalkStats` independent of `ref_model_reset()`,
+  `oracle_check_no_orphaned_manual_fan_ex()` across all fans & PCI-matched
+  GPUs, live curve-runtime frozen-sensor tests (`20984`, `20996`),
+  `g_serviceLifecycleInbox` / `g_serviceLifecycleState` assertions (`20971`),
+  hardened `integrated_sim_fuzz.cpp` (10 ops, 7 seeds incl. reviewer bytes,
+  `--replay`, `GC_INT_FUZZ_TRACE=1`, wired into CI), strict
+  `sim_differential_compare.py` (manifest/schema/`--compare-files`/
+  `--self-test` 7/7, live `9/9 matched`), exact `sim_mutation_check.py`
+  (`M1`-`M25`, `--self-test` 6/6, Linux `7/7 killed`), and Linux
+  `160×120` + `160×400` passing (with `hiddenPostCrashPin` tracking for
+  unpersisted SIGKILL-lost clamps lacking an NVML getter).
+- **Trims & gates:** deduplicated `service_release_owned_fan_on_write_failure()`
+  so `source/main_service_lifecycle_apply.cpp` stays under 800 lines (797);
+  kept `source/gpu_backend_apply.cpp` at 1476 and `source/main.cpp` at 796.
+
+## 2026-12-28: Second-review production fixes and simulation hardening (PR #25)
+
+- Fixed CI failures: isolated `linux_backend_emergency_fan_handback` in
+  `tests/linux_nvml_lifetime_tests.cpp` and added controllable mock +
+  `15085`/`15086` assertions in `tests/linux_daemon_commit_rollback_tests.cpp`
+  (resolving `14401`); normalized 8.3 short `GetTempPathA()` paths via
+  `GetLongPathNameA()` and checked directory creation in
+  `tests/windows_full_sim_win32_shim.h` (resolving `20803` without changing
+  production containment).
+- Fixed demonstrated production defects:
+  - Retired all non-fan tuning domains when retaining emergency fan ownership
+    (`service_fan_runtime_handback_publish(..., true)`,
+    `service_disable_automatic_restore(..., true)`) so a later fan-only Apply
+    and resume cannot resurrect rolled-back OC/power/locks (`20950-20957`).
+  - Allowed `apply_clear_positive_vf_before_scalar()` on mixed-sign curves and
+    active `LOCK_MODE_FLATTEN` tails while preserving negative points through
+    the scalar write (`20958-20962`).
+  - Added `linux_clear_positive_vf_before_scalar()` and pre-write refusal when
+    curve readback is missing on non-resetting Linux scalar transitions
+    (`20926-20931`); re-enabled non-resetting requests in the Linux random walk.
+  - Stopped `fan_emergency_handback_execute_ex()` from reusing stale pass-1 Auto
+    evidence after intervening pass-2 manual writes when readback returns
+    unsupported, adding one bounded Auto recovery attempt and honest status tags
+    (`20584-20586`, `20932-20935`, `20963-20967`).
+  - Routed Linux graceful shutdown through
+    `linux_backend_emergency_fan_handback()` (`20936-20937`) and published
+    incomplete uncertainty handback outcomes into `ctl.fanFault`
+    (today `daemon_fan_fault_record()`).
+  - **Additional defects caught by expanded verification:** Ampere `seed=97
+    step=55` exposed `linux_apply_reset_baseline()` unlocking clocks before
+    resetting raised VF offsets (fixed in `source/linux_apply_baseline.h`,
+    `20938-20939`, `M20`); 9-scenario differential comparison surfaced
+    `setClockOffsets` falling through to legacy global setters on operational
+    errors (fixed in `source/linux_backend_clock_offsets.h` and
+    `source/main_runtime_nvml.cpp`, `20944`).
+- Upgraded simulation infrastructure: persistent `RefDomainState` (with
+  preserved-`FLATTEN` awareness, split-backend checks, acceptance-rate floor),
+  `tests/integrated_sim_fuzz.cpp` (real `SimServiceHost`/`SimDaemonHost`
+  orchestration), completed `SimFaultScheduler` (`externalPhasePtr`,
+  `onBoundary`, `RESET_HARDWARE`, `NO_PROGRESS`, `STALE`/`CONTRADICTORY`,
+  `appliedCount`, `unsupportedFaultCount`), TLS Linux `LockOrderOracle`,
+  `windowExcursionUnderCooling` + `requireFaultOnAllDead` + integrated sensor
+  plausibility, `tools/sim_differential_compare.py` (9/9 matched), and hardened
+  `tools/sim_mutation_check.py` (mandatory baseline, strict pinned toolchain,
+  expected assertion scoring, Linux support, `M1`-`M20`).
+
+## 2026-12-28: Simulation review fixes, emergency handback policy, and mutation testing
+
+- Replaced transactional `nvml_set_fan_manual(100)` across emergency handback
+  paths on Windows and Linux with shared non-transactional
+  `fan_emergency_handback_execute()` (`source/fan_emergency_handback_policy.h`),
+  putting compact per-fan summary (`[f3:...]`) first in `ServiceFanFault::detail`
+  so per-fan fault tags are not truncated and preserving emergency/unresolved
+  ownership until verified Auto or Reset.
+- Closed watchdog coverage gaps by wrapping
+  `service_release_owned_fan_on_write_failure()`, `service_shutdown_owned_fan()`,
+  `escalate_fan_runtime_handback()`, and post-lock `SERVICE_CMD_APPLY` /
+  `SERVICE_CMD_RESET` bodies in `ServiceHardwareWorkScope`.
+- **Additional production defect caught and fixed:** strengthened cold-boot
+  overflow test `20747` exposed that Windows
+  `source/gpu_backend_apply_lock_pretail.h` hardcoded `baseIsPostReset = false`
+  even on proven unshaped stock curves (`CURVE_PLAN_EVIDENCE_UNSHAPED_LIVE`),
+  letting infeasible cold-boot profiles arm a clamp and sleep before refusing.
+  Windows now uses `LIVE_BASE` on proven unshaped stock (`AGREEMENT` retained
+  for shaped curves), matching Linux; covered by `20747` and mutation `M9`.
+- **Two additional real split-backend bugs caught by `GC_SIM_EXTENDED=1`:**
+  `seed=27 step=102` (Turing) exposed uncapped positive scalar stacking over
+  positive selective VF offsets during non-resetting Apply (fixed via
+  `apply_clear_positive_vf_before_scalar()` in
+  `source/gpu_backend_apply_scalar_shift_runtime.h`, Suite 9D-2 `20844-20845`);
+  `seed=37 steps 85->87->88` (Ampere) exposed stale selective VF state masking
+  a live non-zero NVML scalar in `source/main_gpu_state.cpp`, leaving `+89 MHz`
+  live after releasing a hard pin on a `-8 MHz` selective Apply (fixed by
+  treating live non-zero NVML scalar as authoritative on split backends, Suite
+  9D-3 `20846-20847`).
+- **Direct-IPC observation (Linux):** raw legacy direct-IPC requests sending
+  `hasGpuOffset=1` with `resetOcBeforeApply=false` over an uncleared unlocked
+  VF curve bypass `linux_tui_prepare_apply_request()`; documented as a design
+  limit in `clock-transition-audit.md`.
+- Upgraded QA infrastructure: centralized `tests/test_exit_status.h` (preventing
+  POSIX `% 256` silent pass), proper `pl_mutex_destroy(&g_lock)` across Linux
+  restarts, wired `LockOrderOracle::check_disk_io()`, window-peak and
+  degraded-cooling thermal safety oracles (`20500`, `20512-20515`),
+  `tests/sim_fault_scheduler.h` + 192-entry ring trace,
+  `tests/sim_reference_model.h` (`20550-20563`) with tight
+  `ref_transition_ceiling_mhz()`, extended Windows Suite 9 (`20820-20843`) and
+  Linux Suite 6 (`20900-20925`), fixed PnP disable/re-enable (`20779`) and
+  Linux true failed rollback (`20914-20918`), upgraded `stateful_sim` with
+  production emergency handback + real `VfTailFloor` learning + persistent
+  `fanOwned`/`fanFaultPublished` tracking, and added `tools/sim_mutation_check.py`
+  (`M1`-`M11`, 11/11 killed, 0 survived).
+
+## 2026-12-28: Comprehensive headless GPU/OS simulation suite and failed-Apply fan handback fix
+
+- Built a unified deterministic virtual hardware/OS simulation world
+  (`tests/sim_gpu_profiles.h`, `tests/sim_virtual_world.h`,
+  `tests/sim_driver_dispatch.h`, `tests/sim_invariants.h`,
+  `tests/sim_virtual_world_tests.cpp`) covering 9 GPU profiles (Pascal, Turing,
+  Ampere, Lovelace, Blackwell with optional `-1005 MHz` tail-floor saturation,
+  Unsupported/Future with default read+write, Fanless Notebook, CMP mining,
+  Integrated SoC), closed-loop integer milli-°C thermal physics, Boost drift,
+  instantaneous `F-APPLY-CEILING` overdrive detection, `LockOrderOracle`, and
+  8 universal safety oracles.
+- Added full integrated headless simulators executing real production code:
+  `tests/linux_full_sim_fixture.cpp` (real `linux_backend.cpp` +
+  `linux_daemon.cpp` + fan worker/ownership/boot-end/standby-stash across 5
+  suites + 40-seed random walk, wired into `LINUX_FIXTURES`) and
+  `tests/windows_full_sim_fixture.cpp` (real `GREEN_CURVE_SERVICE_BINARY`
+  over virtualized driver DLLs, clocks, HKLM registry, and WTS multi-user
+  sessions across 8 suites + 40-seed random walk, wired into
+  `run_windows_full_sim_fixture()`).
+- **Real bug found and fixed:** Windows random-walk exploration caught an
+  orphaned manual GPU fan when a failed Apply with `writeAttempted == true`
+  retired active intent via `service_disable_automatic_restore()` without
+  returning the hardware fan to driver Auto. Fixed via
+  `service_release_owned_fan_on_write_failure()` in
+  `source/main_service_lifecycle_apply.cpp` (called before
+  `service_disable_automatic_restore()` in both `main_service_pipe_switch.cpp`
+  and `main_service_lifecycle_apply.cpp`, falling back to emergency 100% if
+  Auto is refused and skipping NVML during `deviceRemoved`/crash recovery),
+  covered by Suite 2E, Suite 8, and `tools/sim_gates.py`.
+- Added cross-platform differential tests (`tests/sim_differential_tests.cpp`,
+  `20850-20899`), the 10th libFuzzer target `stateful_sim`
+  (`tests/stateful_sim_fuzz.h` + 6 binary corpus seeds under
+  `tests/fuzz-corpus/stateful_sim/`), and `tools/sim_gates.py`.
+- Software-simulated verification only; physical GPUs, live SCM/systemd
+  transitions, and real standby/driver-upgrade replays remain unverified by
+  this suite.
 
 ## 2026-12-27: Linux daemon journal kept per GPU
 

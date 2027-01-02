@@ -43,6 +43,11 @@
 #ifndef SERVICE_PIPE_SERVER_DRAIN_TIMEOUT_MS
 #define SERVICE_PIPE_SERVER_DRAIN_TIMEOUT_MS 1500
 #endif
+// How long a refused peer may take to read its answer and close.  Its request is
+// never waited for, so this is all of a worker's time it can use up.
+#ifndef SERVICE_PIPE_SERVER_REFUSAL_CLOSE_TIMEOUT_MS
+#define SERVICE_PIPE_SERVER_REFUSAL_CLOSE_TIMEOUT_MS 250
+#endif
 
 namespace gc_pipe_dispatch {
 
@@ -351,6 +356,16 @@ static void service_execute_checked_request(ServiceRequest* request,
     }
 }
 
+// False when the client did not close its connection in time (or kept sending).
+static bool service_pipe_await_response_read(HANDLE pipe, DWORD timeoutMs, const char* what) {
+    const ServicePipeCloseWait wait = service_pipe_wait_for_client_close(pipe, timeoutMs, g_serviceStopEvent);
+    if (wait != SERVICE_PIPE_CLIENT_CLOSED)
+        debug_log("service_pipe_server: client %s after the %s (budget %lu ms)\n",
+            wait == SERVICE_PIPE_CLIENT_LINGERED ? "kept its connection open" : "kept sending",
+            what, timeoutMs);
+    return wait == SERVICE_PIPE_CLIENT_CLOSED;
+}
+
 // ---------------------------------------------------------------------------
 // Admitted path: read the remaining fixed-size body, run the serialized
 // dispatch, and hand back the response snapshot. Transport faults here cost
@@ -398,6 +413,8 @@ static bool service_finish_admitted_connection(HANDLE pipe,
             service_ipc_class_name(requestClass),
             pipeErr[0] ? pipeErr : "unknown");
         outcome = SERVICE_IPC_CONNECTION_TRANSPORT_FAULT;
+    } else {
+        (void)service_pipe_await_response_read(pipe, SERVICE_PIPE_SERVER_IO_TIMEOUT_MS, "response");
     }
     service_admission_charge(caller->throttleKey, requestClass,
         service_ipc_connection_cost_tokens(outcome));
@@ -521,7 +538,7 @@ static bool service_serve_pipe_connection(HANDLE pipe) {
         ServiceIpcAdmissionDecision decision =
             service_admission_decide(caller.throttleKey, requestClass);
         if (decision != SERVICE_IPC_ADMITTED) {
-            // Reply without consuming an untrusted body: refusal must not buy
+            // Reply without waiting for an untrusted body: refusal must not buy
             // another body-read deadline for a peer already over budget.
             response.status = SERVICE_STATUS_ERROR;
             StringCchCopyA(response.message, ARRAY_COUNT(response.message),
@@ -551,6 +568,9 @@ static bool service_serve_pipe_connection(HANDLE pipe) {
         debug_log("service_pipe_server: refusal write failed: %s\n",
             pipeErr[0] ? pipeErr : "unknown");
         connectionOutcome = SERVICE_IPC_CONNECTION_TRANSPORT_FAULT;
+    } else {
+        connectionOutcome = service_ipc_outcome_after_response(connectionOutcome,
+            service_pipe_await_response_read(pipe, SERVICE_PIPE_SERVER_REFUSAL_CLOSE_TIMEOUT_MS, "refusal"));
     }
     service_admission_charge(caller.throttleKey, requestClass,
         service_ipc_connection_cost_tokens(connectionOutcome));

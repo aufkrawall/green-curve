@@ -289,7 +289,7 @@ def check_all(ctx, require_text, forbid_text, require_order_in_operation):
     require_order_in_operation(
         apply_cpp,
         "static bool apply_desired_settings_service(const DesiredSettings* desired",
-        "if (!apply_curve_plan_anchor_is_writable(desired, result, resultSize)) return false;",
+        "if (!apply_curve_plan_anchor_is_writable(desired, result, resultSize)) return apply_refused_as_impossible();",
         "ApplyClockCeilingGuard clockCeiling(desired, releasesCurveCeiling,",
         "the writable-anchor refusal precedes the transition clamp")
     # The Linux daemon refuses a proven curve-plan failure before its
@@ -582,7 +582,7 @@ def check_all(ctx, require_text, forbid_text, require_order_in_operation):
     require_text(apply_cpp, "const bool scalarBeforeKnownZero = desired->resetOcBeforeApply && desired->hasGpuOffset &&",
                  "the NVML-free sample is trusted only after a reset that owned the GPU-offset domain")
     require_text(apply_cpp, "provenanceShiftMeasured ? provenanceScalarShiftKHz : nullptr,\n"
-                 "            &targetBuildFailure)) {",
+                 "            &targetBuildFailure, outgoingOwnedFlattenCi)) {",
                  "the target build receives the measured shift only when it was measurable")
     require_text(targets_h, "if (projected && provenanceScalarShiftKHz)",
                  "only provenance points are compensated by the measured shift")
@@ -611,7 +611,7 @@ def check_all(ctx, require_text, forbid_text, require_order_in_operation):
         require_text(_p(ctx, "gpu_backend.cpp"), function + "\n    g_applyScalarShiftEvidence.clear();",
                      "GPU session changes invalidate retained NVML composition evidence")
     require_order_in_operation(
-        _p(ctx, "gpu_backend.cpp"), "static bool nvapi_set_gpu_offset(int offsetkHz, bool forceWrite)",
+        _p(ctx, "gpu_backend.cpp"), "static bool nvapi_set_gpu_offset(int offsetkHz, bool forceWrite, const bool* writtenAgain)",
         "g_applyScalarShiftEvidence.clear();", "bool ok = nvml_set_clock_offset_domain(",
         "a scalar write invalidates old measurement evidence before reaching the driver")
     require_order_in_operation(
@@ -638,8 +638,10 @@ def check_all(ctx, require_text, forbid_text, require_order_in_operation):
                  "offsetIntent && provenanceMode == APPLY_LOCK_PRETAIL_PROVENANCE_AGREEMENT",
                  "the pre-reset pre-tail check needs both estimates to refuse a provenance point")
     require_text(_p(ctx, "gpu_backend_apply_lock_pretail.h"),
-                 "apply_lock_pretail_provenance_mode(offsetInVfTable, false);",
-                 "the pre-reset pre-tail check uses the agreement rule on the VF-table route")
+                 "route.provenance = apply_lock_pretail_provenance_mode(\n"
+                 "        offsetInVfTable,\n"
+                 "        route.evidence == CURVE_PLAN_EVIDENCE_UNSHAPED_LIVE);",
+                 "the pre-reset pre-tail check uses agreement on shaped curves and live-base on proven unshaped stock")
     require_text(apply_cpp,
                  "apply_lock_pretail_provenance_mode(offsetInVfTable,\n"
                  "                                               desired->resetOcBeforeApply != 0);",
@@ -822,7 +824,7 @@ def check_all(ctx, require_text, forbid_text, require_order_in_operation):
     # same transaction, and targets are rebuilt after any such clear.
     require_text(linux_mutation_cpp, "|| clearStaleGpuOffset || scalarReview.outgoingSurface)",
                  "a no-reset composed Linux apply schedules the stale NVML offset clear")
-    require_text(submission_h, "context->composedGpuOffset ? 0 : d->gpuOffsetMHz);",
+    require_text(submission_h, "context->composedGpuOffset ? 0 : d->gpuOffsetMHz)",
                  "the Linux GPU_OFFSET phase writes 0 for a composed offset")
     require_text(linux_mutation_cpp, "return linux_apply_graphics_submission(context);",
                  "the real scalar phase uses the tested named submission helper")
@@ -1001,7 +1003,7 @@ def check_all(ctx, require_text, forbid_text, require_order_in_operation):
                  "explicit Windows Reset recognizes an absent Pascal lock domain")
     require_text(linux_ceiling_h, "linux_clock_control_proven_absent(g, t)",
                  "Linux baseline and final lock use the absent-control rule")
-    require_text(linux_rollback_h, "const bool noClockControl = linux_clock_control_proven_absent(g, t);",
+    require_text(linux_rollback_h, "bool noClockControl = linux_clock_control_proven_absent(g, t);",
                  "Pascal rollback restores prior settings when no cap can exist")
     require_text(_p(ctx, "linux_backend_reset.h"), "bool noControl = linux_clock_control_proven_absent(g, *context->ceiling);",
                  "explicit Linux Reset skips an absent locked-clock domain")
@@ -1037,7 +1039,7 @@ def check_all(ctx, require_text, forbid_text, require_order_in_operation):
     # waiting behind a slow apply looked identical to hanging inside nvml.dll;
     # the service killed a working driver, broke the client's apply and locked
     # out automatic restore. A wedge stops every stamp, so progress is the signal.
-    require_text(service_host_cpp, "progressAgeMs > SERVICE_FAN_PULSE_WEDGE_TIMEOUT_MS",
+    require_text(_p(ctx, "main_service_host_passes.h"), "progressAgeMs > SERVICE_FAN_PULSE_WEDGE_TIMEOUT_MS",
                  "the wedge verdict also requires the hardware gate to have stopped moving")
     require_text(diagnostics_cpp, "service_note_hardware_progress();",
                  "an apply advancing a phase stamps gate progress, so slow is not read as wedged")
@@ -1077,6 +1079,9 @@ def check_all(ctx, require_text, forbid_text, require_order_in_operation):
     require_text(_p(ctx, "linux_backend_vf_write.h"),
                  "vf_offset_zero_readback_is_benign(desiredOffsets[i],",
                  "the Linux VF writer shares the placeholder-refusal rule")
+    for writer in ("linux_backend_vf_write.h", "gpu_backend_curve_write.h"):
+        require_text(_p(ctx, writer), "if (benignZero[i] && refusalProven) {",
+                     "a zero readback counts as a refusal only when the write is known to have landed")
 
     # A Reset that could not even attempt the locked-clock release must not
     # report "Reset applied." while a pin or retained clamp may be active.
@@ -1130,7 +1135,7 @@ def check_all(ctx, require_text, forbid_text, require_order_in_operation):
         _p(ctx, "linux_graphics_offset_control.h"), "static inline bool linux_write_named_graphics(",
         "!(state.prepared & bit)", "nvml_exact_clock_write(",
         "Linux named graphics writes require durable preparation before a setter")
-    require_text(_p(ctx, "linux_daemon.cpp"), "graphics_scalar_operation_prepare(ctl.gpu.graphicsRecovery, record.graphicsControlSurfaces,",
+    require_text(_p(ctx, "linux_daemon_record_store.h"), "graphics_scalar_operation_prepare(ctl.gpu.graphicsRecovery, record.graphicsControlSurfaces,",
                  "the Linux journal publishes named write permission only after a durable store")
     require_order_in_operation(
         _p(ctx, "linux_auto_restore_runtime.h"), "static LinuxAutoRestoreOutcome daemon_automatic_restore_write(",
@@ -1182,54 +1187,60 @@ def check_all(ctx, require_text, forbid_text, require_order_in_operation):
         apply_runtime_cpp,
         "static bool service_apply_desired_settings(const DesiredSettings* desired",
         "service_ownership_handback_before_write_locked(",
-        "apply_desired_settings_service(desired, interactive,",
+        "service_release_dropped_points(",
+        "leftover points are looked up after a pending handback, on the GPU as it is then")
+    require_order_in_operation(
+        apply_runtime_cpp,
+        "static bool service_apply_desired_settings(const DesiredSettings* desired",
+        "service_ownership_handback_before_write_locked(",
+        "apply_desired_settings_service(hardwareRequest, interactive,",
         "a pending handback runs before any apply is layered over it")
     require_order_in_operation(
         handback_cpp,
         "static bool service_ownership_handback_run_locked(",
         "inFlight.handbackAttempts = g_serviceHandbackMarker.handbackAttempts + 1u;",
-        "fanOk = nvml_set_fan_auto(",
+        "fanOk = nvml_emergency_fan_handback(",
         "the handback counts its attempt before its first write (loop guard)")
     require_order_in_operation(
         handback_cpp,
         "static bool service_ownership_handback_run_locked(",
         'ServiceHardwareWorkScope hardwareWork("ownership handback");',
-        "fanOk = nvml_set_fan_auto(",
+        "fanOk = nvml_emergency_fan_handback(",
         "the handback runs inside a watched hardware-work scope")
     for shard in ("main_service_apply_runtime.cpp",):
         require_text(_p(ctx, shard), "ServiceHardwareWorkScope hardwareWork(",
                      "apply and Reset run inside watched hardware-work scopes")
-    require_text(service_host_cpp, "service_hardware_work_is_wedged(",
+    require_text(_p(ctx, "main_service_host_passes.h"), "service_hardware_work_is_wedged(",
                  "the wedge watchdog watches every hardware-work scope, not only "
                  "a queued fan pulse")
     require_order_in_operation(
         handback_cpp,
         "static bool service_ownership_handback_run_locked(",
-        "fanOk = nvml_set_fan_auto(",
+        "fanOk = nvml_emergency_fan_handback(",
         "resetOk = service_reset_all(",
         "the fan, the only state unsafe without a controller, is returned first")
     require_text(service_host_cpp, "service_ownership_handback_prepare_at_startup(",
                  "service startup decides the ownership handback before RUNNING")
     require_order_in_operation(
         _p(ctx, "main_service_logon_coordinator.cpp"),
-        "static DWORD WINAPI service_lifecycle_thread_proc(void*)",
+        "static void service_lifecycle_process_wake(",
         "service_lifecycle_attempt_ownership_handback();",
         "service_lifecycle_attempt_logon();",
         "no automatic write is layered over a crashed instance's owned state")
     linux_daemon_cpp = _p(ctx, "linux_daemon.cpp")
     require_order_in_operation(
-        linux_daemon_cpp, "static int daemon_run_owned(const char* configPath)",
+        linux_daemon_cpp, "static void daemon_load_state_at_start(LinuxGpuController& ctl)",
         "daemon_fan_ownership_handback_at_start(ctl);",
         "load_startup_policy_at_boot(ctl);",
         "the Linux fan handback runs before any startup write")
     require_order_in_operation(
-        linux_daemon_cpp, "static int daemon_run_owned(const char* configPath)",
+        linux_daemon_cpp, "static void daemon_load_state_at_start(LinuxGpuController& ctl)",
         "load_auto_restore_guard_at_boot(ctl);",
         "daemon_fan_ownership_handback_at_start(ctl);",
         "the guard is loaded before a handback give-up latches it")
     require_order_in_operation(
         linux_daemon_cpp, "static int daemon_run_owned(const char* configPath)",
-        "daemon_fan_ownership_handback_at_start(ctl);",
+        "daemon_load_state_at_start(ctl);",
         "pl_thread_start(&fanThread, fan_reassert_thread",
         "the Linux fan handback runs before the fan worker exists")
     require_text(linux_daemon_cpp,
@@ -1245,7 +1256,7 @@ def check_all(ctx, require_text, forbid_text, require_order_in_operation):
         _p(ctx, "linux_fan_ownership.h"),
         "// Return an inherited manual fan on its recorded adapter.",
         "inFlight.handbackAttempts = marker.handbackAttempts + 1u;",
-        "bool autoOk = linux_backend_set_fan_auto(&ctl.gpu);",
+        "bool autoOk = daemon_fan_ownership_return_or_cool(ctl, &report);",
         "the Linux handback records itself in flight before writing (loop guard)")
     require_order_in_operation(
         _p(ctx, "linux_fan_ownership.h"),
@@ -1256,8 +1267,8 @@ def check_all(ctx, require_text, forbid_text, require_order_in_operation):
     # A clean Windows stop returns every write this process made whose return
     # was never proven, so the next start never runs a crash handback for it.
     require_order_in_operation(
-        service_host_cpp,
-        "static void WINAPI service_main(DWORD argc, LPWSTR* argv)",
+        _p(ctx, "main_service_host_passes.h"),
+        "static bool service_main_reset_for_stop(",
         "ownership_graceful_stop_reset(",
         "bool resetOk = service_reset_all(",
         "the graceful-stop reset covers unreturned writes, not only owned intent")

@@ -1,5 +1,336 @@
 # Clock transition hardening
 
+## A clock limit the driver refuses (2027-01-01)
+
+Windows, `ApplyClockCeilingGuard::undo_refused_arm()` in `source/gpu_backend_apply_ceiling.h`.
+A driver can set a limit and still report an error, so a refusal is followed by an undo.
+
+- **A limit already on record stays** (`transitionClockCapActive`), from this Apply or from an
+  earlier failed one. It may be all that holds a half-written curve down. It is written again
+  and never released here.
+- **Otherwise the owned hard lock is written back, or the limit is released.**
+- **If that fails too**, `limitMayRemain` is set: the Apply counts as a write, the message asks
+  for a Reset instead of saying that nothing changed, and the limit goes on record so that the
+  next Apply releases it. A hard lock stays on record as a lock, which no unrelated Apply ends.
+  A driver without this control cannot have left anything.
+- On Linux (`source/linux_apply_ceiling_transaction.h`, `source/linux_backend_rollback.h`,
+  `source/linux_daemon.cpp`), a refused `LINUX_MUTATION_LOCK_CEILING` whose rollback clamp also
+  fails without proving clock control absent sets `limitMayRemain`, records
+  `retainedTransitionCeilingMHz` when `bound > 0`, and adds `SERVICE_MUTATION_DOMAIN_LOCK` to
+  `daemon_enter_uncertain_state()`.
+- **PR #25 review hardening (2027-01-02):**
+  - Windows `apply_untargeted_points_hold()` skips locked-tail points so verified FLATTEN/HARD
+    locks are not rolled back when `curveBatchOk` is false.
+  - Windows `apply_clear_positive_vf_before_scalar()` skips global-VF backends (Blackwell/unknown),
+    and `nvapi_set_gpu_offset()` receives `heldForCurveBatch` on global-VF backends to prevent
+    transient overshoots on own/tail points.
+  - `service_release_dropped_points()` filters by `vfMask` and marks `releasedPoints` so
+    auto-released legacy/in-doubt points neither force `exactCurveWrite` nor fail exact-Hz
+    verification in `apply_verify_curve_targets()` (checked with kHz/placeholder tolerance).
+  - Post-scalar `authoringComposed` matches precheck `offsetInVfTable` (when `gpuOffsetValid`).
+  - `nvapi_offset_rises_to()` treats unreadable scalar readback as rising, and
+    `apply_hold_own_points_before_rise()` uses resolved lock targets, includes captured points,
+    and covers topology-bound and named graphics-surface rises when unguarded.
+  - Linux `linux_backend_apply()` propagates `vfBaselineResetAttempted` into
+    `mutation.attemptedPhases` (`LINUX_MUTATION_CURVE`); `linux_clear_superseded_vf_after_scalar()`
+    clears stale VF offsets on `DESIRED_SCOPE_REPLACE_PROFILE` even without a prior offset or
+    inside `prevExcl`; rollback lowers VF before restoring the outgoing graphics scalar when
+    `MEM_OFFSET` was attempted too.
+- Pinned by `tests/clock_transition_tests.cpp` and `17478`, `17479`.
+
+## Order of offset and point writes (2027-01-01)
+
+The driver's own offset control and the offsets in the VF table add up, so the order in
+which they change decides whether a point runs above both settings for a moment.
+
+- **Before an offset rises, raised points come down**, all of them for a reset and those the
+  curve phase writes or clears again for an Apply. Windows: `nvapi_lower_raised_points()`;
+  Linux: `linux_vf_lower_raised_points()`. Lowered points stay, they hold the curve down.
+- **If that fails, or the curve cannot be read, the offset stays.** Baseline, Reset, Apply
+  and rollback all stop there; the clocks stay low and the result is reported as uncertain.
+  An offset control that cannot be read counts as one that would rise.
+- **Points the request sets to a clock of their own do not rise with the offset** before
+  their own write comes, on cards without an installed clock limit
+  (`apply_hold_own_points_before_rise()`, Windows). They go down by what would exceed both
+  the old and the new clock, no further: a point pushed below its lower neighbours reads
+  back their clock, and the curve write would start from a wrong base.
+- **An offset control the request names** follows the same rule. Settings bound to the curve
+  are reviewed before the first write instead (`scalar_curve_submission_plan()`): a rise over
+  points still to be lowered needs an installed clock limit there, or is refused.
+- **Points are computed after the offset changed**, from a fresh reading, whenever the
+  request changes the offset at all (`linux_curve_targets_rebuild_after_scalar()`).
+- **Whether points and a flat tail fit together is not judged with the outgoing offset.**
+  It would refuse what fits without it, or hide what does not. Before the first write only
+  the certain refuses: points the request does not name can at best drop by that offset
+  (`CurvePlanInput::unownedMayDropHz`, `linux_curve_targets_conflict_whatever_moves()`), and
+  a typed clock or a lock anchor is out of range only when it is so by more than the offset
+  can move it (`LinuxCurveTargetBuildResult::pointBaselineDependent`). The
+  Linux Apply checks the rest on the rebuilt targets. A conflict that could have been known
+  must not be found by writing: the rollback leaves settings unconfirmed.
+- **No clock limit control is no reason to fail.** "Not supported" from the driver counts as
+  "nothing to release" and "no protection possible" on every generation, in Apply, Reset and
+  rollback, unless a limit is on record (`apply_clock_control_proven_absent()`).
+- **What a request leaves out takes exactly the new offset, or none**
+  (`service_scoped_apply_policy.h`): a point of the previous settings is written as an
+  absolute offset, not as a difference to a guess of the old one. A new offset of 0 covers
+  nothing. Windows requests without a scope release dropped points the same way
+  (`service_release_dropped_points()`); the Linux daemon keeps them and reports them.
+- **After a failed Apply or Reset nobody knows which points carry its offsets.** The next Apply that
+  replaces everything clears every offset found (`g_serviceCurveInDoubt`,
+  `LinuxGpuState::curveInDoubt`). On Windows a partial one that names a GPU offset does so,
+  too; any other partial one leaves them. The doubt ends only with settings that say
+  something about every point (`service_request_names_every_point()`), not with a profile
+  for memory or the fan. On Linux it is decided anew for each Apply.
+- **The same when the offset only changes its place** (driver control to VF table, or
+  rewritten there): points the request sets itself do not rise until the curve write sets
+  them (`apply_points_set_after_offset()`,
+  `linux_lower_rewritten_points_before_scalar_release()`).
+- **An offset in the VF table also sits on the low points nobody can set one by one.**
+  Settings without that offset clear them (`apply_release_own_floor_offsets()`), or the next
+  offset adds up with it.
+- **A lock the request ends takes its flat tail along** (`ownTail` in
+  `service_release_dropped_points()`), or the card stays capped with no lock shown.
+- **The own selective offset is looked up on the points it alone covers**
+  (`service_own_offset_is_on_curve()`) before the curve is searched for one, and before a
+  remembered guess: a run of raised points looks like another offset. Offset and left-out
+  points come from one lookup (`current_applied_gpu_offset_mhz()`). The reading tolerance of
+  12 MHz shrinks to half the offset for small ones (`offset_reading_tolerance_khz()`), or a
+  curve at stock passes for one that has 6 MHz and a resume restores nothing.
+- **An offset goes into the curve or into the driver's control, never both.** With points in
+  exact Hz the Windows Apply asks where the offset lives (`offsetInVfTable`), not whether the
+  curve is written because an earlier selective offset leaves it.
+- **Left-out points are not written again under exact settings**, so the step that clears the
+  outgoing offset must not touch them (`leftOut` in `nvapi_set_gpu_offset()`): it would leave
+  them raised by that offset for good, not for a moment.
+- **The correction after a curve write leaves settled points alone**
+  (`apply_correction_point_settled()`, both systems, exact settings included). A readback is
+  rounded to a clock step, so the base behind it is known to one step only; aiming again at
+  a point verification accepts moves it by that error, and with many points one was off
+  after every pass until the Apply failed.
+- **A clock limit that a failed change left behind is named** as an unconfirmed lock for as
+  long as it stays on the card (Linux: `lockOpenByLimitOnly`), and no longer once an Apply
+  released it. It does not keep a manual fan from starting. Open: after a daemon restart
+  nobody knows about it, NVML has no readback for it.
+- **Points nobody can move are not missing** from a GPU-wide offset
+  (`apply_note_uniform_offset_shortfall()`): not editable, or a placeholder below the
+  operating range.
+- **A point without a clock of its own is judged by its offset**
+  (`apply_untargeted_points_hold()`): matching clocks elsewhere never excuse it. The exact
+  write repeats one failed driver call before it gives up.
+- **A batch in which nothing moved was dropped, not refused**
+  (`vf_zero_readbacks_prove_refusal()`), and is repeated; single failed points once more.
+
+Tests `22120-22145`, `22700-22716`, `8161-8168`, `6547-6548`; mutations `M90-M121`,
+`M135-M150`, `M163-M170`. Open: whether real drivers ever drop
+or half-apply a VF write as modelled is unverified, and so is whether one rounds offsets. A
+driver that does gets flat tails applied, but releasing single points to an offset between
+two of its steps is refused.
+
+## Headless multi-generation overdrive verification (2026-12-29)
+
+- The unified virtual GPU world (`tests/sim_virtual_world.h`,
+  `VirtualGpuDevice::check_overdrive()`) now enforces an instantaneous
+  overdrive watchdog across every VF, scalar-offset, and lock-reset write while
+  under simulated 3D load (`oracle_check_no_overdrive()`, `20507`).
+- Both integrated OS simulators (`tests/linux_full_sim_fixture.cpp`,
+  `tests/windows_full_sim_fixture.cpp`) enable tight transition-appropriate
+  ceilings via `ref_transition_ceiling_mhz()` (`tests/sim_reference_model.h`,
+  using `stockPeak` for unlocked incoming requests so releasing a pin over a
+  raised curve stays caught) and verify functional register outcomes with
+  `ref_verify_successful_apply()` / `ref_verify_reset_to_stock()`. On Windows
+  failed-Apply recovery, the guard remains armed through the full stock reset
+  and releases only once all VF/scalar offsets are zero.
+- **Windows unshaped-stock pre-write provenance fix (2026-12-28):**
+  `source/gpu_backend_apply_lock_pretail.h` previously hardcoded
+  `baseIsPostReset = false` even when `route.evidence ==
+  CURVE_PLAN_EVIDENCE_UNSHAPED_LIVE`, causing an infeasible cold-boot logon
+  profile to arm a transition clamp, sleep through reset-to-stock, and latch a
+  write-failure lockout before refusing at the post-reset backstop. It now
+  checks `g_app.readback.gpuOffset && g_app.gpuClockOffsetkHz == 0` and uses
+  `LIVE_BASE` on proven unshaped stock (keeping `AGREEMENT` for shaped curves),
+  matching `source/linux_graphics_offset_control.h`. Covered by Suite 3B
+  (`20747`), mutation `M9_drop_unshaped_stock_live_base`, and
+  `tools/apply_ceiling_gates.py`.
+- **Windows non-resetting split-backend scalar stacking & masking fixes (2026-12-28):**
+  the 160-seed × 120-step extended Windows walk (`GC_SIM_EXTENDED=1`) caught
+  two additional real split-backend (`Pascal..Lovelace`) defects:
+  1. `seed=27 step=102` (Turing): when switching from a positive selective VF
+     curve (`+82 MHz`) to a positive dedicated NVML scalar (`+66 MHz`) with
+     `resetOcBeforeApply=false`, `curve_point_plan_gpu_offset_routing()` sets
+     both `shouldApplyGpuOffset` and `gpuPolicyViaCurveBatch`, and
+     `gpu_backend_apply.cpp` wrote the scalar first — spiking uncapped to
+     `2175 MHz` before clearing the old VF delta.
+     `apply_clear_positive_vf_before_scalar()`
+     (`source/gpu_backend_apply_scalar_shift_runtime.h`) now clears
+     positive-only VF offsets and resets retained selective tracking first,
+     including on mixed-sign curves and active `LOCK_MODE_FLATTEN` tails, while
+     leaving negative protective VF offsets untouched through the scalar write.
+     Covered by Suite 9D-2 (`20844-20845`), Suite 10B (`20958-20962`, 9-case
+     matrix across Turing/Ampere/Lovelace/Pascal with `onBoundary` check), and
+     mutations `M10`/`M13`.
+  2. `seed=37 steps 85->87->88` (Ampere): `current_applied_gpu_offset_mhz()`
+     and `current_applied_gpu_offset_excludes_low_points()`
+     (`source/main_gpu_state.cpp`) allowed stale selective VF state
+     (`-7 MHz, excl=10`) to mask a live non-zero NVML scalar (`+89 MHz`),
+     causing the next selective Apply (`-8 MHz, excl=10`, unlocked) to skip
+     `zeroPriorScalarBeforeCurveBatch`, release the hard pin over live
+     `+89 MHz` (`2235 MHz`), and report `"-8 MHz selective offset verified."`.
+     A live non-zero NVML scalar on split backends is now authoritative.
+     Covered by Suite 9D-3 (`20846-20847`).
+- **Linux non-resetting scalar transition & baseline unlock order fixes (2026-12-28):**
+  - `linux_clear_positive_vf_before_scalar()`
+    (`source/linux_apply_graphics_submission.h`) clears positive live `vfMask`
+    points before a positive non-resetting NVML graphics scalar (preserving
+    negative points and marking `vfBaselineResetAttempted` for rollback);
+    `source/linux_backend_mutation.cpp` refuses before mutation if an outgoing
+    selective offset lacks a valid curve snapshot. Covered by Linux Suite 6
+    (`20926-20931`) and mutation `M15`.
+  - `linux_apply_reset_baseline()` (`source/linux_apply_baseline.h`) now resets
+    the VF curve **before** releasing locked clocks (matching
+    `source/linux_backend_reset.h`), eliminating the unlocked-over-raised-curve
+    spike caught on Ampere `seed=97 step=55` (`20507`). Covered by `20938-20939`
+    and mutation `M20`.
+- **Third-review and extended-walk clock fixes (2026-12-29):**
+  1. **Linux 6-way selective→uniform cleanup (Finding D):**
+     `linux_clear_positive_vf_before_scalar()` now clears positive VF offsets
+     before **any** incoming scalar sign (`+`, `0`, `-`), and
+     `linux_clear_superseded_vf_after_scalar()`
+     (`source/linux_apply_graphics_submission.h`) clears superseded outgoing VF
+     offsets after the scalar write while preserving lock tails and unrelated
+     explicit points on legacy updates (`!replaceProfile && prevExplicit`).
+     `source/linux_backend_mutation.cpp` extends pre-write refusal on missing
+     curve snapshots to all incoming scalar signs. Covered by Linux Suite 8d
+     (`20988-20993`, Turing + Pascal) and `M24`.
+  2. **Windows zero-gap & sign-mismatch guard (Finding E):**
+     `vf_live_selective_gpu_offset_matches_shape()`
+     (`source/vf_live_offset_policy.h`) treats `actualOffsetKHz == 0` as a gap
+     whenever `targetOffsetKHz != 0` and clamps tolerance to `absTargetKHz / 2`
+     when `absTargetKHz <= toleranceKHz` so stock `0` can never match `-7 MHz`
+     or `-10 MHz` after reset/resume; `source/gpu_backend_apply_targets.h`
+     additionally clamps opposite-sign remembered `oldComponent` to `0`.
+     Covered by `seed=23, 63`, Suite 10F-3 (`20983`), and `M25`.
+  3. **Linux post-crash exclusion contract (Finding F):** after crash+restart
+     loses `activeDesired` while offsets stay live, non-resetting selective
+     Apply preserves unowned points below the outgoing owned `excludeLow`
+     cutoff (while `resetOc=true` or active ownership clears them). Covered by
+     Linux Suite 8e (`20994-20995`).
+  4. **Windows CT-01 pre-write refusal ownership preservation (Seed 1):**
+     `source/gpu_backend_apply.cpp` now sets `*hardwareWriteAttemptedOut = true`
+     **after** `clockCeiling.must_refuse_transition()` passes at both arm sites
+     so an unprotectable transition refusal no longer clears active `FLATTEN`
+     ownership or stops fan maintenance. Covered by Suite 10F-5 (`20997`).
+  5. **Blackwell `zeroPriorScalarBeforeCurveBatch` exclusion reset (Seed 8):**
+     `source/gpu_backend_apply.cpp` now resets
+     `currentActiveGpuOffsetExcludeLowCount = 0` alongside
+     `currentAppliedGpuOffsetMHz = 0` after zeroing the coupled scalar so
+     excluded low points never absorb the shifted delta. Covered by Suite 10F-6
+     (`20998`).
+  6. **Non-resetting owned `FLATTEN` / `HARD` anchor replacement & verification
+     (Seeds 20, 12, 41):** `source/main_service_apply_runtime.cpp` passes
+     `outgoingOwnedFlattenCi` for owned `FLATTEN` and `HARD` locks into
+     `apply_build_curve_targets()` (`source/gpu_backend_apply_targets.h`),
+     which replaces superseded tail/anchor points with the incoming batch
+     offset (`0` on split backends, uniform MHz on global-VF backends), and
+     `apply_verify_curve_targets()` (`source/gpu_backend_apply_verify.h`)
+     verifies `cleanupMask` points return within ±12 MHz of target.
+     `apply_clear_positive_vf_before_scalar()`
+     (`source/gpu_backend_apply_scalar_shift_runtime.h`) now clears positive
+     live VF offsets before **any** uniform scalar sign (`+`, `0`, `-`).
+     Covered by Suites 10F-7 (`20999`) and 10F-8 (`21000`).
+  7. **Linux retained lock/explicit-point composition & post-crash unowned
+     refusals (fourth review, A–D, H, M):**
+     - When a non-resetting legacy GPU-offset request arrives while Linux
+       `committedIntent` retains a `FLATTEN`/`HARD` lock or explicit curve
+       edits (`source/linux_backend_mutation.cpp`, `retainedCurveIntent`),
+       retained graphics constraints are composed into `combinedGraphics` and
+       written through the VF curve (`scalar=0`, leaving non-graphics domains
+       untouched). Feasible `+20`/`0`/`-30` preserve the ceiling/explicit
+       edits. Conflicting `+105` over `FLATTEN@55` (Turing/Lovelace/Blackwell)
+       and `+180` over explicit `ci=32` are refused before any hardware write
+       (`dw=0`, `stateUncertain` unchanged, `activeDesired` and ownership
+       markers untouched) by
+       `linux_curve_targets_conflict_with_absolute_intent()` in
+       `source/linux_curve_targets.h` (wired in
+       `source/linux_backend_mutation.cpp` right after
+       `linux_backend_curve_plan()`). (Windows legacy GPU-offset Apply replaces
+       prior curve points/locks per `main_service_apply_runtime.cpp`, captured
+       explicitly in differential scenario `flatten_scalar_uniform` and
+       `RefDomainState::legacyGpuOffsetReplacesLockAndPoints`.) Covered by
+       Linux Suites `8g` (`21010-21013`) and `8h` (`21014-21016`), `20929`,
+       and `M26`/`M37`.
+     - **Per-point unowned VF/scalar refusals (fourth review C/D, fifth
+       review F4, `s14-st38`):** when
+       `applicationScope != DESIRED_SCOPE_REPLACE_PROFILE` and
+       `!resetOcBeforeApply`, `linux_find_unowned_vf_scalar_conflict()`
+       (`source/linux_curve_targets.h`) refuses before mutation (`dw=0`) any
+       non-resetting uniform scalar over live VF offsets that are unowned
+       (missing prior intent OR inside a prior selective offset's excluded
+       prefix `[0..prevExcl-1]`, `21017`, `21040-21043`, `M27`/`M39`). Likewise,
+       a non-resetting selective VF offset refuses before mutation (`dw=0`)
+       when a live NVML scalar must be zeroed and prior intent is absent OR
+       selective (`gpuOffsetExcludeLowCount > 0`, `21018-21019`, `21044`,
+       `M31`). Explicit `resetOcBeforeApply=true` or `REPLACE_PROFILE` clears
+       and replaces cleanly.
+     - **Windows legacy uniform replacement over negative VF offsets
+       (`r5_f5_pascal_sel_uni_sel`):**
+       `apply_legacy_scalar_replaces_curve_offsets()`
+       (`source/gpu_backend_apply_scalar_shift_runtime.h`, wired into
+       `source/gpu_backend_apply.cpp` and `source/gpu_backend_apply_targets.h`)
+       ensures non-resetting legacy uniform GPU-offset requests (including
+       `0 MHz` leaving selective mode on split backends) zero remaining
+       outgoing negative VF offsets after any scalar write completes rather
+       than leaving them behind.
+     - **Windows fresh power readback before baseline reset & Apply
+       (`rand 62`):** `reset_oc_before_gui_apply()`
+       (`source/gpu_backend_reset_baseline.cpp`) and `apply_power_settings()`
+       (`source/gpu_backend_apply_power.h`) now call `nvml_read_power_limit()`
+       before comparing against `g_app.powerLimitPct` so standby/resume
+       (which resets hardware power limit to 100%) never trusts a stale cached
+       percentage and skips restoring the limit (`21052`, `M43`).
+     - **Platform CT-01 difference on Pascal negative VF + MEM Apply (`seq=71`,
+       Finding H):** `source/linux_apply_ceiling.h` sets `memoryMayDropFlatten`
+       on any live negative VF offset (refusing before mutation with zero
+       writes on Pascal), whereas Windows `source/gpu_backend_apply.cpp` only
+       flags `outgoingOwnedFlatten` / `LOCK_MODE_FLATTEN`. Modeled explicitly
+       per platform in `tests/integrated_sim_fuzz.cpp` (`r4_h_seq71_pascal_neg_mem`).
+     - **Physical vs observable post-SIGKILL pin (Finding M):** Linux random
+       walks keep `safeTransitionCeilingMHz` at the true physical ceiling while
+       recording unpersisted lost-pin events separately via
+       `hiddenPostCrashPin` (`21023-21024`).
+  8. **Windows `HARD`-lock transition anchor fixes (caught by full-curve
+     `160×120` reference model):**
+     - `source/gpu_backend_apply.cpp:611`: `curveRequest` previously checked
+       `outgoingOwnedFlatten` (`FLATTEN` only) instead of
+       `outgoingOwnedFlattenCi >= 0` (`FLATTEN` or `HARD`), so releasing an
+       owned `HARD` pin via a non-resetting uniform GPU offset skipped
+       `apply_build_curve_targets()` and left the `HARD` anchor point stale or
+       shifted (`s122-st3`, `s55-st85`, `s95-st13`, `s12-st84`).
+     - `source/gpu_backend_apply_targets.h:234`: transitioning `FLATTEN -> HARD`
+       computed `lockMhz - (originalCurveFreqkHz - originalCurveOffsets)` on a
+       hardware-clamped `-2500 MHz` plateau point, writing bogus `-2181/-2182 MHz`
+       anchor deltas; now resets that point to the incoming batch offset and
+       lets the NVML `HARD` pin enforce `lockMhz`.
+     - Covered by strengthened `10F-7b` and new `10F-7c` (`20999`) plus all 4
+       shards of Windows `160×120`.
+- **NVML operational-error non-fallback (2026-12-28):** cross-OS differential
+  testing (`tools/sim_differential_compare.py`) surfaced that
+  `source/linux_backend_clock_offsets.h` and `source/main_runtime_nvml.cpp`
+  fell through from a failing modern `setClockOffsets` call to legacy global
+  setters on operational errors (not only `NVML_ERROR_NOT_SUPPORTED` /
+  `NVML_ERROR_FUNCTION_NOT_FOUND`), risking a silent write to a different
+  P-state surface. Both now restrict legacy fallback strictly to unsupported /
+  missing modern APIs; covered by `tests/linux_clock_offset_tests.cpp` (`20944`)
+  and `failed_apply_rollback` in `tools/sim_differential_compare.py`.
+- Cross-platform differential tests (`tests/sim_differential_tests.cpp`,
+  `20850-20882`), automated 9-scenario end-to-end `DIFF_SUMMARY` comparison
+  (`tools/sim_differential_compare.py`, 9/9 matched with documented
+  `PLATFORM_EXPECTATIONS` incl. Linux `HARD` pin tail offsets vs Windows stock
+  tail), the `stateful_sim` libFuzzer target (`tests/stateful_sim_fuzz.h`), and
+  the integrated production-path fuzzer (`tests/integrated_sim_fuzz.cpp`) cover
+  `F-APPLY-CEILING`, Pascal absent-clamp rules, Ampere `memoryMayDropFlatten`
+  guards, and failed-rollback cap retention. Physical under-load hardware replay
+  remains tracked separately.
+
 ## Linux per-transaction ceiling state (2026-11-25)
 
 - F-APPLY-CEILING state for one Linux apply or Reset is a single explicit

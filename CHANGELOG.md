@@ -29,42 +29,51 @@
 
 ## Unreleased
 
-Safer restore after unexpected shutdowns, clearer stall logs, and per-GPU routing and Linux saved state.
+Safer recovery after a failed Apply, sleep or a crash.
+
+### New
+
+- **Critical temperature:** warns on overheating under your own fan setting.
+- **Auxiliary clocks:** Windows shows SYS and VIDEO offsets.
 
 ### Improved
 
-- **Service log when a read waits:** a state read that has to fall back to cached values now names what held the service up and for how long, instead of always blaming a recovery.
-- **Config file:** the background service no longer writes its own records into your `config.ini`; it keeps them in its own data folder.
-- **Service restart diagnostics:** when the service restarts itself after a driver hang, its last log lines are kept in its crash notes instead of being lost.
-- **Linux restore status:** `--status` no longer says an automatic write failed when automatic restore was paused for another safety reason.
+- **Several windows or users:** drafts follow changes made elsewhere.
+- **Sleep recovery:** lists settings that could not be restored.
+- **GPU offset:** reports when the driver delivered less.
+- **Config file:** Windows service records stay out of `config.ini`.
+- **Diagnostics:** logs read waits, keeps final lines in crash notes, and `--status` explains paused restores.
 
 ### Fixed
 
-- **Driver hang recovery:** the service could stop with automatic restore switched off, instead of restarting itself, when a stuck driver call returned during its recovery.
-- **Restart detection:** the background service could treat a new Windows boot as the previous one; recovery and crash-handback records now expire with every restart.
-- **Windows fan curve hysteresis:** periodic 15-second fan checks no longer override hysteresis and drop fan speed before temperature passes the threshold.
-- **Auxiliary clock display:** SYS and VIDEO clock offsets now sync into the Windows app and appear in the Auxiliary Clocks dialog alongside XBAR.
-- **Windows driver recovery:** an Apply or Reset during a recovery restart no longer stops the service or switches automatic restore off.
-- **Windows profile saves:** large profiles and configs without a final line break are preserved.
-- **Linux Apply and Reset:** a failure that could not be rolled back no longer reapplies settings at the next start.
-- **Linux setup:** install and uninstall no longer overlap, and uninstall removes all three systemd units. Needs `flock`.
-- **Linux TUI:** broken mouse or escape input can no longer block the keyboard or trigger Apply, a closed terminal exits cleanly, and invalid fan-curve edits are refused.
-- **Multi-GPU requests:** non-switching requests for another GPU are refused; only full state reads switch GPUs.
-- **Linux multi-GPU state:** saved settings stay with their GPU's UUID until that GPU is Reset.
+- **Fan holds:** returns fans to the driver, keeps 100% across unrelated Applies and automatic restores, and catches missing fans.
+- **Linux fan curve:** no longer freezes after an incomplete resume.
+- **Windows fans:** respects hysteresis, applies 1-2% steps, and confirms 100% to exit a hold.
+- **Windows resume:** restores power limits and small offsets, waits for the curve, and avoids stale reads.
+- **Offsets and curves:** prevents stacking, leftovers, overshoots, and false rollbacks on verified flat tails and released points.
+- **Many-point curves:** Apply no longer fails over points that already fit.
+- **Windows hard lock:** unrelated changes no longer release it.
+- **Lost writes:** repeats dropped curve writes instead of reporting success.
+- **No clock limit:** Apply and Reset work; failed locks stop blocking memory, and refused Linux limits stay tracked.
+- **Windows display:** updates fixed-fan temperature, keeps dialogs on screen, and fixes GPU-switch edits.
+- **Windows profiles:** Save stores what is shown, loads fixed-fan slots, and keeps large or newline-free files intact.
+- **Unreachable profiles:** refused before changing anything.
+- **Windows service:** stuck driver calls stop hanging, lingering clients stop delaying shutdown, and restarts are detected.
+- **Linux daemon and TUI:** tracks unconfirmed settings, rolls back early curve writes, keeps draft scopes valid, and clears replaced offsets.
+- **Linux edge cases:** prevents hidden re-applies, handles power-less laptops, and fixes bad input and uninstall.
+- **Multi-GPU:** keeps saved settings and hold reconciliation bound to the matching adapter and UUID.
 
 ### Changed
 
-- **Automatic restore after an unexpected shutdown:** if Windows crashed, lost power or was reset while your settings were applied, they are no longer applied again at the next logon until you press Apply.
-- **Linux automatic restore after an unexpected shutdown:** if the machine crashed, hung or lost power while your settings were applied (also after stopping the daemon by hand), the daemon no longer re-applies them at the next boot until you Apply or Reset; normal reboots are unaffected.
+- **After an unexpected shutdown:** settings wait for your next Apply.
 
 ### Security
 
-- **Background service:** hardened the service's internal synchronization objects and the permissions of its connection to the app.
-- **Windows service and installer:** pipe startup rejects squatted names, failed impersonation revert exits immediately, installer temp folders inherit admin-only ACLs, and post-update relaunch drops elevated tokens.
+- **Windows service and installer:** hardened connections, temporary folders and update relaunches.
 
 ### Compatibility notes
 
-Update app and service/daemon together (protocol v42).
+- Linux setup needs `flock`. Update app and service/daemon together.
 
 ## 0.34.0
 

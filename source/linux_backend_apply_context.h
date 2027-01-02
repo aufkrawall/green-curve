@@ -71,6 +71,31 @@ static LinuxCurveTargetBuildResult linux_apply_build_curve(
         context->resetVfBaselineBeforeCurve);
 }
 
+static bool linux_curve_offset_range_reported(LinuxGpuState* g, int* minKHz, int* maxKHz) {
+    curve_offset_range_khz(g, minKHz, maxKHz);
+    return g->curveOffsetRangeKnown ||
+        (g->gpuOffsetMinMHz <= g->gpuOffsetMaxMHz && (g->gpuOffsetMinMHz || g->gpuOffsetMaxMHz));
+}
+
+static bool linux_curve_targets_conflict(LinuxGpuState* g, const VFCurvePoint* curve, const int* offsetsKHz,
+    const int* targets, const bool* mask, const LinuxCurveTargetBuildResult& build, char* why, size_t whySize) {
+    int minKHz = 0, maxKHz = 0;
+    const bool known = linux_curve_offset_range_reported(g, &minKHz, &maxKHz);
+    return linux_curve_targets_conflict_with_absolute_intent(curve, offsetsKHz, targets, mask, build,
+        minKHz, maxKHz, known, why, whySize);
+}
+
+// Before an earlier phase moves the curve: only what no movement can make fit.
+static bool linux_curve_targets_conflict_before_move(LinuxApplyTransactionContext* context, int dropMHz,
+    char* why, size_t whySize) {
+    LinuxGpuState* g = context->gpu;
+    int minKHz = 0, maxKHz = 0;
+    const bool known = linux_curve_offset_range_reported(g, &minKHz, &maxKHz);
+    return linux_curve_targets_conflict_whatever_moves(g->curve, g->freqOffsets, context->curveTargets,
+        context->curveMask, context->plannedBuild, dropMHz, context->resetVfBaselineBeforeCurve,
+        minKHz, maxKHz, known, why, whySize);
+}
+
 // Curve targets are built before any phase runs.  When an earlier phase
 // zeroed a non-zero NVML graphics offset or reset the VF baseline, rebuild
 // them from a fresh VF readback (see linux_curve_targets_rebuild_after_scalar()).
@@ -115,6 +140,13 @@ static bool linux_apply_rebuild_curve_targets(LinuxApplyTransactionContext* cont
                ci >= 0 ? rebuilt.pointVoltageUv[ci] : 0u);
         return false;
     }
+    // The check ahead of the first write skips a curve that is about to change.
+    char conflict[256] = {};
+    if (!context->desired->resetOcBeforeApply && linux_curve_targets_conflict(g, g->curve, g->freqOffsets,
+            context->curveTargets, context->curveMask, rebuilt, conflict, sizeof(conflict))) {
+        lb_log("apply: rebuilt curve targets refused: %s\n", conflict);
+        return false;
+    }
     const DesiredSettings* intended = context->transitionBuild ? context->committedIntent : context->desired;
     if (intended && (curve_authoring_needs_exact_targets(intended) || freshBaseline)) {
         DesiredSettings rebound{};
@@ -148,6 +180,36 @@ static bool linux_apply_rebuild_curve_targets(LinuxApplyTransactionContext* cont
            context->resetVfBaselineBeforeCurve ? 1 : 0);
     context->plannedBuild = rebuilt;
     return true;
+}
+
+// The flat floor at the low end is measured again after a daemon restart, and
+// then a raised curve can show a longer one.  Points in it are not the user's to
+// set, but an offset found there that is exactly the outgoing one is our own.
+static int linux_vf_add_own_floor_offsets(const LinuxGpuState* g, const DesiredSettings* previous, bool* mask) {
+    if (!previous || !previous->hasGpuOffset || previous->gpuOffsetMHz == 0) return 0;
+    int added = 0;
+    for (int i = 0; i < g->vfFloor.floor.floorEnd && i < VF_NUM_POINTS; ++i) {
+        if (mask[i] || !g->curve[i].freq_kHz || g->freqOffsets[i] != previous->gpuOffsetMHz * 1000) continue;
+        mask[i] = true;
+        ++added;
+    }
+    if (added) lb_log("apply: %d low VF point(s) still carry the outgoing %+d MHz offset; clearing them\n",
+                      added, previous->gpuOffsetMHz);
+    return added;
+}
+
+// After a failed Apply nobody knows which points carry its offsets, and the
+// saved intent does not name them.  Settings that replace everything clear them all.
+static int linux_vf_add_points_in_doubt(const LinuxGpuState* g, bool* mask) {
+    if (!g->curveInDoubt) return 0;
+    int added = 0;
+    for (int i = 0; i < VF_NUM_POINTS; ++i) {
+        if (mask[i] || !g->curve[i].freq_kHz || g->freqOffsets[i] == 0) continue;
+        mask[i] = true;
+        ++added;
+    }
+    if (added) lb_log("apply: %d VF point(s) left by a failed Apply; clearing them\n", added);
+    return added;
 }
 
 // Legacy full reset uses every populated point. Scoped preparation receives

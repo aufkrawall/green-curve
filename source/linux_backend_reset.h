@@ -12,7 +12,54 @@ struct LinuxResetTransactionContext {
     gc_u64 expectedTopologySignature;
     gc_u64 capturedTopologySignature;
     unsigned int refusedBeforeWritePhases;
+    unsigned int plannedPhases;
+    // Raised points were already taken down by the offset phase.
+    bool curveTouchedEarly;
 };
+
+// The curve Reset writes is the one that was captured: same card, same points,
+// same editable ones.  Reads it again first.
+static bool linux_reset_curve_is_the_captured_one(LinuxResetTransactionContext* context) {
+    LinuxGpuState* g = context->gpu;
+    char why[192] = {};
+    if (!g->backend || !g->nvapiQi || !nvapi_read_vf_snapshot(g, why, sizeof(why))) {
+        lb_log("reset curve: live VF snapshot unavailable before curve reset (%s)\n", why);
+        return false;
+    }
+    const gc_u64 liveTopology = linux_backend_topology_signature(g);
+    if ((context->expectedTopologySignature != 0 && liveTopology != context->expectedTopologySignature) ||
+        (context->capturedTopologySignature != 0 && liveTopology != context->capturedTopologySignature)) {
+        lb_log("reset curve: VF topology changed before curve write (%llu vs expected=%llu captured=%llu)\n",
+               (unsigned long long)liveTopology,
+               (unsigned long long)context->expectedTopologySignature,
+               (unsigned long long)context->capturedTopologySignature);
+        return false;
+    }
+    if (context->snapshot && context->snapshot->curveValid) {
+        for (int i = 0; i < VF_NUM_POINTS; ++i) {
+            const bool liveMask = g->curve[i].freq_kHz != 0 &&
+                (g->vfMask[i / 8] & (1u << (i % 8))) != 0;
+            if (liveMask != context->snapshot->curveMask[i]) {
+                lb_log("reset curve: VF editable mask changed before curve write at point %d\n", i);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// Reset clears the whole curve anyway; raised points only go first when a negative
+// offset is taken back.  False: the offset must stay.
+static bool linux_reset_lower_raised_points(LinuxResetTransactionContext* context) {
+    if (!(context->plannedPhases & LINUX_MUTATION_CURVE) ||
+        !linux_snapshot_offset_is_negative(*context->snapshot)) return true;
+    if (!linux_reset_curve_is_the_captured_one(context) ||
+        !linux_vf_lower_raised_points(context->gpu, nullptr, "reset", &context->curveTouchedEarly)) {
+        context->refusedBeforeWritePhases |= LINUX_MUTATION_GPU_OFFSET;
+        return false;
+    }
+    return true;
+}
 
 // Memory-only owned Reset must not silently erase an unrelated programmed VF
 // curve: capture exact VF offsets before resetting memory, re-read afterward,
@@ -129,8 +176,7 @@ static bool linux_reset_transaction_step(void* opaque, unsigned int phase) {
                 return false;
             bool noControl = linux_clock_control_proven_absent(g, *context->ceiling);
             bool ok = linux_finalize_named_graphics_reset(g, [&] {
-                return noControl || (g->nvml.resetGpuLockedClocks &&
-                    g->nvml.resetGpuLockedClocks(g->nvmlDevice) == NVML_SUCCESS);
+                return noControl || linux_release_locked_clocks(g, *context->ceiling);
             });
             if (noControl)
                 lb_log("reset: NVML locked-clock domain absent on Pascal;"
@@ -139,6 +185,7 @@ static bool linux_reset_transaction_step(void* opaque, unsigned int phase) {
             return ok;
         }
         case LINUX_MUTATION_GPU_OFFSET:
+            if (!linux_reset_lower_raised_points(context)) return false;
             if (g->graphicsRecovery.covered) return linux_reset_named_graphics(g, false);
             return nvml_set_clock_offset(g, NVML_CLOCK_GRAPHICS, 0);
         case LINUX_MUTATION_MEM_OFFSET:
@@ -169,35 +216,9 @@ static bool linux_reset_transaction_step(void* opaque, unsigned int phase) {
                    defaultmW == expectedDefaultmW;
         }
         case LINUX_MUTATION_CURVE: {
-            char why[192] = {};
-            if (!g->backend || !g->nvapiQi ||
-                !nvapi_read_vf_snapshot(g, why, sizeof(why))) {
-                lb_log("reset curve: live VF snapshot unavailable before curve reset (%s)\n", why);
+            if (!linux_reset_curve_is_the_captured_one(context)) {
                 context->refusedBeforeWritePhases |= LINUX_MUTATION_CURVE;
                 return false;
-            }
-            const gc_u64 liveTopology = linux_backend_topology_signature(g);
-            if ((context->expectedTopologySignature != 0 &&
-                 liveTopology != context->expectedTopologySignature) ||
-                (context->capturedTopologySignature != 0 &&
-                 liveTopology != context->capturedTopologySignature)) {
-                lb_log("reset curve: VF topology changed before curve write (%llu vs expected=%llu captured=%llu)\n",
-                       (unsigned long long)liveTopology,
-                       (unsigned long long)context->expectedTopologySignature,
-                       (unsigned long long)context->capturedTopologySignature);
-                context->refusedBeforeWritePhases |= LINUX_MUTATION_CURVE;
-                return false;
-            }
-            if (context->snapshot && context->snapshot->curveValid) {
-                for (int i = 0; i < VF_NUM_POINTS; ++i) {
-                    const bool liveMask = g->curve[i].freq_kHz != 0 &&
-                        (g->vfMask[i / 8] & (1u << (i % 8))) != 0;
-                    if (liveMask != context->snapshot->curveMask[i]) {
-                        lb_log("reset curve: VF editable mask changed before curve write at point %d\n", i);
-                        context->refusedBeforeWritePhases |= LINUX_MUTATION_CURVE;
-                        return false;
-                    }
-                }
             }
             int targets[VF_NUM_POINTS] = {};
             gc_i64 targetsHz[VF_NUM_POINTS] = {};
@@ -220,7 +241,8 @@ static bool linux_reset_transaction_step(void* opaque, unsigned int phase) {
 
 static bool linux_reset_transaction_rollback(void* opaque, unsigned int phases) {
     LinuxResetTransactionContext* context = (LinuxResetTransactionContext*)opaque;
-    const unsigned int writtenPhases = phases & ~context->refusedBeforeWritePhases;
+    const unsigned int writtenPhases = (phases & ~context->refusedBeforeWritePhases) |
+        (context->curveTouchedEarly ? (unsigned int)LINUX_MUTATION_CURVE : 0u);
     if (writtenPhases == 0) return true;
     char rollback[256] = {};
     return linux_backend_restore_snapshot(context->gpu, *context->ceiling, context->snapshot,
@@ -243,6 +265,19 @@ static bool linux_reset_required_owned_supported(const LinuxGpuState* g,
         (!g->backend || !g->backend->writeSupported))
         return false;
     return true;
+}
+
+// A driver that cannot say who controls its fans gives Reset nothing to restore
+// there.  That must not block the other controls when this daemon never drove a
+// fan; the fan phase is then left out.
+static bool linux_reset_fan_was_never_ours(const LinuxGpuState* g, const LinuxHardwareSnapshot* snapshot,
+                                           const LinuxResetOwnershipPlan& plan) {
+    const bool never = !snapshot->fanValid && !g->fanOwnershipMarkerActive &&
+        g->ownedFanCount == 0 && g->persistedOwnedFanCount == 0 &&
+        !(plan.requiredOwnedDomains & SERVICE_MUTATION_DOMAIN_FAN);
+    if (never && !(snapshot->fanCountReported && snapshot->fanCount == 0))
+        lb_log("reset: the driver does not report who controls the fans and none was taken; leaving them alone\n");
+    return never;
 }
 
 static bool linux_reset_owned_fallback_allowed(const LinuxGpuState* g,
@@ -318,7 +353,8 @@ bool linux_backend_capture_reset_snapshot(LinuxGpuState* g, const DesiredSetting
     const bool fanKnownAbsent = snapshot->fanCountReported && snapshot->fanCount == 0;
     const bool fullSupported = !plan.forceOwnedOnly &&
         linux_reset_preflight_domains_supported(
-            snapshot->availableMutationDomains, g->powerLimitDefaultmW, fanKnownAbsent) &&
+            snapshot->availableMutationDomains, g->powerLimitDefaultmW,
+            fanKnownAbsent || linux_reset_fan_was_never_ours(g, snapshot, plan)) &&
         g->backend && g->backend->writeSupported;
     const bool ownedOnly = !fullSupported &&
         linux_reset_owned_fallback_allowed(g, snapshot, plan);
@@ -398,7 +434,8 @@ LinuxMutationResult linux_backend_reset(LinuxGpuState* g, LinuxApplyCeilingTrans
     const bool fanKnownAbsent = snapshot.fanCountReported && snapshot.fanCount == 0;
     const bool fullSupported = !plan.forceOwnedOnly &&
         linux_reset_preflight_domains_supported(
-            snapshot.availableMutationDomains, g->powerLimitDefaultmW, fanKnownAbsent) &&
+            snapshot.availableMutationDomains, g->powerLimitDefaultmW,
+            fanKnownAbsent || linux_reset_fan_was_never_ours(g, &snapshot, plan)) &&
         g->backend && g->backend->writeSupported;
     const bool ownedOnly = !fullSupported &&
         linux_reset_owned_fallback_allowed(g, &snapshot, plan);
@@ -452,12 +489,13 @@ LinuxMutationResult linux_backend_reset(LinuxGpuState* g, LinuxApplyCeilingTrans
     if (g->ownedFanCount > expectedFanCount) expectedFanCount = g->ownedFanCount;
     LinuxResetTransactionContext context = {
         g, &snapshot, &ceiling, preserveCurve, expectedFanCount,
-        plan.expectedTopologySignature, liveTopology, 0u};
+        plan.expectedTopologySignature, liveTopology, 0u, requested, false};
     // Retain the outgoing power budget and pin until the stock VF curve
     // and earlier clock reset phases have been verified.
     mutation = linux_execute_transaction(requested, linux_reset_transaction_step,
                                          linux_reset_transaction_rollback, &context, true);
     mutation.attemptedPhases &= ~context.refusedBeforeWritePhases;
+    if (context.curveTouchedEarly) mutation.attemptedPhases |= LINUX_MUTATION_CURVE;
     if (mutation.attemptedPhases == 0) {
         mutation.anyWrite = false;
         mutation.rollbackAttempted = false;

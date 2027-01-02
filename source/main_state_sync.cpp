@@ -160,17 +160,25 @@ static void populate_service_snapshot_locked(ServiceSnapshot* snapshot,
         && g_serviceActiveDesired.lockCi < VF_NUM_POINTS
         && g_serviceActiveDesired.lockMHz > 0
         && !reapplyPending;
+    // A lock the GPU lost and nobody restored is wanted, not in force.
+    const bool lockNotInForce = app_is_service_process() &&
+        (service_unverified_domains_locked() & SERVICE_MUTATION_DOMAIN_LOCK) != 0;
     // Without an active desired lock the markers are the only source
     // (service_reset_lock_policy.h), so whatever clears intent must clear them.
-    const ServiceSnapshotLockProjection lockProjection =
+    ServiceSnapshotLockProjection lockProjection =
         service_snapshot_lock_projection(snapshotLockFromActiveDesired,
             g_serviceActiveDesired, g_app);
+    if (lockNotInForce) {
+        lockProjection = ServiceSnapshotLockProjection{};
+        lockProjection.lockCi = -1;
+        lockProjection.lockTracksAnchor = true;
+    }
     snapshot->hasLock = lockProjection.hasLock;
     snapshot->lockCi = lockProjection.lockCi;
     snapshot->lockMHz = lockProjection.lockMHz;
     snapshot->lockMode = lockProjection.lockMode;
     snapshot->lockTracksAnchor = lockProjection.lockTracksAnchor;
-    if (snapshotLockFromActiveDesired &&
+    if (snapshotLockFromActiveDesired && !lockNotInForce &&
         (snapshot->lockCi != g_app.lockedCi || snapshot->lockMHz != g_app.lockedFreq)) {
         debug_log("populate_service_snapshot: reporting active desired lock ci=%d mhz=%u mode=%s instead of live-detected ci=%d mhz=%u\n",
             snapshot->lockCi,
@@ -781,7 +789,10 @@ static void apply_control_state_to_gui(const ControlState* state) {
         g_app.videoClkFreqReadbackValid = state->videoClkOffsetReadbackValid;
         if (updateGui) g_app.guiVideoClkOffsetKhz = state->videoClkOffsetKhz;
     }
-    if (state->hasFan) {
+    // Not in the service: there the fan runtime is the authority for these
+    // fields, and a refresh during an Apply passes the OUTGOING state through
+    // here. Adopting it made the runtime hold the previous duty or curve.
+    if (state->hasFan && !app_is_service_process()) {
         g_app.activeFanMode = state->fanMode;
         if (updateGui) {
             g_app.guiFanMode = state->fanMode;
@@ -855,10 +866,13 @@ static void apply_ready_service_envelope_to_app(
             (unsigned long long)response->state.gpuGeneration,
             (unsigned long long)response->state.topologySignature);
     }
+    // What the GPU lost is kept by the service but not shown as applied.
+    const auto inForce = std::make_unique<DesiredSettings>(
+        intent_in_force(response->desired, response->state.unverifiedDomains));
     apply_service_snapshot_to_app(&response->snapshot,
-        response->state.activeDesiredValid, &response->desired);
+        response->state.activeDesiredValid, inForce.get());
     if (response->state.activeDesiredValid)
-        apply_service_desired_to_gui(&response->desired);
+        apply_service_desired_to_gui(inForce.get());
     else
         applied_clear_curve_point_origins();
     if ((response->state.validSections &

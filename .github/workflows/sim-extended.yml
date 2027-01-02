@@ -1,0 +1,136 @@
+name: Extended Simulation Campaign
+
+# Heavyweight scheduled and manual simulation campaigns kept outside normal PR
+# latency budgets: sharded 160x120 Windows random walks, 160x400 Linux walks,
+# 65,000 Linux and 14,400 Windows integrated production-path fuzz sequences over
+# several seeds, ASan+UBSan integrated sim,
+# and the complete Windows + Linux mutation suites.
+permissions:
+  contents: read
+env:
+  PYTHONUNBUFFERED: "1"
+on:
+  schedule:
+    - cron: '17 3 * * 0'
+  workflow_dispatch:
+
+jobs:
+  linux-extended:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        with:
+          python-version: '3.12.10'
+      - name: Build and run Linux extended random walk (160x400)
+        run: GC_SIM_EXTENDED=1 GC_SIM_STEPS=400 GC_SIM_PROGRESS=1 python tools/sim_build.py linux_full_sim_fixture
+      - name: Run Linux integrated production-path fuzzer (multi-seed 65,000 sequences)
+        run: >-
+          python tools/sim_build.py integrated_sim_fuzz
+          -- --seed 0xC0FFEE42 --count 15000
+          -- --seed 0x5EEDCAFE --count 10000
+          -- --seed 0x0D15EA5E --count 5000
+          -- --seed 0xC0FFEE42 --count 10000 --extended
+          -- --seed 0x5EEDCAFE --count 5000 --extended
+          -- --seed 0xC0FFEE42 --count 10000 --wide
+          -- --seed 0x5EEDCAFE --count 10000 --wide
+      - name: Run Linux integrated sim under ASan+UBSan
+        run: python tools/sim_build.py --sanitize=address,undefined linux_full_sim_fixture
+      - name: Run full Linux mutation campaign
+        run: python3 tools/sim_mutation_check.py --platform=linux --timeout=600
+
+  windows-extended:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+          - {start: 1, end: 40}
+          - {start: 41, end: 80}
+          - {start: 81, end: 120}
+          - {start: 121, end: 160}
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up the pinned toolchain
+        uses: ./.github/actions/windows-toolchain
+        with:
+          msvc: "false"
+      - name: Run sharded Windows extended random walk
+        env:
+          GC_SIM_EXTENDED: "1"
+          GC_SIM_SEED_START: ${{ matrix.shard.start }}
+          GC_SIM_SEED_END: ${{ matrix.shard.end }}
+          GC_SIM_STEPS: "120"
+          GC_SIM_PROGRESS: "1"
+        run: python tools/sim_build.py windows_full_sim_fixture
+
+  # Bounded: every shard has a fixed number of sequences.
+  windows-fuzz:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+          - {seed: "0xC0FFEE42", start: 0, format: ""}
+          - {seed: "0x5EEDCAFE", start: 0, format: ""}
+          - {seed: "0x0D15EA5E", start: 0, format: ""}
+          - {seed: "0x0D15EA5E", start: 1200, format: ""}
+          - {seed: "0xC0FFEE42", start: 0, format: "--extended"}
+          - {seed: "0x5EEDCAFE", start: 0, format: "--extended"}
+          - {seed: "0x0D15EA5E", start: 0, format: "--extended"}
+          - {seed: "0x00060BAD", start: 0, format: "--extended"}
+          - {seed: "0x7ACEB00C", start: 0, format: ""}
+          - {seed: "0xC0FFEE42", start: 0, format: "--wide"}
+          - {seed: "0x5EEDCAFE", start: 0, format: "--wide"}
+          - {seed: "0x0D15EA5E", start: 0, format: "--wide"}
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up the pinned toolchain
+        uses: ./.github/actions/windows-toolchain
+        with:
+          msvc: "false"
+      - name: Run Windows integrated production-path fuzzer (1,200 sequences)
+        run: >-
+          python tools/sim_build.py integrated_sim_fuzz -- --seed ${{ matrix.shard.seed }}
+          --start ${{ matrix.shard.start }} --count 1200 --continue ${{ matrix.shard.format }}
+
+  windows-mutations:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+          - {name: part1, only: "M1,M2,M3,M4,M5,M6,M7,M8,M9,M10,M11,M12"}
+          - {name: part2, only: "M13,M14,M18,M21,M22,M25,M28,M29,M33,M34,M35"}
+          - {name: part3, only: "M40,M41,M42,M43"}
+          - {name: gui, only: "M44,M45,M46,M47,M48"}
+          - {name: gui2, only: "M67,M68,M69,M77,M78"}
+          - {name: gui3, only: "M159,M160,M161,M162"}
+          - {name: loops, only: "M79,M80,M81,M82,M83,M84,M85,M88"}
+          - {name: transitions, only: "M90,M93,M94,M95,M96"}
+          - {name: leftovers, only: "M100,M101,M102,M109"}
+          - {name: changes, only: "M110,M112,M113,M115,M117,M118,M119,M120,M121,M168,M169"}
+          - {name: recovery, only: "M49,M50,M51,M52,M60,M61,M62,M63,M64,M65,M66"}
+          - {name: handback, only: "M122,M123,M124,M125,M126,M127"}
+          - {name: rises, only: "M142,M143,M144,M145,M146,M147,M148,M149,M151,M152,M163,M164"}
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up the pinned toolchain
+        uses: ./.github/actions/windows-toolchain
+        with:
+          msvc: "false"
+      - name: Run full Windows mutation campaign (${{ matrix.shard.name }})
+        run: python tools/sim_mutation_check.py --platform=win --timeout=600 --only=${{ matrix.shard.only }}

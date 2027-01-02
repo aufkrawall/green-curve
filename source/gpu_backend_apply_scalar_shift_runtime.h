@@ -3,6 +3,8 @@
 #ifndef GREEN_CURVE_GPU_BACKEND_APPLY_SCALAR_SHIFT_RUNTIME_H
 #define GREEN_CURVE_GPU_BACKEND_APPLY_SCALAR_SHIFT_RUNTIME_H
 
+#include "curve_authoring_targets.h"
+
 // The pre-write readback boundary for retained NVML-shift evidence. Kept out
 // of the pure policy header so fixtures can execute its decisions without
 // application state or GPU libraries.
@@ -21,6 +23,168 @@ static bool apply_scalar_shift_precheck_before_writes(const DesiredSettings* des
     }
     return apply_provenance_scalar_shift_precheck(desired, g_app.readback.gpuOffset,
         g_app.gpuClockOffsetkHz, g_app.curve, result, resultSize);
+}
+
+// An offset that lives in the VF table also sits on the low points nobody can set
+// one by one.  When the new settings bring none, those points go back to stock.
+static void apply_release_own_floor_offsets(const DesiredSettings* desired, const bool* populated,
+    const int* offsetsKHz, int* targetKHz, bool* mask) {
+    const int ownMHz = service_own_gpu_offset_mhz();
+    if (!vf_curve_global_gpu_offset_supported() || !desired->hasGpuOffset || desired->gpuOffsetMHz != 0 || ownMHz == 0) return;
+    int released = 0;
+    for (int ci = 0; ci < g_app.vfFloorBinding.floor.floorEnd && ci < VF_NUM_POINTS; ++ci) {
+        // A memory change marks every point to keep what it has; only a new target counts.
+        if ((mask[ci] && targetKHz[ci] != offsetsKHz[ci]) || !populated[ci] || offsetsKHz[ci] != ownMHz * 1000 ||
+            !(g_app.vfMask[ci / 8] & (1u << (ci % 8)))) continue;
+        mask[ci] = true;
+        targetKHz[ci] = 0;
+        ++released;
+    }
+    if (released) debug_log("apply: %d low VF point(s) still carry the outgoing %+d MHz offset; clearing them\n",
+        released, ownMHz);
+}
+
+// The points the curve write after an offset change sets anew, whatever they have
+// now.  Exact settings keep points nobody named as they are.
+static void apply_points_set_after_offset(const DesiredSettings* desired, const bool* lockedTail,
+    int excludeLowCount, bool* mask) {
+    const bool exact = curve_authoring_needs_exact_targets(desired);
+    for (int ci = 0; ci < VF_NUM_POINTS; ++ci)
+        mask[ci] = !exact || lockedTail[ci] || desired_curve_point_present(desired, ci) ||
+            gpu_offset_component_mhz_for_point(ci, 1, excludeLowCount) != 0;
+}
+
+// The same for an offset control the request names.  Settings bound to the curve were
+// reviewed before the first write (scalar_curve_submission_plan()): there a rise over
+// points to be lowered needs an installed clock limit.  Others come down here.
+static bool apply_lower_points_before_named_rise(const DesiredSettings* desired, const bool* lockedTail,
+    bool guarded, bool* wrote) {
+    const gc_u32 surface = desired_named_graphics_surface(*desired);
+    if (!surface || guarded || desired->authoring.topologyBound || desired->resetOcBeforeApply ||
+        !nvapi_offset_rises_to((int)(desired_graphics_hz(*desired) / 1000000), graphics_scalar_recovery_bit(surface)))
+        return true;
+    bool writtenAgain[VF_NUM_POINTS] = {};
+    for (int ci = 0; ci < VF_NUM_POINTS; ++ci)
+        writtenAgain[ci] = lockedTail[ci] || desired_curve_point_present(desired, ci);
+    return nvapi_lower_raised_points(writtenAgain, wrote);
+}
+
+// A rise of the driver's offset also lifts the points the request sets to a clock of
+// their own, up to the curve write that follows.  Without an installed clock limit
+// they go down first, by what the rise would carry them above both the clock they
+// have and the one they get.  Not further: a point pushed under its lower neighbours
+// reads back their clock, and the curve write would start from a wrong base.
+static bool apply_hold_own_points_before_rise(const DesiredSettings* desired, const bool* lockedTail,
+    const bool* ownPoints, bool hasLock, LockMode lockMode, unsigned int lockMhz,
+    int targetkHz, bool guarded, bool* wrote) {
+    if (guarded || vf_curve_global_gpu_offset_supported()) return true;
+    const gc_u32 surface = desired_named_graphics_surface(*desired);
+    int livekHz = 0;
+    if (surface) {
+        const auto now = nvml_exact_clock_read(g_nvml_api, g_app.nvmlDevice, NVML_CLOCK_GRAPHICS, surface);
+        livekHz = now.valid ? now.value * 1000 : 0;
+        targetkHz = (int)(desired_graphics_hz(*desired) / 1000);
+    } else {
+        livekHz = g_app.readback.gpuOffset ? g_app.gpuClockOffsetkHz : 0;
+    }
+    const int risekHz = targetkHz - livekHz;
+    if (risekHz <= 0) return true;
+    int targets[VF_NUM_POINTS] = {};
+    bool mask[VF_NUM_POINTS] = {};
+    int count = 0;
+    for (int ci = 0; ci < VF_NUM_POINTS; ++ci) {
+        if (!g_app.curve[ci].freq_kHz || !(lockedTail[ci] || ownPoints[ci]) ||
+            !(g_app.vfMask[ci / 8] & (1u << (ci % 8)))) continue;
+        if (lockedTail[ci] && (!hasLock || lockMode != LOCK_MODE_FLATTEN)) continue;
+        const long long livePoint = g_app.curve[ci].freq_kHz;
+        const long long next = lockedTail[ci]
+            ? (long long)lockMhz * 1000ll
+            : (desired->curvePointCaptured[ci]
+                ? livePoint
+                : (desired->authoring.pointFrequencyPrecise[ci]
+                    ? desired->authoring.pointFrequencyHz[ci] / 1000ll
+                    : (long long)desired->curvePointMHz[ci] * 1000ll));
+        const long long excess = livePoint + risekHz - (livePoint > next ? livePoint : next);
+        if (excess <= 15000) continue;  // no more than the rounding to a clock step
+        targets[ci] = clamp_freq_delta_khz((int)(g_app.freqOffsets[ci] - excess));
+        mask[ci] = true;
+        ++count;
+    }
+    if (!count) return true;
+    *wrote = true;
+    bool ok = false;
+    for (int round = 0; !ok && round < 2; ++round) ok = apply_curve_offsets_verified(targets, mask, 2);
+    debug_log("own points: held %d under the GPU offset's rise %d -> %d kHz ok=%d%s\n",
+        count, livekHz, targetkHz, ok ? 1 : 0, ok ? "" : "; the offset stays as it is");
+    return ok;
+}
+
+// Before writing a dedicated NVML scalar offset of ANY sign (+, 0, or -) on a
+// non-resetting transition (including selective VF -> uniform scalar and
+// mixed-sign curves on split backends), clear every positive live VF curve
+// offset while leaving negative offsets (protective UV points and FLATTEN
+// tails) untouched. A negative point elsewhere on the curve must never
+// suppress cleanup of positive offsets, because clearing positive offsets only
+// lowers clocks and leaving them in place lets the incoming scalar stack or
+// turn a requested underclock into a net overclock.
+static bool apply_clear_positive_vf_before_scalar(
+    const DesiredSettings* desired, bool shouldApplyGpuOffset,
+    int targetGpuOffsetkHz,
+    const bool* originalCurvePopulated, const int* originalCurveOffsets,
+    int* currentAppliedGpuOffsetMHz, int* currentActiveExcludeLowCount,
+    bool* hardwareWriteAttemptedOut, bool* gpuAppliedOut,
+    char* result, size_t resultSize) {
+    if (!desired || desired->resetOcBeforeApply || !shouldApplyGpuOffset ||
+        vf_curve_global_gpu_offset_supported() ||
+        desired_named_graphics_surface(*desired) != 0) {
+        return true;
+    }
+    int zeroOffsets[VF_NUM_POINTS] = {};
+    bool posMask[VF_NUM_POINTS] = {};
+    int posCount = 0;
+    int negCount = 0;
+    for (int ci = 0; ci < VF_NUM_POINTS; ++ci) {
+        if (!originalCurvePopulated[ci]) continue;
+        if (originalCurveOffsets[ci] < 0) {
+            ++negCount;
+        } else if (originalCurveOffsets[ci] > 0) {
+            posMask[ci] = true;
+            ++posCount;
+        }
+    }
+    if (posCount == 0) return true;
+    if (hardwareWriteAttemptedOut) *hardwareWriteAttemptedOut = true;
+    debug_log("apply: clearing %d positive VF offset(s) before +%d kHz dedicated scalar"
+              " to avoid stacking (preserving %d negative point(s))\n",
+              posCount, targetGpuOffsetkHz, negCount);
+    if (!apply_curve_offsets_verified(zeroOffsets, posMask, 2)) {
+        set_message(result, resultSize,
+            "Failed to clear outgoing VF curve offsets before applying the GPU offset");
+        return false;
+    }
+    if (currentActiveExcludeLowCount && *currentActiveExcludeLowCount > 0) {
+        if (currentAppliedGpuOffsetMHz) *currentAppliedGpuOffsetMHz = 0;
+        *currentActiveExcludeLowCount = 0;
+        g_app.appliedGpuOffsetMHz = 0;
+        g_app.appliedGpuOffsetExcludeLowCount = 0;
+    }
+    if (gpuAppliedOut) *gpuAppliedOut = true;
+    return true;
+}
+
+// True when a non-resetting legacy uniform NVML scalar offset replaces the
+// prior curve/points and must zero any remaining outgoing negative VF offsets
+// (e.g. a protective explicit point or selective underclock) after the scalar
+// write completes, so clocks never rise before the scalar lands and no stale
+// negative VF delta remains afterwards.
+static inline bool apply_legacy_scalar_replaces_curve_offsets(
+    const DesiredSettings* desired, bool hasCurveEdits, bool hasLock,
+    bool haveNonZeroCurveOffsets) {
+    return desired && !desired->resetOcBeforeApply &&
+        desired->applicationScope == DESIRED_SCOPE_LEGACY &&
+        desired->hasGpuOffset && desired->gpuOffsetExcludeLowCount == 0 &&
+        !hasCurveEdits && !hasLock && haveNonZeroCurveOffsets &&
+        desired_named_graphics_surface(*desired) == 0;
 }
 
 #endif

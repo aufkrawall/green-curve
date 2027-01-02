@@ -33,7 +33,7 @@ static NvmlApi g_nvml_api{};
 struct Driver {
     int raw[VF_NUM_POINTS]{};
     int gets = 0, sets = 0, rebuilds = 0;
-    bool failRead = false, failSet = false, ignore = false, one = false, metadataBad = false;
+    bool failRead = false, failSet = false, failOnce = false, ignore = false, one = false, metadataBad = false;
     bool exactAvailable = true, untouched = true;
     bool modelFrequency = false;
     gc_i64 baseHz[VF_NUM_POINTS]{};
@@ -83,7 +83,7 @@ static int get(void*, void* data) {
     return 0;
 }
 static int set(void*, void* data) {
-    ++driver.sets; if (driver.failSet) return -1;
+    ++driver.sets; if (driver.failSet) { driver.failSet = !driver.failOnce; return -1; }
     const auto* bytes = (const unsigned char*)data; const auto& b = *g_app.vfBackend;
     bool changed = false;
     for (unsigned int i = 0; i < VF_NUM_POINTS; ++i) {
@@ -437,7 +437,12 @@ int run_windows_vf_exact_tests() {
     initialize(); driver.ignore = true;
     if (apply_curve_offsets_exact_hz(hz, mask, 1, 0) || driver.sets != 2) return 8585;
     initialize(); driver.failSet = true;
-    if (apply_curve_offsets_exact_hz(hz, mask, 2, 0) || driver.sets != 1) return 8586;
+    // A failed call is repeated once, then reported; a single batch is never repeated.
+    if (apply_curve_offsets_exact_hz(hz, mask, 2, 0) || driver.sets != 2) return 8586;
+    initialize(); driver.failSet = true;
+    if (apply_curve_offsets_exact_hz(hz, mask, 2, 0, nullptr, VF_WRITE_SINGLE_BATCH) || driver.sets != 1) return 8586;
+    initialize(); driver.failSet = driver.failOnce = true;
+    if (!apply_curve_offsets_exact_hz(hz, mask, 2, 0) || driver.sets != 2) return 8586;
     initialize();
     if (apply_curve_offsets_exact_hz(hz, mask, 2, 49) || driver.sets) return 8587;
     initialize(); mask[8] = true;

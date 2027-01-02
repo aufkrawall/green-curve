@@ -105,6 +105,13 @@ static bool nvml_set_clock_offset_legacy(LinuxGpuState* g, unsigned int domain, 
                    verify.modernApi ? "getClockOffsets" : "legacy");
             return nvml_clock_offset_verified(domain, offsetMHz, verify.offsetMHz, "setClockOffsets");
         }
+        // Only fall through to legacy global setters when the modern API is
+        // unsupported on this driver/GPU; an operational error must not
+        // silently write a different P-state surface.
+        if (result != NVML_ERROR_NOT_SUPPORTED &&
+            result != NVML_ERROR_FUNCTION_NOT_FOUND) {
+            return false;
+        }
     }
     if (domain == NVML_CLOCK_GRAPHICS && a->setGpcClkVfOffset) {
         if (a->setGpcClkVfOffset(g->nvmlDevice, offsetMHz) != NVML_SUCCESS) return false;

@@ -244,7 +244,7 @@ static inline const char* ownership_handback_scope_name(
 // --- Windows on-disk marker --------------------------------------------------
 
 #define SERVICE_OWNERSHIP_MARKER_MAGIC 0x4B424347u  // "GCBK"
-#define SERVICE_OWNERSHIP_MARKER_VERSION 2u
+#define SERVICE_OWNERSHIP_MARKER_VERSION 3u
 
 struct ServiceOwnershipMarker {
     gc_u32 magic;
@@ -257,8 +257,23 @@ struct ServiceOwnershipMarker {
     GpuAdapterInfo targetGpu;
     gc_u32 graphicsControlSurfaces;
     gc_u32 reserved;
+    gc_u32 ownedFanCount;
+    gc_u32 reservedFan;
 };
-static_assert(sizeof(ServiceOwnershipMarker) == 224, "version-2 ownership marker layout changed");
+static_assert(sizeof(ServiceOwnershipMarker) == 232, "version-3 ownership marker layout changed");
+
+// FROZEN: version 2 carried named graphics-control recovery evidence without ownedFanCount.
+struct ServiceOwnershipMarkerV2 {
+    gc_u32 magic;
+    gc_u32 version;
+    gc_u32 size;
+    gc_u32 handbackAttempts;
+    ServiceBootIdentity bootIdentity;
+    GpuAdapterInfo targetGpu;
+    gc_u32 graphicsControlSurfaces;
+    gc_u32 reserved;
+};
+static_assert(sizeof(ServiceOwnershipMarkerV2) == 224, "version-2 ownership marker is frozen");
 
 // FROZEN: version 1 carried no named graphics-control recovery evidence.
 struct ServiceOwnershipMarkerV1 {
@@ -284,8 +299,11 @@ static inline bool service_ownership_marker_valid(
     return marker && marker->magic == SERVICE_OWNERSHIP_MARKER_MAGIC &&
         marker->version == SERVICE_OWNERSHIP_MARKER_VERSION &&
         marker->size == (gc_u32)sizeof(*marker) &&
-        graphics_scalar_recovery_mask_valid(marker->graphicsControlSurfaces) && !marker->reserved &&
-        (!marker->graphicsControlSurfaces || marker->targetGpu.valid == 1) &&
+        graphics_scalar_recovery_mask_valid(marker->graphicsControlSurfaces) &&
+        !marker->reserved && !marker->reservedFan &&
+        marker->ownedFanCount <= MAX_GPU_FANS &&
+        ((!marker->graphicsControlSurfaces && !marker->ownedFanCount) ||
+         marker->targetGpu.valid == 1) &&
         marker->handbackAttempts <= OWNERSHIP_HANDBACK_MAX_ATTEMPTS &&
         service_boot_identity_valid(marker->bootIdentity);
 }
@@ -294,7 +312,15 @@ static inline bool service_ownership_marker_decode(const void* bytes, size_t siz
     if (!bytes || !output) return false;
     ServiceOwnershipMarker next{};
     if (size == sizeof(next)) memcpy(&next, bytes, size);
-    else if (size == sizeof(ServiceOwnershipMarkerV1)) {
+    else if (size == sizeof(ServiceOwnershipMarkerV2)) {
+        ServiceOwnershipMarkerV2 old{}; memcpy(&old, bytes, size);
+        if (old.magic != SERVICE_OWNERSHIP_MARKER_MAGIC || old.version != 2u || old.size != size ||
+            !graphics_scalar_recovery_mask_valid(old.graphicsControlSurfaces) || old.reserved ||
+            (old.graphicsControlSurfaces && old.targetGpu.valid != 1)) return false;
+        service_ownership_marker_initialize(&next, old.bootIdentity, &old.targetGpu);
+        next.handbackAttempts = old.handbackAttempts;
+        next.graphicsControlSurfaces = old.graphicsControlSurfaces;
+    } else if (size == sizeof(ServiceOwnershipMarkerV1)) {
         ServiceOwnershipMarkerV1 old{}; memcpy(&old, bytes, size);
         if (old.magic != SERVICE_OWNERSHIP_MARKER_MAGIC || old.version != 1u || old.size != size) return false;
         service_ownership_marker_initialize(&next, old.bootIdentity, &old.targetGpu);

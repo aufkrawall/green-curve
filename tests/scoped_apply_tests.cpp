@@ -3,6 +3,7 @@
 #include "gpu_core.h"
 #include "platform.h"
 #include "service_scoped_apply_policy.h"
+#include "service_own_offset_on_curve.h"
 #include "service_lifecycle_policy.h"
 #include "linux_curve_targets.h"
 #include <cstring>
@@ -142,5 +143,104 @@ int run_scoped_apply_tests() {
     if (!service_build_scoped_apply_plan(&old, request, curve, floor, false,
             &plan, why, sizeof(why), true) || plan.graphicsOffsetViaVf ||
         plan.hardware.hasGpuOffset || !plan.owned.hasGpuOffset) return 8141;
+    // A new offset of 0 covers nothing: every point goes back to stock, whether
+    // or not the old offset can still be recognised on the curve.
+    old = {}; old.hasGpuOffset = 1; old.gpuOffsetMHz = 24;
+    old.hasCurvePoint[4] = 1; old.curvePointMHz[4] = 1500;
+    request = {}; request.applicationScope = DESIRED_SCOPE_REPLACE_PROFILE;
+    request.hasGpuOffset = 1; request.gpuOffsetExcludeLowCount = 2;
+    if (!service_build_scoped_apply_plan(&old, request, curve, floor, true,
+            &plan, why, sizeof(why)) || plan.cleanupPoints != 8 || !plan.hardware.curvePointCaptured[7] ||
+        plan.hardware.curvePointCapturedOffsetHz[7]) return 8161;
+    // A point only the new offset covers takes exactly that offset.
+    request.gpuOffsetMHz = -20;
+    if (!service_build_scoped_apply_plan(&old, request, curve, floor, true,
+            &plan, why, sizeof(why)) || !plan.hardware.curvePointCaptured[4] ||
+        plan.hardware.curvePointCapturedOffsetHz[4] != -20000000) return 8162;
+    // An unscoped request releases the points it leaves out.  After a failed
+    // Apply everything found counts.
+    offsets[6] = -2500000;
+    DesiredSettings dropped = request; dropped.applicationScope = DESIRED_SCOPE_LEGACY; dropped.gpuOffsetMHz = 0;
+    DesiredSettings hardware = dropped;
+    if (service_release_dropped_points(&old, dropped, true, curve, floor, true, &hardware) != 1 ||
+        !hardware.curvePointCaptured[4] || hardware.curvePointCaptured[6]) return 8163;
+    hardware = request;
+    if (service_release_dropped_points(nullptr, request, false, curve, floor, true, &hardware, offsets) != 1 ||
+        !hardware.curvePointCaptured[6] || hardware.curvePointCapturedOffsetHz[6] != -20000000) return 8164;
+    dropped.applicationScope = DESIRED_SCOPE_UPDATE_INCLUDED;
+    // A partial change that names no GPU offset says nothing about other points;
+    // one that names it settles what every point it does not list carries.
+    dropped.hasGpuOffset = false;
+    if (service_release_dropped_points(&old, dropped, true, curve, floor, true, &hardware, offsets)) return 8165;
+    dropped.hasGpuOffset = true;
+    dropped.gpuOffsetMHz = -20;
+    hardware = dropped;
+    if (service_release_dropped_points(&old, dropped, true, curve, floor, true, &hardware, offsets) != 1 ||
+        !hardware.curvePointCaptured[6] || hardware.curvePointCapturedOffsetHz[6] != -20000000) return 8166;
+    if (service_release_dropped_points(&old, dropped, true, curve, floor, true, &hardware)) return 8166;
+    offsets[6] = 0;
+    // The tail of a lock the request ends goes with it.
+    old.hasLock = true; old.lockMode = LOCK_MODE_FLATTEN; old.lockCi = 6; old.lockMHz = 1500;
+    dropped = {}; dropped.hasCurvePoint[4] = 1; dropped.curvePointMHz[4] = 1500; dropped.lockCi = -1;
+    hardware = dropped;
+    if (service_release_dropped_points(&old, dropped, false, curve, floor, true, &hardware) < 1 ||
+        !hardware.curvePointCaptured[6] || hardware.curvePointCapturedOffsetHz[6]) return 8167;
+    // The own selective offset is recognised where nothing else covers the curve.
+    VFCurvePoint flat[VF_NUM_POINTS] = {};
+    int kHz[VF_NUM_POINTS] = {};
+    for (int ci = 0; ci < 12; ++ci) { flat[ci].freq_kHz = 1000000u; kHz[ci] = ci < 3 ? 0 : ci >= 8 ? 45000 : -22000; }
+    DesiredSettings own{}; own.lockCi = -1; own.hasGpuOffset = true; own.gpuOffsetMHz = -22; own.gpuOffsetExcludeLowCount = 3;
+    for (int ci = 8; ci < 12; ++ci) { own.hasCurvePoint[ci] = 1; own.curvePointMHz[ci] = 1045; }
+    if (!service_own_offset_is_on_curve(own, flat, kHz)) return 8168;
+    for (int ci = 3; ci < 8; ++ci) kHz[ci] = 0;
+    if (service_own_offset_is_on_curve(own, flat, kHz)) return 8168;
+    // An offset smaller than the tolerance is not seen in a curve at stock.
+    const int smallMHz[] = {6, -6, 12};
+    for (const int small : smallMHz) {
+        own.gpuOffsetMHz = small;
+        for (int ci = 3; ci < 8; ++ci) kHz[ci] = 0;
+        if (service_own_offset_is_on_curve(own, flat, kHz)) return 8168;
+        for (int ci = 3; ci < 8; ++ci) kHz[ci] = small * 1000;
+        if (!service_own_offset_is_on_curve(own, flat, kHz)) return 8168;
+    }
+    own.gpuOffsetExcludeLowCount = 0;
+    if (service_own_offset_is_on_curve(own, flat, kHz)) return 8168;
+    if (offset_reading_tolerance_khz(0) != 12000 || offset_reading_tolerance_khz(-45000) != 12000) return 8168;
+    // Released points respect vfMask and report which indices were added.
+    {
+        unsigned char mask[32] = {};
+        mask[4 / 8] |= (unsigned char)(1u << (4 % 8));
+        bool releasedMask[VF_NUM_POINTS] = {};
+        offsets[6] = -2500000;
+        DesiredSettings relReq = {};
+        relReq.applicationScope = DESIRED_SCOPE_LEGACY;
+        relReq.hasGpuOffset = 1;
+        relReq.gpuOffsetMHz = 0;
+        DesiredSettings relHw = relReq;
+        if (service_release_dropped_points(nullptr, relReq, false, curve, floor, true,
+                &relHw, offsets, mask, releasedMask) != 0 ||
+            relHw.curvePointCaptured[6] || releasedMask[6]) return 8169;
+        mask[6 / 8] |= (unsigned char)(1u << (6 % 8));
+        if (service_release_dropped_points(nullptr, relReq, false, curve, floor, true,
+                &relHw, offsets, mask, releasedMask) != 1 ||
+            !relHw.curvePointCaptured[6] || !releasedMask[6]) return 8169;
+        offsets[6] = 0;
+    }
+    // Topology-bound GPU-offset/exclusion intents require a populated curve.
+    {
+        DesiredSettings bound = {};
+        bound.hasGpuOffset = 1;
+        bound.gpuOffsetMHz = 50;
+        bound.authoring.topologyBound = 1;
+        bound.authoring.topologyCount = 12;
+        bound.authoring.graphicsExcluded[0] = 1;
+        VFCurvePoint emptyCurve[VF_NUM_POINTS] = {};
+        if (vf_curve_has_intent_points(bound, emptyCurve)) return 8170;
+        if (!vf_curve_has_intent_points(bound, curve)) return 8170;
+        bound.hasLock = 1;
+        bound.lockMode = LOCK_MODE_FLATTEN;
+        bound.lockCi = 20;
+        if (vf_curve_has_intent_points(bound, curve)) return 8170;
+    }
     return 0;
 }

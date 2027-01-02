@@ -112,7 +112,17 @@ static void handle_gui_mutation_completion(GuiMutationCompletion* completion) {
     // service/GPU generation that authorized the mutation.  A PnP/tray/service
     // transition can otherwise deliver an old successful completion after live
     // authority was invalidated, silently destroying the preserved draft.
-    if (canCommitSuccess) {
+    // A write takes time and the window stays usable: a draft edited since then
+    // is newer than this result and stays, on top of what is applied now.
+    const bool draftIsNewer = gui_mutation_draft_is_newer(gui_state_dirty(),
+        work.context == GUI_MUTATION_CONTEXT_MANUAL_APPLY ||
+            work.context == GUI_MUTATION_CONTEXT_MANUAL_RESET,
+        work.draftRevision, g_app.guiDraftRevision);
+    if (canCommitSuccess && draftIsNewer)
+        debug_log("GUI draft: kept edits made during operation=%llu (revision %u -> %u)\n",
+            (unsigned long long)work.request.operationId,
+            (unsigned int)work.draftRevision, (unsigned int)g_app.guiDraftRevision);
+    if (canCommitSuccess && !draftIsNewer) {
         set_gui_state_dirty(false);
         if (work.kind == GUI_MUTATION_RESET) {
             g_app.guiFanMode = FAN_MODE_AUTO;
@@ -154,7 +164,7 @@ static void handle_gui_mutation_completion(GuiMutationCompletion* completion) {
             (gc_u64)gui_service_presentation_epoch()) &&
         gui_service_model_ready(&g_app.guiServiceModel);
     if (successForUi) {
-        gui_draft_mark_clean();
+        if (!draftIsNewer) gui_draft_mark_clean();
     } else if (completion->success) {
         set_message(completion->result, sizeof(completion->result),
             "GPU operation completed, but the service or selected-GPU presentation changed before its result could be adopted. Unsaved draft preserved; synchronizing current state.");
@@ -170,6 +180,15 @@ static void handle_gui_mutation_completion(GuiMutationCompletion* completion) {
     // performs the opposite transition when the mutation lane actually drains.
     gui_pending_changes_refresh();
 
+    // Refused because something else changed the settings: the adoption above
+    // already merged the draft, so say what to look at before the next Apply.
+    if (!completion->success && envelopeAccepted &&
+        completion->response.status == SERVICE_STATUS_STALE_STATE && g_guiDraftRebaseNote[0]) {
+        char reviewed[ARRAY_COUNT(completion->result)] = {};
+        StringCchPrintfA(reviewed, ARRAY_COUNT(reviewed), "%s %s Check the values and apply again.",
+            completion->result, g_guiDraftRebaseNote);
+        StringCchCopyA(completion->result, ARRAY_COUNT(completion->result), reviewed);
+    }
     if (work.context == GUI_MUTATION_CONTEXT_MANUAL_APPLY) {
         if (successForUi) {
             if (work.profileSource == SERVICE_PROFILE_SOURCE_SHARED_SLOT)
@@ -193,8 +212,10 @@ static void handle_gui_mutation_completion(GuiMutationCompletion* completion) {
             successForUi, completion->result);
     }
 
+    const gc_u64 resultRevision = completion->success && hasEnvelope
+        ? completion->response.state.controlRevision : 0;
     HeapFree(GetProcessHeap(), 0, completion);
-    gui_mutation_acknowledge_and_dispatch_next();
+    gui_mutation_acknowledge_and_dispatch_next(resultRevision);
 }
 
 static void gui_mutation_pending_was_superseded(

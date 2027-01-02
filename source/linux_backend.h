@@ -81,7 +81,6 @@ struct LinuxGpuState {
     unsigned int ownedFanCount;         // highest fan count under manual fan ownership until verified Auto
     unsigned int persistedOwnedFanCount; // durable fan count committed in fan-owned.bin (0 when unmanaged)
     bool fanOwnershipMarkerActive;      // true whenever a durable fan ownership marker is committed
-    bool emergencyFanWriteActive;       // true only during emergency 100% cooling escalation
     void (*onEmergencyFanCount)(unsigned int count, void* opaque); // optional pre-setter hook during emergency cooling
     void* onEmergencyFanCountOpaque;
     gc_u32 memoryControlSurfaces;       // bitmask of NVML memory surfaces written since last Reset (P0/GLOBAL)
@@ -169,6 +168,8 @@ struct LinuxGpuState {
 
     // Survives transaction cleanup after failed recovery; scoped to this GPU.
     unsigned int retainedTransitionCeilingMHz;
+    // Set for one Apply: an earlier one failed and may have left curve offsets.
+    bool curveInDoubt;
 
     // Power
     int powerLimitMinmW, powerLimitMaxmW, powerLimitDefaultmW, powerLimitCurrentmW;
@@ -179,6 +180,9 @@ struct LinuxGpuState {
     // can advertise a percentage it cannot deliver.
     int fanMinPct, fanMaxPct;
     bool fanRangeKnown;
+    unsigned int lastKnownFanCount;
+    bool lastKnownFanCountValid;
+    GpuAdapterInfo lastKnownFanCountGpu;
     // Curve mode re-asserts the duty every poll interval, so the manual-write
     // outcome is logged only on a transition (F-15-011).  A line per poll would
     // push several thousand identical entries an hour into the journal and bury
@@ -370,11 +374,18 @@ static inline void linux_backend_adopt_recovered_uuids(LinuxGpuState* g, const L
     if ((wasResolved && !g->writeIdentityResolved) || lostOrChanged) ++g->identityChangeCount;
 }
 static inline bool linux_backend_recovery_binding_matches(const LinuxGpuState* before, const LinuxGpuState* after) {
-    const auto* oldUuid = linux_backend_selected_uuid(before);
-    const auto* newUuid = linux_backend_selected_uuid(after);
-    if (linux_gpu_uuid_valid(oldUuid) && linux_gpu_uuid_valid(newUuid))
+    if (!before || !after) return false;
+    const LinuxGpuUuid* const oldUuid = linux_backend_selected_uuid(before);
+    const LinuxGpuUuid* const newUuid = linux_backend_selected_uuid(after);
+    if (oldUuid && newUuid && linux_gpu_uuid_valid(oldUuid) && linux_gpu_uuid_valid(newUuid))
         return strcmp(oldUuid->text, newUuid->text) == 0;
     return linux_gpu_identity_matches(&before->selectedGpu, &after->selectedGpu);
+}
+// The fan count an emergency handback falls back on while the driver cannot say.
+static inline void linux_backend_note_fan_count(LinuxGpuState* g, unsigned int count) {
+    g->lastKnownFanCount = count;
+    g->lastKnownFanCountValid = true;
+    g->lastKnownFanCountGpu = g->selectedGpu;
 }
 static inline void linux_backend_preserve_same_gpu_log_state(const LinuxGpuState* before, LinuxGpuState* after) {
     if (!before || !after) return;
@@ -389,6 +400,9 @@ static inline void linux_backend_preserve_same_gpu_log_state(const LinuxGpuState
         after->clientLocksLog = before->clientLocksLog;
         after->retainedTransitionCeilingMHz = before->retainedTransitionCeilingMHz;
         after->lastObservedFanCount = before->lastObservedFanCount;
+        if (!after->lastKnownFanCountValid && before->lastKnownFanCountValid) {
+            linux_backend_note_fan_count(after, before->lastKnownFanCount);
+        }
         after->ownedFanCount = before->ownedFanCount;
         after->persistedOwnedFanCount = before->persistedOwnedFanCount;
         after->fanOwnershipMarkerActive = before->fanOwnershipMarkerActive;
@@ -637,8 +651,10 @@ LinuxMutationResult linux_backend_reset(LinuxGpuState* g, LinuxApplyCeilingTrans
                                         char* result, size_t resultSize,
                                         LinuxResetOwnershipPlan plan = {},
                                         const LinuxHardwareSnapshot* rollbackSnapshot = nullptr);
+#include "fan_emergency_handback_policy.h"
 bool linux_backend_set_curve_fan_percent(LinuxGpuState* g, unsigned int percent);
 bool linux_backend_set_fan_auto(LinuxGpuState* g);
+bool linux_backend_emergency_fan_handback(LinuxGpuState* g, FanEmergencyHandbackReport* reportOut);
 bool linux_backend_fans_are_auto(LinuxGpuState* g);
 // Whether a committed FIXED duty is still what every fan holds
 // (fan_fixed_maintenance_policy.h).  Read-only.

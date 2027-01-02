@@ -188,7 +188,8 @@ static bool nvml_set_clock_offset_domain(unsigned int domain, int offsetMHz, boo
         if (r == NVML_SUCCESS) g_app.offsetReadPstate = (int)info.pstate;
     }
 
-    if (r != NVML_SUCCESS) {
+    if (r != NVML_SUCCESS &&
+        (r == NVML_ERROR_NOT_SUPPORTED || r == NVML_ERROR_FUNCTION_NOT_FOUND)) {
         if (domain == NVML_CLOCK_GRAPHICS && g_nvml_api.setGpcClkVfOffset) {
             r = g_nvml_api.setGpcClkVfOffset(g_app.nvmlDevice, offsetMHz);
         } else if (domain == NVML_CLOCK_MEM && g_nvml_api.setMemClkVfOffset) {
@@ -248,7 +249,11 @@ static bool nvml_set_gpu_locked_clocks(unsigned int minMHz, unsigned int maxMHz,
     return true;
 }
 
-static bool nvml_reset_gpu_locked_clocks(char* detail, size_t detailSize) {
+// `notSupportedOut`: the driver has no such control, so there is nothing to
+// release unless this process set or inherited a limit
+// (apply_clock_control_proven_absent()).
+static bool nvml_reset_gpu_locked_clocks(char* detail, size_t detailSize, bool* notSupportedOut = nullptr) {
+    if (notSupportedOut) *notSupportedOut = false;
     if (!nvml_ensure_ready() || !g_nvml_api.resetGpuLockedClocks) {
         set_message(detail, detailSize, "NVML not ready or resetGpuLockedClocks unavailable");
         return false;
@@ -256,6 +261,7 @@ static bool nvml_reset_gpu_locked_clocks(char* detail, size_t detailSize) {
     nvmlReturn_t r = g_nvml_api.resetGpuLockedClocks(g_app.nvmlDevice);
     if (r != NVML_SUCCESS) {
         set_message(detail, detailSize, "nvmlDeviceResetGpuLockedClocks: %s", nvml_err_name(r));
+        if (notSupportedOut) *notSupportedOut = r == NVML_ERROR_NOT_SUPPORTED;
         return false;
     }
     g_app.transitionClockCapActive = false;
@@ -323,6 +329,8 @@ static bool nvml_set_fan_manual(int pct, bool* exactApplied, char* detail, size_
             char phase[128] = {};
             StringCchPrintfA(phase, ARRAY_COUNT(phase), "Fan manual policy write: fan=%u", fan);
             set_last_apply_phase(phase);
+            nvml_note_owned_fan_count(g_app.fanCount);
+            g_app.fanMutationAttempted = true;
             nvmlReturn_t pr = g_nvml_api.setFanControlPolicy(g_app.nvmlDevice, fan, NVML_FAN_POLICY_MANUAL);
             if (pr == NVML_SUCCESS) {
                 g_app.fanPolicy[fan] = NVML_FAN_POLICY_MANUAL;
@@ -337,6 +345,8 @@ static bool nvml_set_fan_manual(int pct, bool* exactApplied, char* detail, size_
         StringCchPrintfA(phase, ARRAY_COUNT(phase), "Fan manual speed write: fan=%u pct=%d", fan, pct);
         // Runtime duty steps are summarized by log_fan_runtime_write().
         set_last_apply_phase(phase, !runtimeTick);
+        nvml_note_owned_fan_count(g_app.fanCount);
+        g_app.fanMutationAttempted = true;
         nvmlReturn_t r = g_nvml_api.setFanSpeed(g_app.nvmlDevice, fan, (unsigned int)pct);
         if (r != NVML_SUCCESS) {
             set_message(detail, detailSize, "fan %u: %s", fan, nvml_err_name(r));

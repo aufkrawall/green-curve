@@ -687,7 +687,11 @@ static bool save_profile_to_config(const char* path, int slot, const DesiredSett
 
         if (emitAll || desired->hasFan) {
             const FanCurveConfig* curveToWrite = desired->hasFan ? &desired->fanCurve : &g_app.activeFanCurve;
-            append_fan_curve_section_text(cfg, CFG_BUFFER_SIZE, &used, fanCurveSection, curveToWrite);
+            // A fixed or automatic fan may come without a curve. The section is
+            // written anyway, and an empty one made the whole slot unreadable.
+            FanCurveConfig storedCurve = *curveToWrite;
+            fan_curve_normalize(&storedCurve);
+            append_fan_curve_section_text(cfg, CFG_BUFFER_SIZE, &used, fanCurveSection, &storedCurve);
         }
     };
 

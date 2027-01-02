@@ -15,7 +15,8 @@ static bool service_ownership_marker_committed();
 // Callers serialize this with a real hardware write by holding the runtime
 // lock; pre-write authorization failures may call it without that lock.
 static void service_disable_automatic_restore(DWORD lockoutReason,
-    const char* context, bool keepRunningFan = false) {
+    const char* context, bool keepRunningFan = false,
+    bool keepEmergencyOwnership = false) {
     service_latch_auto_restore_lockout(lockoutReason, context);
     service_clear_restart_reapply_snapshot();
     service_clear_oc_apply_stamp();
@@ -27,11 +28,46 @@ static void service_disable_automatic_restore(DWORD lockoutReason,
         debug_log("automatic restore: disabled while keeping live fan maintenance (%s)\n", context);
         return;
     }
-    g_serviceHasActiveDesired = false;
-    memset(&g_serviceActiveDesired, 0, sizeof(g_serviceActiveDesired));
-    memset(&g_serviceActiveDesiredGpu, 0, sizeof(g_serviceActiveDesiredGpu));
-    g_serviceActiveProfileSource = SERVICE_PROFILE_SOURCE_NONE;
-    g_serviceActiveProfileSlot = 0;
+    if (!keepEmergencyOwnership) {
+        g_serviceHasActiveDesired = false;
+        memset(&g_serviceActiveDesired, 0, sizeof(g_serviceActiveDesired));
+        memset(&g_serviceActiveDesiredGpu, 0, sizeof(g_serviceActiveDesiredGpu));
+        g_serviceActiveProfileSource = SERVICE_PROFILE_SOURCE_NONE;
+        g_serviceActiveProfileSlot = 0;
+    } else {
+        // Emergency fan ownership must stay completely separate from rolled-back
+        // tuning intent (OC, memory, power, locks, VF points, advanced domains,
+        // profile slot attribution) so a later fan-only Apply can never
+        // resurrect rolled-back settings for automatic restoration.
+        const DesiredSettings prev = g_serviceActiveDesired;
+        const GpuAdapterInfo prevGpu = g_serviceActiveDesiredGpu;
+        DesiredSettings fanOnly = {};
+        initialize_desired_settings_defaults(&fanOnly);
+        fanOnly.lockCi = -1;
+        fanOnly.powerLimitPct = POWER_LIMIT_DEFAULT_PCT;
+        fanOnly.hasFan = 1;
+        fanOnly.fanAuto = 0;
+        if (prev.hasFan && prev.fanMode == FAN_MODE_CURVE) {
+            fanOnly.fanMode = FAN_MODE_CURVE;
+            fanOnly.fanCurve = prev.fanCurve;
+        } else if (prev.hasFan && prev.fanMode == FAN_MODE_FIXED &&
+                   prev.fanPercent > 0) {
+            fanOnly.fanMode = FAN_MODE_FIXED;
+            fanOnly.fanPercent = prev.fanPercent;
+        } else {
+            fanOnly.fanMode = FAN_MODE_FIXED;
+            fanOnly.fanPercent = FAN_RUNTIME_EMERGENCY_PERCENT;
+        }
+        g_serviceActiveDesired = fanOnly;
+        if (prevGpu.valid) {
+            g_serviceActiveDesiredGpu = prevGpu;
+        } else if (g_app.selectedGpu.valid) {
+            g_serviceActiveDesiredGpu = g_app.selectedGpu;
+        }
+        g_serviceHasActiveDesired = true;
+        g_serviceActiveProfileSource = SERVICE_PROFILE_SOURCE_AD_HOC;
+        g_serviceActiveProfileSlot = 0;
+    }
     g_app.fanCurveRuntimeActive = false;
     g_app.fanFixedRuntimeActive = false;
     LeaveCriticalSection(&g_appLock);
@@ -45,8 +81,12 @@ static void service_disable_automatic_restore(DWORD lockoutReason,
     } else {
         stop_service_fan_runtime_thread();
     }
-    debug_log("automatic restore: disabled without a hardware write (%s)\n",
-        context && context[0] ? context : "unspecified safety condition");
+    // What was published before still names the settings retired above.
+    if (g_serviceControlStateValid && service_runtime_lock_held_by_current_thread())
+        service_publish_control_state();
+    debug_log("automatic restore: disabled without a hardware write (%s%s)\n",
+        context && context[0] ? context : "unspecified safety condition",
+        keepEmergencyOwnership ? "; emergency fan ownership retained" : "");
 }
 
 // Whether a settings snapshot for the controlled restart exists on disk.  Used

@@ -93,7 +93,8 @@ static bool apply_build_curve_targets(
     // for the same GPU session/scalar/topology, or null when no separate
     // scalar needs compensation. Subtracted from provenance points only.
     const int* provenanceScalarShiftKHz,
-    CurveTargetBuildFailure* failureOut = nullptr) {
+    CurveTargetBuildFailure* failureOut = nullptr,
+    int outgoingOwnedFlattenCi = -1) {
     if (failureOut) {
         *failureOut = {};
         failureOut->ci = -1;
@@ -151,15 +152,41 @@ static bool apply_build_curve_targets(
         unsigned int pointTargetMHz = desired->curvePointMHz[ci];
         bool write = preserveCurveAcrossMem;
         if (gpuPolicyViaCurveBatch) {
-            bool detected = currentAppliedGpuOffsetMHz != 0 ||
-                currentActiveGpuOffsetExcludeLowCount > 0;
-            int oldComponent = detected ? gpu_offset_component_mhz_for_point(ci,
-                currentAppliedGpuOffsetMHz, currentActiveGpuOffsetExcludeLowCount) * 1000
-                : originalCurveOffsets[ci];
-            offset = (long long)originalCurveOffsets[ci] - oldComponent +
-                (long long)gpu_offset_component_mhz_for_point(ci,
+            const bool replacesOwnedFlattenPoint =
+                outgoingOwnedFlattenCi >= 0 && ci >= outgoingOwnedFlattenCi;
+            if (replacesOwnedFlattenPoint) {
+                offset = (long long)gpu_offset_component_mhz_for_point(ci,
                     batchOffsetMHz, desiredActiveGpuOffsetExcludeLowCount) * 1000;
+            } else {
+                bool detected = currentAppliedGpuOffsetMHz != 0 ||
+                    currentActiveGpuOffsetExcludeLowCount > 0;
+                int oldComponent = detected ? gpu_offset_component_mhz_for_point(ci,
+                    currentAppliedGpuOffsetMHz, currentActiveGpuOffsetExcludeLowCount) * 1000
+                    : originalCurveOffsets[ci];
+                // Never subtract a stale remembered offset whose sign does not match
+                // the live point (e.g., stock 0 after reset/resume minus stale -7 MHz
+                // would invent a +7 MHz VF delta out of thin air).
+                if (detected && oldComponent != 0 &&
+                    ((oldComponent < 0 && originalCurveOffsets[ci] >= 0) ||
+                     (oldComponent > 0 && originalCurveOffsets[ci] <= 0))) {
+                    oldComponent = 0;
+                }
+                offset = (long long)originalCurveOffsets[ci] - oldComponent +
+                    (long long)gpu_offset_component_mhz_for_point(ci,
+                        batchOffsetMHz, desiredActiveGpuOffsetExcludeLowCount) * 1000;
+            }
             write = true;
+        } else if (outgoingOwnedFlattenCi >= 0 && ci >= outgoingOwnedFlattenCi &&
+                   desired->hasGpuOffset && !desired->resetOcBeforeApply &&
+                   !desired_curve_point_present(desired, ci)) {
+            // Non-resetting uniform scalar or lock replacement over an outgoing
+            // owned FLATTEN tail or outgoing negative VF offsets: replace the
+            // superseded delta with the incoming batch offset (0 on split
+            // backends, uniform MHz on global VF backends) so points never stay
+            // crushed or retain stale negative deltas.
+            offset = (long long)gpu_offset_component_mhz_for_point(ci,
+                batchOffsetMHz, desiredActiveGpuOffsetExcludeLowCount) * 1000;
+            write = (outgoingOwnedFlattenCi > 0 || originalCurveOffsets[ci] != offset);
         }
         const bool tail = hasLock && lockMhz > 0 && lockedTailMask[ci];
         // A projected point must NOT be re-derived from the live base.  Its
@@ -205,7 +232,21 @@ static bool apply_build_curve_targets(
             write = true;
         }
         const bool isAnchor = tail && ci == lockCi;
-        if (isAnchor) {
+        const bool anchorOverFlattenedTail =
+            isAnchor && lockMode == LOCK_MODE_HARD &&
+            outgoingOwnedFlattenCi >= 0 && ci > outgoingOwnedFlattenCi &&
+            originalCurveOffsets[ci] <= vf_offset_range_flatten_floor_khz(range) + 50000;
+        if (anchorOverFlattenedTail) {
+            // A clamped FLATTEN tail sits at the anchor's monotonic floor, not
+            // stock + (-2500 MHz), so freq - offset yields a bogus base. Reset
+            // the point to the incoming batch offset and let the NVML HARD pin
+            // enforce lockMhz.
+            offset = (long long)gpu_offset_component_mhz_for_point(ci,
+                batchOffsetMHz, desiredActiveGpuOffsetExcludeLowCount) * 1000;
+            write = true;
+            debug_log("curve target: skipping HARD anchor delta at ci=%d over clamped flattened tail (off=%d kHz)\n",
+                ci, originalCurveOffsets[ci]);
+        } else if (isAnchor) {
             long long base = (long long)originalCurveFreqkHz[ci] - originalCurveOffsets[ci];
             if (base < 0) base = 0;
             pointBase = base;

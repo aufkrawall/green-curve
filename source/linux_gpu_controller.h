@@ -22,6 +22,7 @@
 #define GREEN_CURVE_LINUX_GPU_CONTROLLER_H
 
 #include <new>
+#include <stdio.h>
 #include <type_traits>
 #include "linux_backend.h"
 #include "linux_daemon_state.h"
@@ -31,6 +32,7 @@
 #include "service_auto_apply_failure.h"
 #include "service_fan_fault.h"
 #include "service_operation_tracker.h"
+#include "unverified_domains_policy.h"
 
 struct LinuxGpuController {
     // The bound backend; gpuReady once an init succeeded.
@@ -50,6 +52,19 @@ struct LinuxGpuController {
     LinuxGpuUuid activeTargetUuid = {};
     GpuLocationRole activeTargetRole = GPU_LOCATION_ROLE_REQUIRED;
     bool stateUncertain = false;
+    // Bitmask of domains whose hardware/intent agreement is uncertain.
+    // Partial Applies clear only the domains they explicitly wrote and verified;
+    // stateUncertain stays true while any domain remains uncertain.
+    gc_u32 uncertainDomains = 0;
+    // The clock lock is in that mask only because the clock limit that protected
+    // a failed change still sits on the GPU.
+    bool lockOpenByLimitOnly = false;
+    // Domains whose retained intent a suspend took off the GPU and no restore
+    // put back (linux_apply_settlement.h).  Not an uncertain state by itself.
+    gc_u32 lifecycleLostDomains = 0;
+    // True when an emergency/unresolved fan handback holds manual control;
+    // unrelated non-fan Applies must never clear this or wake the old fan intent.
+    bool fanRecoveryHold = false;
     // Bumped by every entry into the uncertain state, so a later cause is
     // never mistaken for the fan lockout a standby stash waives.
     unsigned long long uncertainSerial = 0;
@@ -124,6 +139,73 @@ static_assert(std::is_trivially_destructible<LinuxGpuController>::value,
 static inline void linux_gpu_controller_init(LinuxGpuController* ctl) {
     if (!ctl) return;
     new (ctl) LinuxGpuController{};
+}
+
+static inline gc_u32 linux_daemon_owned_domains_mask(const LinuxGpuController& ctl) {
+    if (!ctl.hasActiveDesired) {
+        gc_u32 mask = (gc_u32)(SERVICE_MUTATION_DOMAIN_GPU_OFFSET |
+                               SERVICE_MUTATION_DOMAIN_MEM_OFFSET |
+                               SERVICE_MUTATION_DOMAIN_POWER |
+                               SERVICE_MUTATION_DOMAIN_VF_CURVE |
+                               SERVICE_MUTATION_DOMAIN_LOCK |
+                               SERVICE_MUTATION_DOMAIN_FAN);
+        if (ctl.gpu.health.availableMutationDomains != 0)
+            mask &= ctl.gpu.health.availableMutationDomains;
+        return mask;
+    }
+    return service_desired_mutation_domains(&ctl.activeDesired) |
+           (ctl.activeDesired.hasGpuOffset ? (gc_u32)SERVICE_MUTATION_DOMAIN_GPU_OFFSET : 0u);
+}
+
+static inline bool linux_daemon_fan_in_emergency_hold(const LinuxGpuController& ctl) {
+    return ctl.fanRecoveryHold ||
+           (ctl.fanOwnershipMarkerCommitted &&
+            ctl.fanFault.kind != SERVICE_FAN_FAULT_NONE &&
+            ctl.fanFault.handback != SERVICE_FAN_HANDBACK_DRIVER_AUTO);
+}
+
+// The fan setting pauses while the fan itself is in doubt or held.  A clock or
+// power setting nobody confirmed must not stop it: whoever enters that state
+// after a failed write has handed the fan back and dropped the setting, and in
+// every other case a pause would freeze the fan at its last manual speed.
+static inline bool linux_daemon_fan_dormant(const LinuxGpuController& ctl) {
+    return linux_daemon_fan_in_emergency_hold(ctl) || (ctl.stateUncertain &&
+        (!ctl.uncertainDomains || (ctl.uncertainDomains & (gc_u32)SERVICE_MUTATION_DOMAIN_FAN) != 0));
+}
+
+static inline gc_u32 linux_daemon_unverified_domains(const LinuxGpuController& ctl) {
+    return ctl.uncertainDomains | ctl.lifecycleLostDomains;
+}
+
+static inline void linux_daemon_add_uncertain(LinuxGpuController& ctl, gc_u32 domains) {
+    if (domains & SERVICE_MUTATION_DOMAIN_LOCK) ctl.lockOpenByLimitOnly = false;  // open for its own sake
+    ctl.uncertainDomains |= domains;
+}
+
+// What an Apply leaves open once it has written: the lock no longer, if all that
+// kept it open was a limit this Apply has released.
+static inline gc_u32 linux_daemon_open_after_write(const LinuxGpuController& ctl, gc_u32 remaining) {
+    return ctl.lockOpenByLimitOnly && !ctl.gpu.retainedTransitionCeilingMHz
+        ? remaining & ~(gc_u32)SERVICE_MUTATION_DOMAIN_LOCK : remaining;
+}
+
+static inline gc_u32 linux_daemon_request_domains(const DesiredSettings& d) {
+    return unverified_request_domains(d);
+}
+
+static inline gc_u32 linux_daemon_remaining_unverified_after_apply(gc_u32 unverified,
+    gc_u32 uncertain, const DesiredSettings& d, bool fanHoldBefore) {
+    gc_u32 rem = unverified_after_apply(unverified, uncertain, d);
+    if (fanHoldBefore && !d.hasFan) rem |= (gc_u32)SERVICE_MUTATION_DOMAIN_FAN;
+    return rem;
+}
+
+// Nothing holds the fan at its emergency duty any more.  A stall stays reported,
+// but no longer as a fan nobody took back.
+static inline void linux_daemon_clear_stale_handback_fault(LinuxGpuController& ctl) {
+    if (ctl.fanFault.handback == SERVICE_FAN_HANDBACK_DRIVER_AUTO) return;
+    if (ctl.fanFault.kind == SERVICE_FAN_FAULT_REPEATED_FAILURES) ctl.fanFault = ServiceFanFault{};
+    if (ctl.fanFault.kind == SERVICE_FAN_FAULT_STALL) ctl.fanFault.handback = SERVICE_FAN_HANDBACK_DRIVER_AUTO;
 }
 
 // Sync any backend-recorded identity invalidation (session UUID expiry,

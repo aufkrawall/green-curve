@@ -306,6 +306,8 @@ static int daemon_serve_until_stopped(LinuxGpuController& ctl, int srv) {
 // The fan runtime holds the GPU at a manual duty and nothing re-asserts it once
 // this process exits, so hand the fan back to the driver before leaving.
 // Otherwise `systemctl stop` strands the fan at the last written percentage.
+// Uses the shared non-transactional emergency handback policy so fans already
+// verified in Auto stay in Auto and one failing fan never strands another.
 // Call only after the fan worker is joined, so the two cannot race.
 static void daemon_release_fan_to_driver(LinuxGpuController& ctl) {
     const bool activeManual = ctl.hasActiveDesired &&
@@ -332,17 +334,22 @@ static void daemon_release_fan_to_driver(LinuxGpuController& ctl) {
     }
     // Nothing tracks temperature after this process, so an unreadable UUID that
     // contradicts nothing must not strand the fan at its manual duty.
-    bool autoOk = linux_backend_set_fan_auto(&ctl.gpu);
-    dlog("daemon: shutdown fan handback: driver auto restore ok=%d uuidUnreadable=%d\n",
-         autoOk ? 1 : 0, uuidUnreadable ? 1 : 0);
-    // Only a confirmed handback retires the marker; a forced emergency duty is
-    // still a manual fan the next start should return.
-    if (autoOk) daemon_fan_ownership_retire(ctl, "shutdown fan handback");
-    if (fan_runtime_escalation_after_auto_restore(autoOk) ==
-            FAN_RUNTIME_ESCALATION_EMERGENCY_MAX) {
-        bool emergencyOk = daemon_fan_ownership_force_emergency(ctl);
-        dlog("daemon: shutdown fan handback failed; forced %d%% ok=%d\n",
-             FAN_RUNTIME_EMERGENCY_PERCENT, emergencyOk ? 1 : 0);
+    FanEmergencyHandbackReport report = {};
+    const bool autoOk = daemon_fan_ownership_return_or_cool(ctl, &report);
+    dlog("daemon: shutdown fan handback: outcome=%s uuidUnreadable=%d %s\n",
+         fan_emergency_handback_outcome_name(report.outcome), uuidUnreadable ? 1 : 0,
+         report.summary[0] ? report.summary : (autoOk ? "verified-auto" : "incomplete"));
+    // Only a confirmed handback retires the marker; a forced emergency duty or
+    // unresolved fan remains owned so the next start retries handback.
+    if (autoOk) {
+        daemon_fan_ownership_retire(ctl, "shutdown fan handback");
+    } else {
+        char faultDetail[SERVICE_FAN_FAULT_DETAIL_CHARS] = {};
+        snprintf(faultDetail, sizeof(faultDetail), "%s; shutdown fan handback",
+                 report.summary[0] ? report.summary : "emergency handback incomplete");
+        daemon_fan_fault_record(ctl, SERVICE_FAN_FAULT_REPEATED_FAILURES,
+            fan_emergency_handback_to_wire(report.outcome), 0u, 0, 0ull, faultDetail);
+        dlog("daemon: shutdown fan handback incomplete; retaining ownership marker\n");
     }
 }
 

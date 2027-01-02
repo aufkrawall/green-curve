@@ -60,9 +60,10 @@ def check_manual_write_verification(ctx, require_text, forbid_text, backend_surf
 
     # Rollback restores what the driver was told to hold.  Restoring a measured
     # 0% from a stopped fan would pin the GPU at a duty nobody asked for.
-    require_text(linux_backend_mutation_cpp, "nvml_read_fan_intent",
+    snapshot_capture_h = _p(ctx, "linux_backend_snapshot_capture.h")
+    require_text(snapshot_capture_h, "nvml_read_fan_intent",
                  "the fan rollback snapshot captures driver intent")
-    require_text(linux_backend_mutation_cpp, "snapshot->fanTargetKnown",
+    require_text(snapshot_capture_h, "snapshot->fanTargetKnown",
                  "the fan rollback snapshot records whether intent was readable")
 
     # The driver silently clamps a duty into nvmlDeviceGetMinMaxFanSpeed's
@@ -161,10 +162,10 @@ def check_runtime_failsafe(ctx, require_text, forbid_text, require_order):
         ownership_h, "static void daemon_enter_uncertain_state(",
         "ctl.stateUncertain = true", "daemon_fan_ownership_release_for_uncertain(",
         "entering uncertainty returns an owned manual fan")
-    ctx.require_order_in_operation(
+    ctx.require_text_in_operation(
         ownership_h, "static void daemon_fan_ownership_release_for_uncertain(",
-        "linux_backend_set_fan_auto(", "FAN_RUNTIME_EMERGENCY_PERCENT",
-        "a refused uncertainty handback escalates to emergency cooling")
+        "daemon_fan_ownership_return_or_cool(",
+        "a refused uncertainty handback uses the non-transactional emergency cooling policy")
     for command in ("APPLY", "RESET"):
         ctx.forbid_text_in_operation(
             linux_daemon_cpp, f"case SERVICE_CMD_{command}:", "ctl.stateUncertain = true",
@@ -220,7 +221,7 @@ def check_runtime_failsafe(ctx, require_text, forbid_text, require_order):
     # A failed operation that started uncertain stays uncertain, in memory and
     # in the record it restores.
     ctx.require_text_in_operation(
-        linux_daemon_cpp, "static bool restore_committed_record(",
+        _p(ctx, "linux_daemon_record_store.h"), "static bool restore_committed_record(",
         "linux_failed_operation_record(wasUncertain, hadPrevious, rollbackOk)",
         "a failed operation keeps an uncertain record instead of rewriting ACTIVE intent")
     for command in ("APPLY", "RESET"):
@@ -416,15 +417,15 @@ def check_service_fan_worker_serialization(ctx, require_text, forbid_text):
     require_text(fan_runtime_cpp, '#include "main_fan_runtime_failure.cpp"',
                  "the fan runtime uses the split failure reducer")
 
-    require_text(host_cpp, "service_shutdown_owned_fan();",
+    require_text(_p(ctx, "main_service_host_passes.h"), "service_shutdown_owned_fan();",
                  "ordinary service stop hands back the fan independently of GPU Reset")
     require_text(_p(ctx, "main_service_reset_fan.h"),
-                 "const bool emergencyOk = nvml_set_fan_manual(FAN_RUNTIME_EMERGENCY_PERCENT,",
-                 "ordinary service stop forces emergency cooling when Auto is unverified")
+                 "const bool autoVerified = nvml_emergency_fan_handback(",
+                 "ordinary service stop uses non-transactional emergency cooling handback when Auto is unverified")
 
     # The service main thread owns the worker handle only under the runtime
     # lock, and never blocks its watchdog loop on it.
-    require_text(host_cpp, "if (try_lock_service_runtime(0)) {",
+    require_text(_p(ctx, "main_service_host_passes.h"), "if (try_lock_service_runtime(0)) {",
                  "the watchdog checks fan worker health under a non-blocking runtime lock")
 
 
@@ -468,7 +469,7 @@ def check_fanless_request_rule(ctx, require_text, forbid_text, require_order):
                  "profile load never puts an unchangeable non-Auto fan mode into the editor")
     # Linux: capability parity, preflight, transaction phase, daemon gate.
     mutation_cpp = _p(ctx, "linux_backend_mutation.cpp")
-    require_text(mutation_cpp, "snapshot->fanCountReported && snapshot->fanCount == 0",
+    require_text(_p(ctx, "linux_backend_snapshot_capture.h"), "snapshot->fanCountReported && snapshot->fanCount == 0",
                  "Linux classifies a reported zero-fan board ABSENT like the Windows probe")
     require_text(mutation_cpp, "if (fan_request_needs_fan_surface(fanDisposition)) requested |= LINUX_MUTATION_FAN;",
                  "an inert fan request schedules no Linux fan phase")
@@ -568,7 +569,7 @@ def check_fan_fault_reporting(ctx, require_text, forbid_text, require_order):
     fault_cpp = _p(ctx, "main_service_fan_fault.cpp")
     require_text(fault_cpp, "g_serviceActiveDesired.hasFan = 0;",
                  "the service stops claiming a fan the driver took back")
-    require_text(fault_cpp, "g_serviceActiveDesired.fanPercent = FAN_RUNTIME_EMERGENCY_PERCENT;",
+    require_text(fault_cpp, "fan_intent_hold_emergency(&g_serviceActiveDesired, FAN_RUNTIME_EMERGENCY_PERCENT);",
                  "a refused handback owns the emergency duty, never the failed curve")
     require_text(fault_cpp, "service_clear_restart_reapply_snapshot();",
                  "releasing the last domain on handback clears the restart reapply snapshot")
@@ -628,8 +629,13 @@ def check_fan_fault_reporting(ctx, require_text, forbid_text, require_order):
                  "ctl.activeDesired.fanPercent = FAN_RUNTIME_EMERGENCY_PERCENT;",
                  "a Linux refused fan lockout owns the emergency duty, never the failed curve")
     require_text(_p(ctx, "linux_daemon.cpp"),
-                 'if (req->desired.hasFan) daemon_fan_runtime_note_commit(ctl, "a committed Apply");',
+                 'daemon_settle_committed_fan(ctl, hardware, committedDesired, "a committed Apply", true);',
+                 "a committed Linux Apply settles the fan fault record")
+    settlement_h = _p(ctx, "linux_apply_settlement.h")
+    require_text(settlement_h, "if (deliberate && hardware.hasFan) daemon_fan_fault_clear(ctl, why);",
                  "only a Linux Apply that sets the fan clears the fan fault record")
+    require_order(settlement_h, "linux_backend_fans_are_auto(&ctl.gpu)", "        settled();\n        return;\n    }\n    if (hardware.hasFan) {",
+                  "the record goes only after the driver confirmed the fan as its own")
     require_text(_p(ctx, "linux_daemon.cpp"),
                  'daemon_fan_runtime_note_commit(ctl, "a committed Reset");',
                  "a committed Linux Reset clears the fan fault record")
@@ -712,7 +718,7 @@ def check_linux_standby_fan_stash(ctx, require_text, forbid_text, require_order)
                   "the lockout notes the fault kind and stash after it entered uncertainty (serial bumped)")
     ownership_h = _p(ctx, "linux_fan_ownership.h")
     for anchor in ("    ctl.stateUncertain = true;\n    ++ctl.uncertainSerial;\n    daemon_fan_ownership_release_for_uncertain",
-                   "    ctl.stateUncertain = true;\n    ++ctl.uncertainSerial;\n    if (!ctl.fanOwnershipMarkerCommitted) return;"):
+                   "    ctl.stateUncertain = true;\n    ++ctl.uncertainSerial;\n    // Whether the fan is held"):
         require_text(ownership_h, anchor,
                      "every entry into uncertainty bumps the serial a stash is tagged with")
     stash_h = _p(ctx, "linux_standby_fan_stash.h")

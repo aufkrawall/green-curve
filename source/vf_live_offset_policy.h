@@ -345,6 +345,10 @@ static inline bool vf_live_selective_gpu_offset_matches_shape(
     int includedZeroGaps = 0;
     int populatedOrdinal = 0;
 
+    const long long absTargetKHz = vf_live_offset_abs64(targetOffsetKHz);
+    const long long matchTolKHz = absTargetKHz <= toleranceKHz
+        ? (absTargetKHz / 2LL)
+        : toleranceKHz;
     for (int ci = 0; ci < VF_NUM_POINTS; ++ci) {
         if (curve[ci].freq_kHz == 0) continue;
         const int ordinal = populatedOrdinal++;
@@ -363,10 +367,11 @@ static inline bool vf_live_selective_gpu_offset_matches_shape(
         } else {
             sawIncludedPoint = true;
             ++includedConsideredCount;
-            if (vf_live_offset_abs64(actualOffsetKHz) <= toleranceKHz &&
-                vf_live_offset_abs64(targetOffsetKHz) > toleranceKHz) {
+            if (actualOffsetKHz == 0 ||
+                (vf_live_offset_abs64(actualOffsetKHz) <= toleranceKHz &&
+                 absTargetKHz > toleranceKHz)) {
                 ++includedZeroGaps;
-            } else if (vf_live_offset_abs64(actualOffsetKHz - targetOffsetKHz) <= toleranceKHz) {
+            } else if (vf_live_offset_abs64(actualOffsetKHz - targetOffsetKHz) <= matchTolKHz) {
                 includedMatchSumKHz += actualOffsetKHz;
                 ++includedMatchCount;
             }

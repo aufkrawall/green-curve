@@ -971,6 +971,8 @@ int run_fan_request_apply_tests();
 // Profile switches never leave a released fan curve reported as active
 // (tests/fan_intent_tests.cpp, 12720-12779).
 int run_fan_intent_tests();
+// What a client edit may change (tests/client_contract_tests.cpp, 17300-17399).
+int run_client_contract_tests();
 // Fan stall detection policy and the v39 fan fault record
 // (tests/fan_stall_tests.cpp, 12800-12855).
 int run_fan_stall_tests();
@@ -1178,6 +1180,8 @@ int run_vf_stock_base_tests();
 // (tests/gpu_generation_sim_tests.cpp, 13000-13083).
 int run_gpu_generation_sim_tests();
 int run_gpu_generation_sim_edge_tests();
+int run_sim_virtual_world_tests();
+int run_sim_differential_tests();
 int run_linux_vf_read_tests();
 int run_linux_vf_write_tests();
 int run_linux_nvml_lifetime_tests();
@@ -1917,7 +1921,9 @@ static int run_ownership_handback_tests() {
     return 0;
 }
 
-int main(int argc, char** argv) {
+#include "test_exit_status.h"
+
+static int run_regression_main_inner(int argc, char** argv) {
     if (argc == 2 && strcmp(argv[1], "--client-identity-failure") == 0)
         return run_service_client_identity_failure_child();
     bool vehFaultChild = false;
@@ -2129,6 +2135,7 @@ int main(int argc, char** argv) {
     if (int powerFailure = run_power_recovery_tests()) return powerFailure;
     if (int fanRequestFailure = run_fan_request_apply_tests()) return fanRequestFailure;
     if (int fanIntentFailure = run_fan_intent_tests()) return fanIntentFailure;
+    if (int clientFailure = run_client_contract_tests()) return clientFailure;
     if (int fanStallFailure = run_fan_stall_tests()) return fanStallFailure;
     if (int fanHandbackFailure = run_fan_handback_runtime_tests()) return fanHandbackFailure;
     if (int standbyFanStashFailure = run_standby_fan_stash_tests()) return standbyFanStashFailure;
@@ -2141,11 +2148,12 @@ int main(int argc, char** argv) {
     int code = run_all_tests(argc, argv);
     if (code != 0) {
         fprintf(stderr, "regression assertion failed: code %d\n", code);
-#if !defined(_WIN32)
-        return code > 0 && code < 126 ? code : 1;
-#endif
     }
     return code;
+}
+
+int main(int argc, char** argv) {
+    return gc_test_exit_code(run_regression_main_inner(argc, argv), "regression_main: ");
 }
 
 static int run_all_tests(int argc, char** argv) {
@@ -3058,6 +3066,14 @@ static int run_all_tests(int argc, char** argv) {
     if (int gpuGenEdgeFailure = run_gpu_generation_sim_edge_tests()) {
         fprintf(stderr, "Multi-generation GPU edge simulation regression failed: %d\n", gpuGenEdgeFailure);
         return gpuGenEdgeFailure;
+    }
+    if (int simWorldFailure = run_sim_virtual_world_tests()) {
+        fprintf(stderr, "Virtual GPU/OS simulation world self-test failed: %d\n", simWorldFailure);
+        return simWorldFailure;
+    }
+    if (int simDiffFailure = run_sim_differential_tests()) {
+        fprintf(stderr, "Cross-platform differential simulation test failed: %d\n", simDiffFailure);
+        return simDiffFailure;
     }
     if (int captureFailure = run_hardware_capture_tests()) {
         fprintf(stderr, "hardware capture regression failed: %d\n", captureFailure);
@@ -5025,16 +5041,16 @@ static int run_all_tests(int argc, char** argv) {
     // Protocol-v13 request validation, mutation preconditions, and field layout.
     {
         if (SERVICE_PROTOCOL_MAGIC != 0x47535643u) return 80;
-        if (SERVICE_PROTOCOL_VERSION != 42) return 81;
+        if (SERVICE_PROTOCOL_VERSION != 43) return 81;
         // These are release gates, not incidental layout observations. A field
         // addition that changes a fixed-size IPC structure must bump the wire
         // version; otherwise mixed old/new peers pass the header handshake and
         // then disagree on the number of body bytes to read.
-        if (sizeof(ServiceRequest) != 5096 ||
+        if (sizeof(ServiceRequest) != 5104 ||
             sizeof(ControlState) != 188 ||
             sizeof(DesiredSettings) != 4488 ||
             sizeof(ServiceSnapshot) != 4936 ||
-            sizeof(ServiceResponse) != 20064) return 4521;
+            sizeof(ServiceResponse) != 20080) return 4521;
         if (offsetof(ServiceRequest, expectedServiceInstanceId) <=
             offsetof(ServiceRequest, operationId) ||
             offsetof(ServiceResponse, state) <=
@@ -11176,12 +11192,14 @@ static int run_all_tests_middle([[maybe_unused]] char** argv) {
         if (linux_composed_offset_must_clear_scalar(true, false, 475, false) ||
             linux_composed_offset_must_clear_scalar(true, true, 0, false))
             return 6832;
-        if (!linux_curve_targets_rebuild_after_scalar(true, 475, false, true) ||
-            !linux_curve_targets_rebuild_after_scalar(true, -100, true, false))
+        if (!linux_curve_targets_rebuild_after_scalar(true, 475, false, 0) ||
+            !linux_curve_targets_rebuild_after_scalar(true, -100, true, -100) ||
+            // From no offset to one moves every point just as well.
+            !linux_curve_targets_rebuild_after_scalar(true, 0, false, 60))
             return 6833;
-        if (linux_curve_targets_rebuild_after_scalar(true, 0, true, true) ||
-            linux_curve_targets_rebuild_after_scalar(false, 475, true, true) ||
-            linux_curve_targets_rebuild_after_scalar(true, 475, false, false))
+        if (linux_curve_targets_rebuild_after_scalar(true, 0, true, 60) ||
+            linux_curve_targets_rebuild_after_scalar(false, 475, true, 0) ||
+            linux_curve_targets_rebuild_after_scalar(true, 475, false, 475))
             return 6834;
         // The rebuild may move offsets, never the plan's shape: the result used
         // to be logged and discarded, so a re-read that lost points (or a
@@ -12273,6 +12291,19 @@ static int run_all_tests_middle([[maybe_unused]] char** argv) {
         if (gui_mutation_queue_decide(true, true, GUI_MUTATION_RESET,
                 GUI_MUTATION_APPLY) != GUI_MUTATION_QUEUE_KEEP_PENDING_RESET)
             return 1024;
+        // Only an Apply of the same editor on the same state is known to the draft
+        // queued behind it.
+        if (!gui_mutation_queued_knows_result(GUI_MUTATION_APPLY,
+                GUI_MUTATION_CONTEXT_MANUAL_APPLY, 7, 8, 7, 7)) return 22216;
+        if (gui_mutation_queued_knows_result(GUI_MUTATION_RESET, GUI_MUTATION_CONTEXT_MANUAL_RESET, 7, 8, 7, 7) ||
+            gui_mutation_queued_knows_result(GUI_MUTATION_APPLY, GUI_MUTATION_CONTEXT_AUTO_PROFILE, 7, 8, 7, 7) ||
+            gui_mutation_queued_knows_result(GUI_MUTATION_APPLY, GUI_MUTATION_CONTEXT_APP_LAUNCH, 7, 8, 7, 7))
+            return 22217;
+        // Failed, built on another state, or not based on any.
+        if (gui_mutation_queued_knows_result(GUI_MUTATION_APPLY, GUI_MUTATION_CONTEXT_MANUAL_APPLY, 7, 0, 7, 7) ||
+            gui_mutation_queued_knows_result(GUI_MUTATION_APPLY, GUI_MUTATION_CONTEXT_MANUAL_APPLY, 7, 8, 6, 6) ||
+            gui_mutation_queued_knows_result(GUI_MUTATION_APPLY, GUI_MUTATION_CONTEXT_MANUAL_APPLY, 7, 8, 7, 0))
+            return 22218;
     }
 
     // Read scheduling is deterministic: full-sync requests coalesce and
@@ -17903,6 +17934,15 @@ static int run_all_tests_final() {
                         outcomeCosts[i].outcome) !=
                     outcomeCosts[i].costTokens) return 4641;
             }
+
+            // Unless the peer stays connected after its answer; everybody else
+            // keeps the cost of what they did.
+            if (service_ipc_outcome_after_response(SERVICE_IPC_CONNECTION_ADMISSION_REFUSED, true) !=
+                    SERVICE_IPC_CONNECTION_ADMISSION_REFUSED ||
+                service_ipc_outcome_after_response(SERVICE_IPC_CONNECTION_ADMISSION_REFUSED, false) !=
+                    SERVICE_IPC_CONNECTION_TRANSPORT_FAULT ||
+                service_ipc_outcome_after_response(SERVICE_IPC_CONNECTION_UNKNOWN_COMMAND, false) !=
+                    SERVICE_IPC_CONNECTION_UNKNOWN_COMMAND) return 22219;
 
             // A refused connection leaves its bucket untouched: charging the
             // zero refusal cost is a strict no-op, not a hidden refill.

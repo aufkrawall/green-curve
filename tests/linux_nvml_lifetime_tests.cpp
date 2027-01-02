@@ -40,6 +40,7 @@ static void lifetime_close_library(PlLib);
 #define linux_backend_reset lifetime_backend_reset
 #define linux_backend_set_curve_fan_percent lifetime_backend_set_curve_fan_percent
 #define linux_backend_set_fan_auto lifetime_backend_set_fan_auto
+#define linux_backend_emergency_fan_handback lifetime_backend_emergency_fan_handback
 #define linux_backend_fixed_fan_check lifetime_backend_fixed_fan_check
 #define linux_backend_fans_are_auto lifetime_backend_fans_are_auto
 #define linux_platform_is_integrated_soc lifetime_platform_is_integrated_soc
@@ -54,6 +55,7 @@ static void lifetime_close_library(PlLib);
 #undef linux_platform_is_integrated_soc
 #undef linux_backend_fans_are_auto
 #undef linux_backend_fixed_fan_check
+#undef linux_backend_emergency_fan_handback
 #undef linux_backend_set_fan_auto
 #undef linux_backend_set_curve_fan_percent
 #undef linux_backend_reset

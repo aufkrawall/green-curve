@@ -593,5 +593,20 @@ int run_linux_clock_offset_tests() {
             snap.gpuOffsetSurface != CLOCK_OFFSET_SURFACE_GLOBAL || snap.gpuOffsetMHz != -243)
             return 9005;
     }
+    // Operational errors from modern setClockOffsets must NOT silently fall
+    // through to the legacy global setter (different P-state surface).
+    {
+        Driver opd{}; LinuxGpuState opg{}; initialize(&opd, &opg);
+        opg.nvml.setClockOffsets = [](nvmlDevice_t device, nvmlClockOffset_t*) -> nvmlReturn_t {
+            ++driver(device)->p0Writes;
+            return NVML_ERROR_UNKNOWN;
+        };
+        if (nvml_set_clock_offset(&opg, NVML_CLOCK_MEM, 500) ||
+            opd.p0Writes != 1 || opd.globalWrites != 0)
+            return 20944;
+        if (nvml_set_clock_offset(&opg, NVML_CLOCK_GRAPHICS, 60) ||
+            opd.p0Writes != 2 || opd.globalWrites != 0)
+            return 20944;
+    }
     return 0;
 }

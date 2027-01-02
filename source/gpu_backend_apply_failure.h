@@ -6,6 +6,7 @@
 #include "apply_recovery_text.h"
 #include "desired_graphics_surface.h"
 #include "graphics_scalar_recovery.h"
+#include "service_reset_lock_policy.h"
 
 // An unverified memory or power write is repaired only by a request that owns
 // that domain (or Reset). Any other Apply would succeed while the GPU keeps a
@@ -99,6 +100,14 @@ static bool apply_recover_clock_failure(ApplyClockCeilingGuard& ceiling,
     // hide whether core protection is still holding.
     const bool coreReleased =
         apply_recovery_permits_release(recovery) && recovery.restrictionReleased;
+    // The curve is verified at stock, so no lock is left.  A marker that stays
+    // makes a GPU without clock-pin support refuse every later memory write.
+    if (coreReleased) {
+        if (g_app.lockMode != LOCK_MODE_NONE || g_app.appliedLockMode != LOCK_MODE_NONE)
+            debug_log("apply recovery: dropped lock marker mode=%s ci=%d mhz=%u\n",
+                lock_mode_name(g_app.lockMode), g_app.lockedCi, g_app.lockedFreq);
+        service_clear_lock_markers(&g_app);
+    }
     const bool memoryUncertain =
         apply_recovery_domain_is_uncertain(recovery.memory);
     const bool powerUncertain =

@@ -5,6 +5,67 @@
 // Lifecycle apply authorization and terminal-write handling
 // ============================================================================
 
+// Called with the runtime lock when a failed Apply is about to retire active
+// ownership and stop the fan worker (service_disable_automatic_restore).
+// Without this handback, an active manual curve or fixed duty would stay
+// stranded on the GPU with no worker left to adjust it as load rises.
+// Returns true when unresolved or emergency manual fan ownership remains and
+// the caller MUST keep ownership/fault records instead of clearing intent.
+static bool service_release_owned_fan_on_write_failure(const char* origin) {
+    const bool running = g_app.fanCurveRuntimeActive || g_app.fanFixedRuntimeActive;
+    const bool ownedNonAuto = service_owned_fan_is_non_auto();
+    const bool rollbackAuto = g_app.lastRollbackFanHandbackAutoVerified;
+    const bool rollbackIncomplete = g_app.lastRollbackFanHandbackIncomplete;
+    const bool mutated = g_app.fanMutationAttempted;
+    const char* where = (origin && origin[0]) ? origin : "failed apply";
+    FanEmergencyHandbackOutcome outcome = FAN_HANDBACK_OUTCOME_FAILED;
+    char summary[192] = {};
+    if (rollbackIncomplete) {
+        // Rollback already ran nvml_emergency_fan_handback(); publish without a duplicate pass.
+        outcome = (FanEmergencyHandbackOutcome)g_app.lastRollbackFanHandbackOutcome;
+        StringCchCopyA(summary, ARRAY_COUNT(summary), g_app.lastRollbackFanHandbackSummary);
+        g_app.lastRollbackFanHandbackIncomplete = false;
+        g_app.lastRollbackFanHandbackOutcome = 0;
+        g_app.lastRollbackFanHandbackSummary[0] = 0;
+        stop_fan_curve_runtime();
+    } else {
+        if (!rollbackAuto && !running && !ownedNonAuto && !mutated) return false;
+        if (!rollbackAuto && (g_app.deviceRemoved || nvml_crash_recovery_active())) {
+            debug_log("apply failure fan handback: skipping NVML release during %s (deviceRemoved=%d crashRecovery=%d)\n",
+                where, g_app.deviceRemoved ? 1 : 0, nvml_crash_recovery_active() ? 1 : 0);
+            return false;
+        }
+        // Keep recovery NVML calls under the hardware wedge watchdog even with no worker.
+        FanEmergencyHandbackReport report = {}; char fanDetail[192] = {}; bool autoVerified = rollbackAuto;
+        if (rollbackAuto) { g_app.lastRollbackFanHandbackAutoVerified = false; }
+        else { ServiceHardwareWorkScope hardwareWork("failed-apply fan handback"); autoVerified = nvml_emergency_fan_handback(&report, fanDetail, sizeof(fanDetail)); }
+        stop_fan_curve_runtime();
+        if (autoVerified) {
+            g_app.fanMutationAttempted = false;
+            service_fan_fault_clear_stale_handback(where);
+            EnterCriticalSection(&g_appLock); g_app.activeFanMode = FAN_MODE_AUTO; g_app.activeFanFixedPercent = 0; LeaveCriticalSection(&g_appLock);
+            debug_log("apply failure fan handback: %s (%s; %s)\n", rollbackAuto ? "reused verified rollback Auto" : "returned owned manual fan to driver Auto", where, fanDetail[0] ? fanDetail : "verified");
+            return false;
+        }
+        outcome = report.outcome;
+        StringCchCopyA(summary, ARRAY_COUNT(summary), report.summary);
+    }
+    ServiceFanFault fault = {};
+    fault.kind = SERVICE_FAN_FAULT_REPEATED_FAILURES;
+    fault.handback = fan_emergency_handback_to_wire(outcome);
+    fault.serial = 1;
+    set_message(fault.detail, sizeof(fault.detail), "%s; %s",
+        summary[0] ? summary : "emergency handback incomplete", where);
+    service_fan_runtime_handback_publish(&fault, true);
+    populate_control_state(&g_serviceControlState);
+    g_serviceControlStateValid = true;
+    debug_log("apply failure fan handback: %s outcome=%s %s (%s)\n",
+        rollbackIncomplete ? "preserved rollback" : "incomplete Auto",
+        fan_emergency_handback_outcome_name(outcome),
+        summary[0] ? summary : "none", where);
+    return true;
+}
+
 // A failed automatic hardware write: the reducer locks out, the cause is
 // recorded for the GUI (protocol v29), and automation is disabled.  Called
 // with the runtime lock held, like the disable it wraps.
@@ -16,119 +77,14 @@ static void service_lifecycle_latch_write_failure(ServiceLifecycleTrigger trigge
     service_lifecycle_reduce_locked(&lockout);
     LeaveCriticalSection(&g_appLock);
     service_auto_apply_failure_record(trigger, detail);
+    const bool keepEmergencyOwnership =
+        service_release_owned_fan_on_write_failure(context);
     service_disable_automatic_restore(
-        SERVICE_AUTO_RESTORE_LOCKOUT_AUTOMATIC_APPLY_FAILED, context);
+        SERVICE_AUTO_RESTORE_LOCKOUT_AUTOMATIC_APPLY_FAILED, context,
+        false, keepEmergencyOwnership);
 }
 
-static bool service_lifecycle_pending_logon_snapshot(
-    ServiceLifecycleIdentity* identityOut,
-    gc_u64* generationOut,
-    ServiceLifecycleTrigger* triggerOut,
-    LONGLONG* logoffGenerationOut)
-{
-    if (!identityOut || !generationOut || !triggerOut ||
-        !logoffGenerationOut) return false;
-    EnterCriticalSection(&g_appLock);
-    bool pending = g_serviceLifecycleState.logonPending &&
-        !g_serviceLifecycleState.logonWriteIssued &&
-        !g_serviceLifecycleState.driverPending &&
-        !g_serviceLifecycleState.lockedOut;
-    if (pending) {
-        *identityOut = g_serviceLifecycleState.pendingLogonIdentity;
-        *generationOut = g_serviceLifecycleState.logonGeneration;
-        *triggerOut = g_serviceLifecycleState.pendingLogonTrigger;
-        *logoffGenerationOut = InterlockedCompareExchange64(
-            &g_serviceLogoffEventGeneration, 0, 0);
-    }
-    LeaveCriticalSection(&g_appLock);
-    return pending;
-}
-
-static bool service_lifecycle_logon_still_current(
-    const ServiceLifecycleIdentity* identity,
-    gc_u64 generation)
-{
-    EnterCriticalSection(&g_appLock);
-    bool pending = g_serviceLifecycleState.logonPending;
-    bool writeNotIssued = !g_serviceLifecycleState.logonWriteIssued;
-    bool sameGeneration = g_serviceLifecycleState.logonGeneration == generation;
-    bool sameIdentity = service_lifecycle_identity_equal(
-        &g_serviceLifecycleState.pendingLogonIdentity, identity);
-    bool current = pending && writeNotIssued && sameGeneration && sameIdentity;
-    LeaveCriticalSection(&g_appLock);
-    if (!current) {
-        debug_log("lifecycle logon: logon_still_current false (pending=%d writeNotIssued=%d sameGeneration=%d sameIdentity=%d gen=%llu)\n",
-            pending ? 1 : 0, writeNotIssued ? 1 : 0,
-            sameGeneration ? 1 : 0, sameIdentity ? 1 : 0,
-            (unsigned long long)generation);
-    }
-    return current;
-}
-
-static void service_lifecycle_finish_logon_without_write(
-    const ServiceLifecycleIdentity* identity,
-    gc_u64 generation,
-    ServiceLifecycleTrigger trigger,
-    ServiceLifecycleResult result)
-{
-    EnterCriticalSection(&g_appLock);
-    if (g_serviceLifecycleState.logonPending &&
-        !g_serviceLifecycleState.logonWriteIssued &&
-        g_serviceLifecycleState.logonGeneration == generation &&
-        service_lifecycle_identity_equal(
-            &g_serviceLifecycleState.pendingLogonIdentity, identity)) {
-        g_serviceLifecycleState.logonPending = false;
-        g_serviceLifecycleState.pendingLogonTrigger =
-            SERVICE_LIFECYCLE_TRIGGER_NONE;
-        memset(&g_serviceLifecycleState.pendingLogonIdentity, 0,
-            sizeof(g_serviceLifecycleState.pendingLogonIdentity));
-        service_lifecycle_set_result_locked(trigger, result);
-    }
-    LeaveCriticalSection(&g_appLock);
-}
-
-static bool service_lifecycle_authorize_logon_write(
-    const ServiceLifecycleIdentity* identity,
-    gc_u64 generation,
-    LONGLONG capturedLogoffGeneration)
-{
-    ServiceLifecycleEvent event = {};
-    event.type = SERVICE_LIFECYCLE_EVENT_LOGON_WRITE_STARTED;
-    event.identity = *identity;
-    EnterCriticalSection(&g_appLock);
-    bool matchingLogoffArrived =
-        InterlockedCompareExchange64(
-            &g_serviceLogoffEventGeneration, 0, 0) !=
-                capturedLogoffGeneration &&
-        (DWORD)InterlockedCompareExchange(
-            &g_serviceLastLogoffSessionId, -1, -1) == identity->sessionId;
-    bool sameGeneration = g_serviceLifecycleState.logonGeneration == generation;
-    bool selectedGpuRecoveryPending =
-        service_lifecycle_selected_gpu_recovery_cue_pending_locked();
-    ServiceLifecycleDecision decision = sameGeneration &&
-        !matchingLogoffArrived && !selectedGpuRecoveryPending
-        ? service_lifecycle_reduce_locked(&event)
-        : ServiceLifecycleDecision{};
-    LeaveCriticalSection(&g_appLock);
-    return decision.authorizeLogonWrite != 0;
-}
-
-static void service_lifecycle_complete_logon_write(
-    const ServiceLifecycleIdentity* identity,
-    bool success,
-    bool writeAttempted,
-    ServiceLifecycleTrigger trigger)
-{
-    ServiceLifecycleEvent event = {};
-    event.type = SERVICE_LIFECYCLE_EVENT_LOGON_WRITE_FINISHED;
-    event.identity = *identity;
-    event.success = success;
-    event.writeAttempted = writeAttempted;
-    EnterCriticalSection(&g_appLock);
-    ServiceLifecycleDecision decision = service_lifecycle_reduce_locked(&event);
-    service_lifecycle_set_result_locked(trigger, decision.result);
-    LeaveCriticalSection(&g_appLock);
-}
+#include "main_service_logon_authorization.h"
 
 static bool service_lifecycle_revalidate_logon_context(
     const ServiceSessionConfigContext* originalContext,
@@ -442,6 +398,7 @@ static void service_lifecycle_attempt_logon() {
     bool writeAttempted = false;
     bool success = false;
     bool ownerRefused = false;
+    bool fanHoldRefused = false;
     do {
         if (!service_lifecycle_logon_still_current(&identity, generation)) break;
         identityCheck = service_verify_active_session_identity(
@@ -470,6 +427,20 @@ static void service_lifecycle_attempt_logon() {
         if (!service_lifecycle_revalidate_logon_context(&context, &desired,
                 slot, profileSource, detail, sizeof(detail))) {
             break;
+        }
+        service_fan_hold_reconcile_locked("before logon apply", true);
+        {
+            EnterCriticalSection(&g_appLock);
+            const bool fanHoldActive = fan_recovery_hold_published(g_serviceFanFault);
+            const unsigned int fanHoldSerial = g_serviceFanFault.serial;
+            LeaveCriticalSection(&g_appLock);
+            if (fanHoldActive) {
+                fanHoldRefused = true;
+                set_message(detail, sizeof(detail),
+                    "fan emergency hold is active (serial=%u); refusing automatic logon apply",
+                    fanHoldSerial);
+                break;
+            }
         }
         identityCheck = service_verify_active_session_identity(
             &identity, nullptr, detail, sizeof(detail));
@@ -548,14 +519,16 @@ static void service_lifecycle_attempt_logon() {
     } else if (identityCheck == SERVICE_SESSION_IDENTITY_SUPERSEDED) {
         service_lifecycle_finish_logon_without_write(&identity, generation, trigger,
             SERVICE_LIFECYCLE_RESULT_SUPERSEDED);
-    } else if (ownerRefused) {
+    } else if (ownerRefused || fanHoldRefused) {
         // Waiting cannot resolve it: only the owner's explicit Reset (which
-        // supersedes automatic work) releases the intent. Finish without a
+        // supersedes automatic work) releases the intent, or a deliberate
+        // user fan choice ends an emergency hold. Finish without a
         // write rather than retrying on every readiness signal.
         service_lifecycle_finish_logon_without_write(&identity, generation, trigger,
             SERVICE_LIFECYCLE_RESULT_FAILED);
-        debug_log("lifecycle logon: configured GPU refused without hardware mutation; another GPU owns the active intent: %s\n",
-            detail[0] ? detail : "owner conflict");
+        debug_log("lifecycle logon: configured GPU refused without hardware mutation (%s): %s\n",
+            fanHoldRefused ? "fan emergency hold active" : "another GPU owns the active intent",
+            detail[0] ? detail : "refused");
     } else {
         EnterCriticalSection(&g_appLock);
         service_lifecycle_set_result_locked(trigger,
@@ -566,17 +539,64 @@ static void service_lifecycle_attempt_logon() {
     }
 }
 
+static volatile LONG g_serviceStandbyCurveWaitPending = 0;
+// Guarded by g_appLock.
+static gc_u64 g_serviceStandbyCurveWaitGeneration = 0;
+static unsigned int g_serviceStandbyCurveWaitRetries = 0;
+static const unsigned int SERVICE_STANDBY_CURVE_WAIT_MAX_RETRIES = 20u;
+
+static bool service_standby_curve_wait_consume_retry() {
+    if (InterlockedExchangeAdd(&g_serviceStandbyCurveWaitPending, 0) == 0) return false;
+    bool exhausted = false;
+    unsigned int attempts = 0;
+    bool wake = false;
+    EnterCriticalSection(&g_appLock);
+    const bool pending = g_serviceLifecycleState.standbyPending &&
+        !g_serviceLifecycleState.standbyWriteIssued &&
+        !g_serviceLifecycleState.driverPending &&
+        !g_serviceLifecycleState.lockedOut &&
+        !g_serviceLifecycleState.stopped;
+    const gc_u64 gen = g_serviceLifecycleState.suspendGeneration;
+    if (!pending || gen != g_serviceStandbyCurveWaitGeneration) {
+        InterlockedExchange(&g_serviceStandbyCurveWaitPending, 0);
+        g_serviceStandbyCurveWaitRetries = 0;
+    } else if (g_serviceStandbyCurveWaitRetries >= SERVICE_STANDBY_CURVE_WAIT_MAX_RETRIES) {
+        InterlockedExchange(&g_serviceStandbyCurveWaitPending, 0);
+        exhausted = true;
+        attempts = g_serviceStandbyCurveWaitRetries;
+    } else {
+        ++g_serviceStandbyCurveWaitRetries;
+        wake = true;
+    }
+    LeaveCriticalSection(&g_appLock);
+    if (exhausted) {
+        debug_log("lifecycle standby: curve-wait retry budget exhausted (%u attempts); waiting for a real PnP/readiness signal\n",
+            attempts);
+    }
+    return wake;
+}
+
 static void service_lifecycle_attempt_standby_restore() {
     EnterCriticalSection(&g_appLock);
     bool pending = g_serviceLifecycleState.standbyPending &&
         !g_serviceLifecycleState.standbyWriteIssued &&
         !g_serviceLifecycleState.driverPending &&
         !g_serviceLifecycleState.lockedOut;
+    const gc_u64 suspendGeneration = g_serviceLifecycleState.suspendGeneration;
     LeaveCriticalSection(&g_appLock);
-    if (!pending) return;
+    if (!pending) {
+        InterlockedExchange(&g_serviceStandbyCurveWaitPending, 0);
+        return;
+    }
 
     DWORD lockoutReason = SERVICE_AUTO_RESTORE_LOCKOUT_NONE;
     if (service_auto_restore_is_locked_out(&lockoutReason)) {
+        lock_service_runtime_as("standby restore paused");
+        if (!service_update_install_release_and_block()) {
+            if (g_serviceHasActiveDesired && !service_unverified_domains_locked())
+                service_mark_settings_not_in_force("resume while automatic restore is paused");
+            unlock_service_runtime();
+        }
         EnterCriticalSection(&g_appLock);
         ServiceLifecycleEvent event = {};
         event.type = SERVICE_LIFECYCLE_EVENT_LOCKOUT;
@@ -590,6 +610,8 @@ static void service_lifecycle_attempt_standby_restore() {
     if (service_update_install_release_and_block()) return;
     lockoutReason = SERVICE_AUTO_RESTORE_LOCKOUT_NONE;
     if (service_auto_restore_is_locked_out(&lockoutReason)) {
+        if (g_serviceHasActiveDesired && !service_unverified_domains_locked())
+            service_mark_settings_not_in_force("resume while automatic restore is paused");
         unlock_service_runtime();
         EnterCriticalSection(&g_appLock);
         ServiceLifecycleEvent event = {};
@@ -629,11 +651,68 @@ static void service_lifecycle_attempt_standby_restore() {
         return;
     }
     service_build_full_restore_request(restoreIntent, &desired);
+    service_mark_settings_not_in_force("resume; restore not done yet");
     char detail[512] = {};
     bool ready = hardware_initialize(detail, sizeof(detail));
     if (ready && target.valid) {
         ready = service_select_restart_reapply_gpu(&target,
             detail, sizeof(detail));
+    }
+
+    // Clients see what the GPU runs now, also when the restore below has to wait
+    // or is refused.  Never validate or apply against a stale curve if reading
+    // fresh controls after suspend failed.
+    if (ready && !service_read_controls_after_loss("resume")) {
+        ready = false;
+        set_message(detail, sizeof(detail), "fresh VF controls are not readable yet after resume");
+    }
+
+    bool fanHoldKept = false;
+    if (ready && !replayFanStash) {
+        if (service_fan_hold_reconcile_locked("before standby restore", true, true)) {
+            if (!service_standby_restore_select(false, nullptr,
+                    g_serviceHasActiveDesired, &g_serviceActiveDesired,
+                    &g_serviceActiveDesiredGpu, &restoreIntent, &target)) {
+                unlock_service_runtime();
+                EnterCriticalSection(&g_appLock);
+                g_serviceLifecycleState.standbyPending = false;
+                g_serviceLastLifecycleTrigger = SERVICE_LIFECYCLE_TRIGGER_STANDBY_RESUME;
+                g_serviceLastLifecycleResult = SERVICE_LIFECYCLE_RESULT_NO_PROFILE;
+                LeaveCriticalSection(&g_appLock);
+                debug_log("lifecycle standby: held fan returned to driver Auto on resume; no other intent to restore\n");
+                return;
+            }
+            service_build_full_restore_request(restoreIntent, &desired);
+        } else {
+            EnterCriticalSection(&g_appLock);
+            fanHoldKept = fan_recovery_hold_published(g_serviceFanFault);
+            const unsigned int fanHoldSerial = g_serviceFanFault.serial;
+            LeaveCriticalSection(&g_appLock);
+            if (fanHoldKept) {
+                fan_intent_strip(&desired);
+                if (!service_scoped_has_owned_intent(desired)) {
+                    unlock_service_runtime();
+                    EnterCriticalSection(&g_appLock);
+                    g_serviceLifecycleState.standbyPending = false;
+                    g_serviceLastLifecycleTrigger = SERVICE_LIFECYCLE_TRIGGER_STANDBY_RESUME;
+                    g_serviceLastLifecycleResult = SERVICE_LIFECYCLE_RESULT_NO_PROFILE;
+                    LeaveCriticalSection(&g_appLock);
+                    debug_log("lifecycle standby: keeping fan emergency hold (serial=%u); no non-fan intent to restore\n",
+                        fanHoldSerial);
+                    return;
+                }
+                debug_log("lifecycle standby: keeping fan emergency hold (serial=%u) across resume restore\n",
+                    fanHoldSerial);
+            }
+        }
+    }
+
+    // Judged by an unfilled curve, a good intent looks impossible or is written
+    // half.  The restore stays pending; the next readiness signal tries again.
+    if (ready && !vf_curve_has_intent_points(*restoreIntent, g_app.curve)) {
+        ready = false;
+        set_message(detail, sizeof(detail), "the VF curve is not filled in yet (%d points, lock point %d)",
+            g_app.numPopulated, restoreIntent->hasLock ? restoreIntent->lockCi : -1);
     }
 
     ServiceLifecycleDecision authorization = {};
@@ -650,6 +729,7 @@ static void service_lifecycle_attempt_standby_restore() {
     bool success = false;
     bool writeAuthorized = authorization.authorizeStandbyWrite != 0;
     bool writeAttempted = false;
+    bool notPossible = false;
     ServiceOcApplyProofStamp matureProof = {};
     ULONGLONG matureProofAgeMs = 0;
     bool preserveMatureProof = false;
@@ -667,7 +747,8 @@ static void service_lifecycle_attempt_standby_restore() {
         if (service_selected_gpu_write_epoch_is_current(gpuEpoch)) {
             success = service_apply_desired_settings(&desired, false,
                 detail, sizeof(detail), &writeAttempted, true, nullptr,
-                &applySeverity, replayFanStash);
+                &applySeverity, replayFanStash, fanHoldKept);
+            notPossible = !success && !writeAttempted && g_app.lastApplyRefusedAsImpossible;
         } else {
             StringCchCopyA(detail, ARRAY_COUNT(detail),
                 "Selected GPU changed/was removed immediately before standby restore");
@@ -709,17 +790,22 @@ static void service_lifecycle_attempt_standby_restore() {
     unlock_service_runtime();
 
     if (writeAuthorized) {
+        EnterCriticalSection(&g_appLock);
+        InterlockedExchange(&g_serviceStandbyCurveWaitPending, 0);
+        g_serviceStandbyCurveWaitRetries = 0;
+        LeaveCriticalSection(&g_appLock);
         ServiceLifecycleEvent finish = {};
         finish.type = SERVICE_LIFECYCLE_EVENT_STANDBY_WRITE_FINISHED;
         finish.success = success;
         finish.writeAttempted = writeAttempted;
+        finish.notPossible = notPossible;
         EnterCriticalSection(&g_appLock);
         ServiceLifecycleDecision decision = service_lifecycle_reduce_locked(&finish);
         service_lifecycle_set_result_locked(
             SERVICE_LIFECYCLE_TRIGGER_STANDBY_RESUME, decision.result);
         LeaveCriticalSection(&g_appLock);
-        debug_log("lifecycle standby: full-intent restore attempted=%d success=%d fanStashReplay=%d proof=%s priorAgeMs=%llu detail=%s\n",
-            writeAttempted ? 1 : 0, success ? 1 : 0, replayFanStash ? 1 : 0,
+        debug_log("lifecycle standby: full-intent restore attempted=%d success=%d notPossible=%d fanStashReplay=%d proof=%s priorAgeMs=%llu detail=%s\n",
+            writeAttempted ? 1 : 0, success ? 1 : 0, notPossible ? 1 : 0, replayFanStash ? 1 : 0,
             !success ? "not-committed" : !proofCommitOk
                 ? "commit-failed-lockout" : preserveMatureProof
                 ? "preserved-mature" : "restarted",
@@ -727,8 +813,19 @@ static void service_lifecycle_attempt_standby_restore() {
             detail[0] ? detail : "none");
     } else {
         // Readiness did not authorize a hardware write.  Keep the single
-        // generation pending until a real PnP/readiness signal arrives.
-        debug_log("lifecycle standby: GPU prerequisite not ready; restore remains pending: %s\n",
+        // generation pending and let the watchdog retry boundedly in case the
+        // driver emits no PnP/DXGI event when the VF curve finishes populating.
+        unsigned int retries = 0;
+        EnterCriticalSection(&g_appLock);
+        if (suspendGeneration != g_serviceStandbyCurveWaitGeneration) {
+            g_serviceStandbyCurveWaitGeneration = suspendGeneration;
+            g_serviceStandbyCurveWaitRetries = 0;
+        }
+        retries = g_serviceStandbyCurveWaitRetries;
+        InterlockedExchange(&g_serviceStandbyCurveWaitPending, 1);
+        LeaveCriticalSection(&g_appLock);
+        debug_log("lifecycle standby: GPU prerequisite not ready; restore remains pending (retry=%u/%u): %s\n",
+            retries, SERVICE_STANDBY_CURVE_WAIT_MAX_RETRIES,
             detail[0] ? detail : "unknown");
     }
 }

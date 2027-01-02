@@ -214,6 +214,10 @@ struct CurvePlanInput {
     // does not own: true where the transaction writes a zero offset (Linux
     // releases a previously owned point that way).  Null: use the flag.
     const bool* unownedStockMask;
+    // The request takes the GPU-wide offset down by this much, and points it does
+    // not name with it.  They land there or, where the reading leaves that offset
+    // out, where they are; the lower one is certain.
+    gc_i64 unownedMayDropHz = 0;
     const DesiredSettings* desired;
     // The lock mode the apply will actually use for `desired`'s lock (the
     // Windows apply resolves a mode-less lock to FLATTEN); NONE plans no lock.
@@ -472,7 +476,8 @@ static inline CurvePlanPrefixTarget curve_plan_prefix_point_target(
         t.targetHz = baseHz;
         t.proven = baselineProves;
     } else {
-        t.targetHz = in.frequencyHz ? in.frequencyHz[ci] : (long long)in.curve[ci].freq_kHz * 1000;
+        t.targetHz = (in.frequencyHz ? in.frequencyHz[ci] : (long long)in.curve[ci].freq_kHz * 1000) -
+            in.unownedMayDropHz;
         t.proven = true;
         t.inferred = in.programmedOffsetsKHz[ci] != 0;
     }

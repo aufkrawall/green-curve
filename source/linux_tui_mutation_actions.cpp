@@ -14,6 +14,29 @@
 // Included inside linux_tui_actions.cpp's anonymous namespace; do not compile
 // separately.
 
+// A refused or failed mutation: show the state it left first, then say why.  A
+// fan failure that this refresh announced is about cooling and stays visible.
+static void tui_report_mutation_failure(TuiState* state, const char* fallback, const char* detail,
+                                       const ServiceResponse& response) {
+    const gc_u32 faultBefore = state->service.snapshot.fanFault.serial;
+    const bool refreshed = tui_refresh_service(state, false);
+    const TuiDraftRebase rebase = state->lastRebase;
+    if (refreshed && state->service.snapshot.fanFault.serial != faultBefore &&
+        fan_recovery_hold_published(state->service.snapshot.fanFault)) {
+        linux_debug_logf("tui-apply: %s: %s", fallback, detail ? detail : "");
+        return;
+    }
+    // Only a request the daemon refused as outdated is known to have written nothing.
+    // The settings can also have moved because this very one failed half-way.
+    if (response.status == SERVICE_STATUS_STALE_STATE && (rebase.moved || rebase.conflicts)) {
+        const std::string merged = state->status;
+        snprintf(state->status, sizeof(state->status), "%s: nothing was written. %s",
+                 fallback, merged.c_str());
+        return;
+    }
+    set_daemon_failure(state, fallback, detail);
+}
+
 void apply_to_gpu(TuiState* state) {
     if (!state->serviceOnline) {
         snprintf(state->status, sizeof(state->status),
@@ -38,6 +61,36 @@ void apply_to_gpu(TuiState* state) {
             state->loadedProfile ? 1 : 0, (unsigned)normalized.applicationScope,
             normalized.resetOcBeforeApply ? 1 : 0);
     }
+    // A failed write can have left any offset behind.  Build the graphics
+    // settings from the stock curve so this Apply confirms all of it.
+    const gc_u32 graphics = SERVICE_MUTATION_DOMAIN_GPU_OFFSET | SERVICE_MUTATION_DOMAIN_VF_CURVE |
+                            SERVICE_MUTATION_DOMAIN_LOCK;
+    if (normalized.applicationScope == DESIRED_SCOPE_LEGACY && !normalized.resetOcBeforeApply &&
+        (state->service.state.unverifiedDomains & graphics) != 0 &&
+        (service_desired_mutation_domains(&normalized) & graphics) != 0) {
+        // Asking for what this GPU cannot do would only block the Apply here.
+        const bool canReset = (state->service.snapshot.health.availableMutationDomains &
+            SERVICE_MUTATION_DOMAIN_RESET_BASELINE) != 0;
+        normalized.resetOcBeforeApply = canReset;
+        linux_debug_logf("tui-apply: unconfirmed graphics settings (0x%x); %s",
+                         (unsigned)state->service.state.unverifiedDomains,
+                         canReset ? "rebuilding from stock" : "no baseline reset on this GPU, applying over them");
+    } else if (!state->loadedProfile &&
+               desired_application_scope_kind(normalized.applicationScope) == DESIRED_SCOPE_UPDATE_INCLUDED &&
+               (state->service.state.unverifiedDomains & SERVICE_MUTATION_DOMAIN_VF_CURVE) != 0 &&
+               (service_desired_mutation_domains(&normalized) & graphics) != 0) {
+        // unverified_after_apply() preserves VF_CURVE uncertainty on
+        // UPDATE_INCLUDED; promote a full editor graphics Apply to replacement.
+        normalized.applicationScope = DESIRED_SCOPE_REPLACE_PROFILE;
+        linux_debug_logf("tui-apply: unconfirmed VF curve (0x%x); promoting editor Apply to REPLACE_PROFILE",
+                         (unsigned)state->service.state.unverifiedDomains);
+    }
+    const bool fanHeld = fan_recovery_prepare_request(state->fanChoice,
+        state->service.snapshot.fanFault, &normalized);
+    if (fanHeld)
+        linux_debug_logf("tui-apply: fan left out; held at its emergency speed (serial=%u handback=%s)",
+            (unsigned)state->service.snapshot.fanFault.serial,
+            gc_fan_fault_handback_name(state->service.snapshot.fanFault.handback));
     gc_u32 requestedDomains = service_desired_mutation_domains(&normalized);
     gc_u32 missingDomains = service_snapshot_missing_mutation_domains(
         &normalized, &state->service.snapshot);
@@ -55,7 +108,8 @@ void apply_to_gpu(TuiState* state) {
     if (requestedDomains == 0 || missingDomains != 0) {
         snprintf(state->status, sizeof(state->status),
             requestedDomains == 0
-                ? "Apply blocked: the draft contains no GPU mutation"
+                ? (fanHeld ? "Apply blocked: the fan is held at its emergency speed; edit the fan, select Auto, or Reset"
+                           : "Apply blocked: the draft contains no GPU mutation")
                 : "Apply blocked before write: requested domains=0x%02x available=0x%02x missing=0x%02x",
             (unsigned int)requestedDomains,
             (unsigned int)state->service.snapshot.health.availableMutationDomains,
@@ -75,7 +129,7 @@ void apply_to_gpu(TuiState* state) {
     bool ok = linux_daemon_apply_checked(
         state->targetGpu.valid ? &state->targetGpu : nullptr,
         &normalized, true, &state->service.state, &response,
-        result, sizeof(result));
+        result, sizeof(result), 0, state->fanChoice.chosen, state->fanChoice.holdSerial);
     if (!ok) {
         // An unrecovered operation is NOT a failed one.  The write may have
         // committed; reporting it as "Apply failed" with the draft still dirty
@@ -83,16 +137,18 @@ void apply_to_gpu(TuiState* state) {
         // Refresh either way, so the user sees what the GPU actually holds.
         if (response.operationId != 0 &&
             response.operationState == SERVICE_OPERATION_OUTCOME_UNKNOWN) {
-            set_daemon_failure(state, "Apply outcome unknown", result);
             tui_refresh_service(state, false);
+            set_daemon_failure(state, "Apply outcome unknown", result);
             return;
         }
-        set_daemon_failure(state, "Apply failed", result);
-        if (response.status == SERVICE_STATUS_STALE_STATE)
-            tui_refresh_service(state, false);
+        // Even a refused or rolled-back Apply can have changed what the daemon
+        // vouches for, so the next one must be based on a fresh answer.
+        tui_report_mutation_failure(state, "Apply failed", result, response);
         return;
     }
     state->service = response;
+    fan_recovery_choice_observe(&state->fanChoice, response.snapshot.fanFault, fan_recovery_authority(response.state));
+    fan_recovery_choice_clear(&state->fanChoice);
     state->serviceOnline = true;
     desired_from_live_response(response, &state->desired);
     state->acceptedDesired = state->desired;
@@ -100,8 +156,9 @@ void apply_to_gpu(TuiState* state) {
     state->dirty = false;
     state->loadedProfile = false;
     tui_slot_record_forget(&state->slotRecord);
-    snprintf(state->status, sizeof(state->status), "%s",
-             result[0] ? result : "Applied staged settings");
+    snprintf(state->status, sizeof(state->status), "%s%s%s",
+             result[0] ? result : "Applied staged settings", fanHeld ? " • " : "",
+             fanHeld ? fan_recovery_left_out_note(response.snapshot.fanFault) : "");
 }
 
 void reset_gpu(TuiState* state) {
@@ -142,16 +199,16 @@ void reset_gpu(TuiState* state) {
         // Same rule as Apply: an unrecovered outcome is unknown, not failed.
         if (response.operationId != 0 &&
             response.operationState == SERVICE_OPERATION_OUTCOME_UNKNOWN) {
-            set_daemon_failure(state, "Reset outcome unknown", result);
             tui_refresh_service(state, false);
+            set_daemon_failure(state, "Reset outcome unknown", result);
             return;
         }
-        set_daemon_failure(state, "GPU reset failed", result);
-        if (response.status == SERVICE_STATUS_STALE_STATE)
-            tui_refresh_service(state, false);
+        tui_report_mutation_failure(state, "GPU reset failed", result, response);
         return;
     }
     state->service = response;
+    fan_recovery_choice_observe(&state->fanChoice, response.snapshot.fanFault, fan_recovery_authority(response.state));
+    fan_recovery_choice_clear(&state->fanChoice);
     desired_from_live_response(response, &state->desired);
     state->acceptedDesired = state->desired;
     bind_current_draft(state);

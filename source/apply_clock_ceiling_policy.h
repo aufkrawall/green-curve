@@ -309,12 +309,12 @@ static inline bool apply_clock_ceiling_transition_must_refuse(
     return true;
 }
 
-// Pascal predates NVML's locked-clock control. A reset of that absent domain
-// is a no-op only if this process has neither installed nor inherited a pin.
+// Pascal predates NVML's locked-clock control, and any other GPU whose driver
+// answers "not supported" has none either. A reset of that absent domain is a no-op only if this process has neither installed nor inherited a pin.
 // Keep every actual or uncertain restriction on the normal reset/recovery path.
 static inline bool apply_clock_control_proven_absent(
-    bool knownPascal, bool installedOrRetainedCap, bool outgoingHardPin) {
-    return knownPascal && !installedOrRetainedCap && !outgoingHardPin;
+    bool knownAbsent, bool installedOrRetainedCap, bool outgoingHardPin) {
+    return knownAbsent && !installedOrRetainedCap && !outgoingHardPin;
 }
 
 // Pascal cannot guard the separate scalar write that precedes the VF tail

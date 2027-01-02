@@ -21,6 +21,7 @@
 #include "reconnect_state_forward.h"
 #include "gui_render_forward.h"
 #include "gui_tray_callback_policy.h"
+#include "unverified_domains_policy.h"
 #include <dbghelp.h>
 #include <bcrypt.h>
 #include <dxgi1_6.h>
@@ -304,23 +305,20 @@ static void set_last_apply_phase(const char* phase, bool logPhase = true);
 static bool service_resolve_active_user_paths_for_startup(const char* context);
 static DWORD WINAPI service_fan_runtime_thread_proc(void*);
 // main_service_fan_fault.cpp; called by the fan runtime handback.
-static void service_fan_runtime_handback_publish(const ServiceFanFault* fault);
+static void service_fan_runtime_handback_publish(const ServiceFanFault* fault, bool retireNonFanIntent = false);
 static bool ensure_service_fan_runtime_thread();
 static void stop_service_fan_runtime_thread();
 static void service_runtime_pulse();
 static void service_write_restart_reapply_snapshot();
 static void service_clear_restart_reapply_snapshot();
 static bool service_auto_restore_is_locked_out(DWORD* reasonOut);
-static bool service_prepare_controlled_restart(const char* reason,
-    char* err, size_t errSize, DWORD busyWaitMs = 0);
-[[noreturn]] static void service_emergency_restart_from_poisoned_runtime(
-    const char* reason, bool corroboratedDriverFailure);
+static bool service_prepare_controlled_restart(const char* reason, char* err, size_t errSize, DWORD busyWaitMs = 0);
+[[noreturn]] static void service_emergency_restart_from_poisoned_runtime(const char* reason, bool corroboratedDriverFailure);
 static void service_abort_controlled_restart(const char* reason);
 static bool service_try_dispatch_controlled_restart_helper(int* exitCodeOut);
 static void service_prepare_controlled_recovery_startup(DWORD argc, LPWSTR* argv);
 static void service_arm_validated_controlled_recovery();
-static bool service_discard_validated_controlled_recovery_locked(
-    const char* reason);
+static bool service_discard_validated_controlled_recovery_locked(const char* reason);
 static void service_maybe_launch_recovery_from_main_loop(const char* source);
 static void service_fail_closed_controlled_restart(const char* reason);
 static void mark_service_telemetry_cache_updated(const char* source);
@@ -329,9 +327,9 @@ static bool service_apply_desired_settings(const DesiredSettings* desired, bool 
     char* result, size_t resultSize, bool* writeAttemptedOut = nullptr,
     bool replaceActiveIntent = false,
     const DesiredSettings* replacementIntent = nullptr, gc_u32* outcomeSeverityOut = nullptr,
-    bool standbyStashReplay = false);
-static bool service_reset_all(char* result, size_t resultSize,
-    bool* hardwareWriteAttemptedOut = nullptr);
+    bool standbyStashReplay = false, bool fanHoldKept = false);
+static void service_publish_control_state();
+static bool service_reset_all(char* result, size_t resultSize, bool* hardwareWriteAttemptedOut = nullptr);
 static bool service_update_install_reserved();
 static void service_update_set_install_reserved(bool reserved);
 static bool service_update_install_release_and_block();
@@ -547,7 +545,9 @@ static bool nvml_ensure_ready();
 // Historical recovery entry-point name; it now requests the nonce-bound clean
 // process restart and is defined in main_service_runtime_identity.cpp.
 static void launch_recovery_thread();
+#include "fan_emergency_handback_policy.h"
 static bool nvml_set_fan_auto(char* detail, size_t detailSize);
+static bool nvml_emergency_fan_handback(FanEmergencyHandbackReport* reportOut, char* detail, size_t detailSize);
 static bool live_fan_policy_readback_complete();
 static bool live_fan_policy_readback_unsupported();
 static bool nvml_set_fan_manual(int pct, bool* exactApplied, char* detail, size_t detailSize, bool runtimeTick = false);
@@ -607,6 +607,7 @@ static bool load_runtime_selective_gpu_offset_request(int* gpuOffsetMHzOut, int*
 static bool load_matching_runtime_selective_gpu_offset_request(int* gpuOffsetMHzOut, int* excludeLowCountOut);
 static bool live_curve_has_any_nonzero_offsets();
 static bool service_active_desired_gpu_offset_fallback(int* gpuOffsetMHzOut, int* excludeLowCountOut);
+static int service_own_gpu_offset_mhz();
 static bool refresh_service_snapshot_and_active_desired(char* err, size_t errSize, DesiredSettings* activeDesiredOut = nullptr);
 static void build_full_live_desired_settings(DesiredSettings* desired);
 static bool load_curve_points_explicit_from_section(const char* path, const char* section, DesiredSettings* desired, char* err, size_t errSize);
@@ -633,7 +634,8 @@ static bool apply_desired_settings(const DesiredSettings* desired, bool interact
 static bool apply_desired_settings_service(const DesiredSettings* desired,
     bool interactive, char* result, size_t resultSize,
     bool* hardwareWriteAttemptedOut = nullptr, gc_u32* outcomeSeverityOut = nullptr, bool releasesCurveCeiling = false,
-    bool outgoingOwnedFlatten = false);
+    bool outgoingOwnedFlatten = false, int outgoingOwnedFlattenCi = -1,
+    const bool* releasedPoints = nullptr);
 static LRESULT CALLBACK LicenseDialogProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
 static void layout_license_dialog(HWND hwnd);
 

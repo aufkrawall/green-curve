@@ -41,6 +41,50 @@ static bool service_telemetry_cache_is_fresh(ULONGLONG now) {
     return ageMs < SERVICE_TELEMETRY_IDLE_REFRESH_INTERVAL_MS;
 }
 
+// The fan is published as held, but nothing holds it any more: a suspend or a
+// driver restart returned it to the driver, and no restore followed.  Only a
+// policy readback of Auto on every fan counts, and a standby restore that may
+// still replay the older fan setting goes first.  Runtime lock held.
+static bool service_fan_hold_reconcile_locked(const char* why, bool readFans,
+    bool ignoreStandbyWindow) {
+    EnterCriticalSection(&g_appLock);
+    const ServiceFanFault fault = g_serviceFanFault;
+    LeaveCriticalSection(&g_appLock);
+    gc_u64 epoch = 0;
+    if (!fan_recovery_hold_published(fault) || g_app.fanCurveRuntimeActive ||
+        g_app.fanFixedRuntimeActive || !g_app.loaded || g_app.deviceRemoved ||
+        nvml_crash_recovery_active() ||
+        (!ignoreStandbyWindow && service_lifecycle_standby_fan_handback_window(&epoch))) return false;
+    char detail[128] = {};
+    if (readFans && !nvml_read_fans(detail, sizeof(detail))) return false;
+    if (!live_fan_policy_readback_complete() || !g_app.fanIsAuto) return false;
+    EnterCriticalSection(&g_appLock);
+    if (g_serviceFanFault.kind == SERVICE_FAN_FAULT_REPEATED_FAILURES) g_serviceFanFault = ServiceFanFault{};
+    else g_serviceFanFault.handback = SERVICE_FAN_HANDBACK_DRIVER_AUTO;
+    const bool hadIntent = g_serviceHasActiveDesired;
+    fan_intent_strip(&g_serviceActiveDesired);
+    g_serviceHasActiveDesired = hadIntent && service_scoped_has_owned_intent(g_serviceActiveDesired);
+    const bool released = hadIntent && !g_serviceHasActiveDesired;
+    if (released) {
+        g_serviceActiveDesired = {};
+        g_serviceActiveDesiredGpu = {};
+        g_serviceActiveProfileSource = SERVICE_PROFILE_SOURCE_NONE;
+        g_serviceActiveProfileSlot = 0;
+    }
+    g_app.activeFanMode = FAN_MODE_AUTO;
+    g_app.activeFanFixedPercent = 0;
+    LeaveCriticalSection(&g_appLock);
+    if (released) {
+        service_ownership_marker_clear("the driver controls the held fan again");
+        service_clear_restart_reapply_snapshot();
+    } else {
+        service_write_restart_reapply_snapshot();
+    }
+    debug_log("fan fault: hold serial=%u ended, the driver controls every fan again (%s); intent left=%d\n",
+        (unsigned int)fault.serial, why, released ? 0 : 1);
+    return true;
+}
+
 static bool service_refresh_idle_telemetry(char* detail, size_t detailSize) {
     char firstErr[128] = {};
     bool anyOk = false;
@@ -48,6 +92,7 @@ static bool service_refresh_idle_telemetry(char* detail, size_t detailSize) {
     char fanDetail[128] = {};
     if (nvml_read_fans(fanDetail, sizeof(fanDetail))) {
         anyOk = true;
+        service_fan_hold_reconcile_locked("telemetry", false);
     } else if (fanDetail[0]) {
         StringCchCopyA(firstErr, ARRAY_COUNT(firstErr), fanDetail);
     }
@@ -65,8 +110,7 @@ static bool service_refresh_idle_telemetry(char* detail, size_t detailSize) {
         return false;
     }
 
-    populate_control_state(&g_serviceControlState);
-    g_serviceControlStateValid = true;
+    service_publish_control_state();
     mark_service_telemetry_cache_updated("idle telemetry");
     return true;
 }
@@ -106,6 +150,7 @@ static bool service_refresh_telemetry_for_request(char* detail, size_t detailSiz
         }
     }
 
+    service_read_controls_after_loss("telemetry");
     ULONGLONG now = GetTickCount64();
     if (runtimeActive) {
         if (!service_telemetry_cache_is_fresh(now)) {
@@ -157,10 +202,7 @@ static bool service_refresh_telemetry_for_request(char* detail, size_t detailSiz
         }
     }
 
-    if (!g_serviceControlStateValid) {
-        populate_control_state(&g_serviceControlState);
-        g_serviceControlStateValid = true;
-    }
+    if (!g_serviceControlStateValid) service_publish_control_state();
     if (detail && detailSize > 0) detail[0] = 0;
     return true;
 }

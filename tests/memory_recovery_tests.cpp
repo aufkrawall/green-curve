@@ -7,6 +7,7 @@
 #include "control_readback_policy.h"
 #include "memory_offset_units.h"
 #include "ownership_handback_policy.h"
+#include "fan_emergency_handback_policy.h"
 #include <cstdio>
 #include <cstring>
 
@@ -37,6 +38,7 @@ static bool nvml_ensure_ready() { return true; }
 static const char* nvml_err_name(int) { return "fixture"; }
 static bool vf_curve_global_gpu_offset_supported() { return vfGlobal; }
 static bool nvapi_set_gpu_offset(int, bool) { ++graphicsLegacyWrites; return !coreFails; }
+static bool nvapi_read_offsets() { return true; }
 static bool nvapi_read_curve() { g_app.curve[0].freq_kHz = 2000000; return true; }
 static bool apply_curve_offsets_verified(const int*, const bool*, int) { return !coreFails; }
 static bool nvml_set_clock_offset_domain(unsigned int, int value, bool* exact, char*, size_t) {
@@ -85,6 +87,10 @@ static void stop_fan_curve_runtime() {}
 static bool app_is_service_process() { return true; }
 static void stop_service_fan_runtime_thread() {}
 static bool nvml_set_fan_auto(char*, size_t) { return true; }
+static bool nvml_emergency_fan_handback(FanEmergencyHandbackReport* out, char*, size_t) {
+    if (out) { *out = {}; out->outcome = FAN_HANDBACK_OUTCOME_VERIFIED_AUTO; }
+    return true;
+}
 static void clear_runtime_selective_gpu_offset_request() {}
 static int release(nvmlDevice_t) { ++releases; return NVML_SUCCESS; }
 #include "main_gpu_rollback.h"
@@ -155,14 +161,24 @@ static int run_graphics_recovery_marker_tests() {
     ServiceOwnershipMarker marker{}, decoded{};
     service_ownership_marker_initialize(&marker, boot, &target);
     marker.graphicsControlSurfaces = GRAPHICS_SCALAR_RECOVERY_ALL;
+    marker.ownedFanCount = 3;
     if (!service_ownership_marker_decode(&marker, sizeof(marker), &decoded) ||
-        decoded.graphicsControlSurfaces != GRAPHICS_SCALAR_RECOVERY_ALL || decoded.targetGpu.pciBus != 3) return 9033;
+        decoded.graphicsControlSurfaces != GRAPHICS_SCALAR_RECOVERY_ALL ||
+        decoded.ownedFanCount != 3 || decoded.targetGpu.pciBus != 3) return 9033;
+    ServiceOwnershipMarkerV2 v2{};
+    v2.magic = SERVICE_OWNERSHIP_MARKER_MAGIC; v2.version = 2; v2.size = 224; v2.handbackAttempts = 1;
+    v2.bootIdentity = boot; v2.targetGpu = target; v2.graphicsControlSurfaces = GRAPHICS_SCALAR_RECOVERY_P0;
+    if (!service_ownership_marker_decode(&v2, sizeof(v2), &decoded) || decoded.version != 3 ||
+        decoded.size != 232 || decoded.handbackAttempts != 1 ||
+        decoded.graphicsControlSurfaces != GRAPHICS_SCALAR_RECOVERY_P0 || decoded.ownedFanCount != 0 ||
+        decoded.targetGpu.pciBus != 3 || !service_boot_identity_equal(decoded.bootIdentity, boot)) return 9034;
     ServiceOwnershipMarkerV1 old{};
     old.magic = SERVICE_OWNERSHIP_MARKER_MAGIC; old.version = 1; old.size = 216; old.handbackAttempts = 1;
     old.bootIdentity = boot; old.targetGpu = target;
-    if (!service_ownership_marker_decode(&old, sizeof(old), &decoded) || decoded.version != 2 ||
-        decoded.size != 224 || decoded.handbackAttempts != 1 || decoded.graphicsControlSurfaces ||
-        decoded.targetGpu.pciBus != 3 || !service_boot_identity_equal(decoded.bootIdentity, boot)) return 9034;
+    if (!service_ownership_marker_decode(&old, sizeof(old), &decoded) || decoded.version != 3 ||
+        decoded.size != 232 || decoded.handbackAttempts != 1 || decoded.graphicsControlSurfaces ||
+        decoded.ownedFanCount != 0 || decoded.targetGpu.pciBus != 3 ||
+        !service_boot_identity_equal(decoded.bootIdentity, boot)) return 9034;
     const auto before = decoded;
     marker.graphicsControlSurfaces = 4;
     if (service_ownership_marker_decode(&marker, sizeof(marker), &decoded) ||
@@ -170,6 +186,12 @@ static int run_graphics_recovery_marker_tests() {
     marker.graphicsControlSurfaces = 1; marker.targetGpu.valid = 0;
     if (service_ownership_marker_valid(&marker)) return 9036;
     marker.targetGpu.valid = 1; marker.reserved = 1;
+    if (service_ownership_marker_valid(&marker)) return 9037;
+    marker.reserved = 0; marker.reservedFan = 1;
+    if (service_ownership_marker_valid(&marker)) return 9037;
+    marker.reservedFan = 0; marker.ownedFanCount = MAX_GPU_FANS + 1;
+    if (service_ownership_marker_valid(&marker)) return 9037;
+    marker.ownedFanCount = 1; marker.graphicsControlSurfaces = 0; marker.targetGpu.valid = 0;
     if (service_ownership_marker_valid(&marker)) return 9037;
     old.version = 2;
     if (service_ownership_marker_decode(&old, sizeof(old), &decoded) ||

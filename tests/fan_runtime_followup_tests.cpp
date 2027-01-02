@@ -38,8 +38,15 @@ struct LinuxGpuController {
     unsigned int fanFailureCount;
     unsigned long long fanWakeGeneration;
     bool fanOwnershipHandbackDeferred;
+    bool fanRecoveryHold;
     ServiceFanFault fanFault;
 };
+static bool linux_daemon_fan_in_emergency_hold(const LinuxGpuController& ctl) {
+    return ctl.fanRecoveryHold;
+}
+static bool linux_daemon_fan_dormant(const LinuxGpuController& ctl) {
+    return ctl.stateUncertain || linux_daemon_fan_in_emergency_hold(ctl);
+}
 static LinuxGpuController fixture;
 // A second GPU's controller: its wakes must not touch the fixture's fan.
 static LinuxGpuController otherGpu;
@@ -192,10 +199,21 @@ static bool linux_backend_set_curve_fan_percent(LinuxGpuState*, unsigned int dut
     lastDuty = (int)duty;
     return true;
 }
-static bool daemon_fan_ownership_force_emergency(LinuxGpuController& ctl) {
-    return linux_backend_set_curve_fan_percent(&ctl.gpu, (unsigned int)FAN_RUNTIME_EMERGENCY_PERCENT);
-}
+#include "fan_emergency_handback_policy.h"
 static bool linux_backend_set_fan_auto(LinuxGpuState*) { return !autoRefused; }
+static bool daemon_fan_ownership_return_or_cool(LinuxGpuController& ctl, FanEmergencyHandbackReport* out) {
+    LinuxGpuState* gpu = &ctl.gpu;
+    const bool autoOk = linux_backend_set_fan_auto(gpu);
+    FanEmergencyHandbackReport rep = {};
+    if (autoOk) {
+        rep.outcome = FAN_HANDBACK_OUTCOME_VERIFIED_AUTO;
+    } else {
+        const bool emgOk = linux_backend_set_curve_fan_percent(gpu, (unsigned int)FAN_RUNTIME_EMERGENCY_PERCENT);
+        rep.outcome = emgOk ? FAN_HANDBACK_OUTCOME_EMERGENCY_COOLING : FAN_HANDBACK_OUTCOME_FAILED;
+    }
+    if (out) *out = rep;
+    return autoOk;
+}
 static bool linux_backend_fans_are_auto(LinuxGpuState*) { return false; }
 static bool daemon_fan_ownership_resume_deferred_handback(LinuxGpuController& ctl) {
     if (!ctl.fanOwnershipHandbackDeferred) return false;
@@ -218,7 +236,8 @@ static bool store_daemon_record(LinuxGpuController&, int, const GpuAdapterInfo*,
     storedUncertainUuid = uuid ? *uuid : FixtureUuid{};
     return !storeFails;
 }
-static void daemon_enter_uncertain_after_fan_lockout(LinuxGpuController& ctl, const char*, bool autoOk) {
+static gc_u32 linux_daemon_owned_domains_mask(const LinuxGpuController&) { return SERVICE_MUTATION_DOMAIN_FAN; }
+static void daemon_enter_uncertain_after_fan_lockout(LinuxGpuController& ctl, const char*, bool autoOk, gc_u32 = 0) {
     ++lockouts;
     lockoutAtMs = nowMs;
     lockoutAutoOk = autoOk;

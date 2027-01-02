@@ -8,10 +8,12 @@
 // 12887-12888, and the standby fan stash a handback keeps for the standby
 // restore, 14350-14357 and 14366, against a scripted driver and clock.  No GPU, no sleeps.
 #include "app_shared.h"
+#include "gpu_adapter_identity.h"
 #include "fan_curve.h"
 #include "desired_settings_ui_policy.h"
 #include "fan_intent_policy.h"
 #include "fan_runtime_policy.h"
+#include "fan_emergency_handback_policy.h"
 #include "service_scoped_apply_policy.h"
 
 #include <cstdarg>
@@ -64,6 +66,30 @@ static bool nvml_set_fan_manual(int pct, bool*, char* detail, size_t size, bool 
     if (emergencyRefused) { set_message(detail, size, "refused"); return false; }
     return true;
 }
+struct ServiceHardwareWorkScope {
+    explicit ServiceHardwareWorkScope(const char*) {}
+};
+static bool nvml_emergency_fan_handback(FanEmergencyHandbackReport* out, char* detail, size_t size) {
+    const bool autoOk = nvml_set_fan_auto(detail, size);
+    FanEmergencyHandbackReport rep = {};
+    if (autoOk) {
+        rep.outcome = FAN_HANDBACK_OUTCOME_VERIFIED_AUTO;
+        rep.fanCount = g_app.fanCount;
+        rep.autoVerifiedCount = g_app.fanCount;
+    } else {
+        const bool emgOk = nvml_set_fan_manual(FAN_RUNTIME_EMERGENCY_PERCENT, nullptr, detail, size);
+        rep.outcome = emgOk ? FAN_HANDBACK_OUTCOME_EMERGENCY_COOLING : FAN_HANDBACK_OUTCOME_FAILED;
+        rep.fanCount = g_app.fanCount;
+        rep.emergencyVerifiedCount = emgOk ? g_app.fanCount : 0;
+        rep.failedCount = emgOk ? 0 : g_app.fanCount;
+        std::snprintf(rep.summary, sizeof(rep.summary),
+                      emgOk ? "auto=0/%u emg=%u/%u fail=0 unk=0 (emg=100%%)"
+                            : "auto=0/%u emg=0/%u fail=%u unk=0",
+                      g_app.fanCount, g_app.fanCount, g_app.fanCount);
+    }
+    if (out) *out = rep;
+    return autoOk;
+}
 static void stop_fan_curve_runtime() {
     if (g_app.fanCurveRuntimeActive || g_app.fanFixedRuntimeActive) ++runtimeStops;
     g_app.fanCurveRuntimeActive = false;
@@ -99,7 +125,7 @@ static void service_clear_restart_reapply_snapshot() {
     lastRestartSnapshotSource = SERVICE_PROFILE_SOURCE_NONE;
     lastRestartSnapshotSlot = 0;
 }
-static void service_fan_runtime_handback_publish(const ServiceFanFault* fault);
+static void service_fan_runtime_handback_publish(const ServiceFanFault* fault, bool retireNonFanIntent = false);
 // Scripted lifecycle reducer answer (main_service_lifecycle_events.cpp).
 static bool standbyWindowOpen;
 static gc_u64 standbyWindowEpoch;
@@ -828,6 +854,102 @@ static int run() {
     manual[0] = manual[1] = true;
     if (!nvml_set_fan_auto(detail, sizeof(detail)) || writes != 12 ||
         !live_fan_policy_readback_unsupported() || !g_app.fanIsAuto) return 12926;
+
+    // Emergency handback fallback after a failed nvml_read_fans() zeroes
+    // g_app.fanCount: lastKnownFanCount keeps the emergency pass covering both
+    // fans instead of losing count.
+    static unsigned int emgSpeedWrites = 0;
+    static unsigned int emgSpeed[MAX_GPU_FANS] = {};
+    emgSpeedWrites = 0;
+    emgSpeed[0] = emgSpeed[1] = 35;
+    g_nvml_api.setFanSpeed = [](nvmlDevice_t, unsigned int fan, unsigned int pct) -> nvmlReturn_t {
+        ++emgSpeedWrites;
+        emgSpeed[fan] = pct;
+        manual[fan] = true;
+        return NVML_SUCCESS;
+    };
+    g_nvml_api.getFanSpeed = [](nvmlDevice_t, unsigned int fan, unsigned int* pct) -> nvmlReturn_t {
+        *pct = emgSpeed[fan];
+        return NVML_SUCCESS;
+    };
+    g_nvml_api.getFanControlPolicy = [](nvmlDevice_t, unsigned int fan, unsigned int* policy) -> nvmlReturn_t {
+        *policy = manual[fan] ? NVML_FAN_POLICY_MANUAL : NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW;
+        return NVML_SUCCESS;
+    };
+    g_nvml_api.setDefaultFanSpeed = [](nvmlDevice_t, unsigned int) -> nvmlReturn_t {
+        return NVML_ERROR_UNKNOWN;
+    };
+    g_app.selectedGpu = {};
+    g_app.lastKnownFanCount = 0;
+    g_app.lastKnownFanCountValid = false;
+    g_app.lastKnownFanCountGpu = {};
+    g_app.ownedFanCount = 0;
+    g_app.ownedFanCountGpu = {};
+    g_app.persistedOwnedFanCount = 0;
+    countAvailable = true;
+    count = 2;
+    if (!nvml_read_fans(detail, sizeof(detail))) return 12927;
+    countAvailable = false;
+    if (nvml_read_fans(detail, sizeof(detail)) || g_app.fanCount != 0) return 12927;
+    FanEmergencyHandbackReport hb = {};
+    if (nvml_emergency_fan_handback(&hb, detail, sizeof(detail)) ||
+        hb.outcome != FAN_HANDBACK_OUTCOME_EMERGENCY_COOLING ||
+        hb.fanCount != 2 || emgSpeedWrites != 2) return 12927;
+
+    // Crash-recovery handback when initial fan read left fanSupported=false and
+    // fanCount=0 must still query getNumFans instead of returning ABSENT.
+    g_app.fanSupported = false;
+    g_app.fanCount = 0;
+    g_app.lastKnownFanCount = 0;
+    g_app.lastKnownFanCountValid = false;
+    g_app.ownedFanCount = 0;
+    g_app.persistedOwnedFanCount = 0;
+    countAvailable = true;
+    count = 2;
+    manual[0] = manual[1] = true;
+    emgSpeedWrites = 0;
+    emgSpeed[0] = emgSpeed[1] = 35;
+    if (nvml_emergency_fan_handback(&hb, detail, sizeof(detail)) ||
+        hb.outcome != FAN_HANDBACK_OUTCOME_EMERGENCY_COOLING ||
+        hb.fanCount != 2 || emgSpeedWrites != 2) return 12928;
+
+    // Undercounted multi-fan card (3 owned, 1 listed) must return PARTIAL and
+    // drive the visible fan to emergency 100%, never VERIFIED_AUTO.
+    g_app.ownedFanCount = 3;
+    count = 1;
+    manual[0] = false;
+    emgSpeedWrites = 0;
+    emgSpeed[0] = 35;
+    if (nvml_emergency_fan_handback(&hb, detail, sizeof(detail)) ||
+        hb.outcome != FAN_HANDBACK_OUTCOME_PARTIAL ||
+        emgSpeedWrites < 1 || emgSpeed[0] != 100) return 12929;
+
+    // Fanless GPU where getNumFans returns NVML_ERROR_NOT_SUPPORTED with no
+    // owned or known fans must report ABSENT (true), never FAILED.
+    g_app.fanSupported = false;
+    g_app.fanCount = 0;
+    g_app.lastKnownFanCount = 0;
+    g_app.lastKnownFanCountValid = false;
+    g_app.ownedFanCount = 0;
+    g_app.persistedOwnedFanCount = 0;
+    g_nvml_api.getNumFans = [](nvmlDevice_t, unsigned int*) -> nvmlReturn_t {
+        return NVML_ERROR_NOT_SUPPORTED;
+    };
+    if (!nvml_emergency_fan_handback(&hb, detail, sizeof(detail)) ||
+        hb.outcome != FAN_HANDBACK_OUTCOME_ABSENT) return 12930;
+
+    // Restarted service with persisted ownedFanCount=2 and failing getNumFans
+    // (no lastKnownFanCount yet) must fall back to ownedFanCount and drive both.
+    g_app.persistedOwnedFanCount = 2;
+    manual[0] = manual[1] = true;
+    emgSpeedWrites = 0;
+    emgSpeed[0] = emgSpeed[1] = 35;
+    g_nvml_api.getNumFans = [](nvmlDevice_t, unsigned int*) -> nvmlReturn_t {
+        return NVML_ERROR_UNKNOWN;
+    };
+    if (nvml_emergency_fan_handback(&hb, detail, sizeof(detail)) ||
+        hb.outcome != FAN_HANDBACK_OUTCOME_EMERGENCY_COOLING ||
+        hb.fanCount != 2 || emgSpeedWrites != 2) return 12931;
     return 0;
 }
 } // namespace nvml_fan_handback_fixture

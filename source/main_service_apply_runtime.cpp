@@ -32,7 +32,7 @@ static bool service_apply_desired_settings(const DesiredSettings* desired, bool 
     bool replaceActiveIntent,
     const DesiredSettings* replacementIntent,
     gc_u32* outcomeSeverityOut,
-    bool standbyStashReplay) {
+    bool standbyStashReplay, bool fanHoldKept) {
     if (writeAttemptedOut) *writeAttemptedOut = false;
     // Same rule as the backend: every early return here is a refusal.
     if (outcomeSeverityOut)
@@ -47,6 +47,8 @@ static bool service_apply_desired_settings(const DesiredSettings* desired, bool 
             "No Green Curve-owned settings were requested");
         return false;
     }
+    g_app.lastApplyRefusedAsImpossible = false;
+    const gc_u32 unverifiedBefore = service_unverified_domains_locked();
     char detail[256] = {};
     // Watched by the service wedge watchdog (service_wedge_watchdog_policy.h).
     ServiceHardwareWorkScope hardwareWork("apply");
@@ -56,6 +58,11 @@ static bool service_apply_desired_settings(const DesiredSettings* desired, bool 
         set_last_apply_phase("service apply: hardware initialize failed");
         return false;
     }
+    service_read_controls_after_loss("before an Apply");
+    // A held fan is not part of what this request changes.  Ownership of its
+    // emergency duty is put back once the write is done.
+    DesiredSettings withoutHeldFan = {};
+    const DesiredSettings* basis = service_intent_without_held_fan(fanHoldKept, &withoutHeldFan);
     // After initialization, so the probe bits describe this GPU: a cold
     // service must not drop a field its surface is about to offer.
     DesiredSettings sanitizedRequest = *desired;
@@ -85,8 +92,7 @@ static bool service_apply_desired_settings(const DesiredSettings* desired, bool 
     }
     sanitizedRequest = *desired;
     const gc_u32 legacyRequestScope = sanitizedRequest.applicationScope;
-    const gc_u32 legacyKept = service_upgrade_legacy_scalar_scope(
-        g_serviceHasActiveDesired ? &g_serviceActiveDesired : nullptr,
+    const gc_u32 legacyKept = service_upgrade_legacy_scalar_scope(basis,
         &sanitizedRequest, replaceActiveIntent);
     if (legacyRequestScope != sanitizedRequest.applicationScope) {
         debug_log("apply-scope: legacy request upgraded to scope=%lu replacement=%d kept mem=%d power=%d fan=%d"
@@ -97,11 +103,32 @@ static bool service_apply_desired_settings(const DesiredSettings* desired, bool 
             (legacyKept & SERVICE_LEGACY_UPGRADE_KEPT_FAN) ? 1 : 0,
             sanitizedRequest.hasFan ? sanitizedRequest.fanMode : -1);
     }
+    if (!replaceActiveIntent && service_legacy_reset_keeps_offset(basis,
+            &sanitizedRequest, vf_curve_global_gpu_offset_supported(),
+            legacyRequestScope == DESIRED_SCOPE_LEGACY &&
+                sanitizedRequest.applicationScope == DESIRED_SCOPE_REPLACE_PROFILE)) {
+        debug_log("service apply: baseline reset puts the owned GPU offset back (%d MHz excludeLow=%d)\n",
+            sanitizedRequest.gpuOffsetMHz, sanitizedRequest.gpuOffsetExcludeLowCount);
+    }
     desired = &sanitizedRequest;
+    // Without a reset the apply only writes an offset that differs from the
+    // current one, so "current" has to be what the GPU has now. After a suspend,
+    // a driver restart or another program the last reading is not that.
+    if ((desired->hasGpuOffset && !desired->resetOcBeforeApply) || unverifiedBefore) {
+        const int lastReadingKHz = g_app.gpuClockOffsetkHz;
+        char readDetail[128] = {};
+        nvml_read_clock_offsets(readDetail, sizeof(readDetail));
+        nvapi_read_pstates();
+        const bool offsetsRead = nvapi_read_offsets();
+        detect_clock_offsets(g_app.readback.memOffset);
+        if (nvapi_read_curve()) rebuild_visible_map();
+        if (lastReadingKHz != g_app.gpuClockOffsetkHz)
+            debug_log("service apply: GPU offset reading was out of date (%d -> %d kHz, vfRead=%d)\n",
+                lastReadingKHz, g_app.gpuClockOffsetkHz, offsetsRead ? 1 : 0);
+    }
     ServiceScopedApplyPlan scopedPlan{};
     if (desired->applicationScope != DESIRED_SCOPE_LEGACY) {
-        const bool curveWork = service_scoped_graphics_work(
-            g_serviceHasActiveDesired ? &g_serviceActiveDesired : nullptr,
+        const bool curveWork = service_scoped_graphics_work(basis,
             *desired, vf_curve_global_gpu_offset_supported());
         if (curveWork && (!nvapi_read_curve() || !nvapi_read_offsets())) {
             set_message(result, resultSize, "Fresh VF controls are required for scoped Apply");
@@ -109,9 +136,12 @@ static bool service_apply_desired_settings(const DesiredSettings* desired, bool 
         }
         if (curveWork) vf_floor_binding_update(&g_app.vfFloorBinding,
             g_app.curve, g_app.freqOffsets, VF_NUM_POINTS, 0);
-        if (!service_build_scoped_apply_plan(g_serviceHasActiveDesired ? &g_serviceActiveDesired : nullptr,
+        if (!service_build_scoped_apply_plan(basis,
                 *desired, g_app.curve, g_app.vfFloorBinding.floor,
-                vf_curve_global_gpu_offset_supported(), &scopedPlan, result, resultSize)) return false;
+                vf_curve_global_gpu_offset_supported(), &scopedPlan, result, resultSize)) {
+            g_app.lastApplyRefusedAsImpossible = true;
+            return false;
+        }
         if (scopedPlan.hardware.memOffsetPrecise) {
             nvml_read_clock_offsets(result, resultSize);
             if (!g_app.readback.memOffset || !service_bind_scoped_memory_surface(
@@ -137,6 +167,27 @@ static bool service_apply_desired_settings(const DesiredSettings* desired, bool 
         set_last_apply_phase("service apply: ownership handback failed");
         return false;
     }
+    // The owned settings below follow the request itself; only the write differs.
+    const DesiredSettings* hardwareRequest = desired;
+    DesiredSettings legacyHardware = {};
+    bool releasedPoints[VF_NUM_POINTS] = {};
+    int released = 0;
+    bool curveDoubtSettled = desired->resetOcBeforeApply != 0;
+    if ((g_serviceCurveInDoubt || (g_serviceHasActiveDesired && desired->applicationScope == DESIRED_SCOPE_LEGACY)) &&
+        !desired->resetOcBeforeApply && desired_updates_curve_or_gpu_offset_state(desired) &&
+        nvapi_read_curve() && nvapi_read_offsets()) {
+        vf_floor_binding_update(&g_app.vfFloorBinding, g_app.curve, g_app.freqOffsets, VF_NUM_POINTS, 0);
+        legacyHardware = *desired;
+        released = service_release_dropped_points(
+            g_serviceHasActiveDesired ? &g_serviceActiveDesired : nullptr, *desired, !replaceActiveIntent,
+            g_app.curve, g_app.vfFloorBinding.floor, vf_curve_global_gpu_offset_supported(), &legacyHardware,
+            g_serviceCurveInDoubt ? g_app.freqOffsets : nullptr, g_app.vfMask, releasedPoints);
+        curveDoubtSettled |= service_request_names_every_point(*desired);
+        if (released) {
+            debug_log("service apply: %d own curve point(s) the request leaves out are released on the GPU\n", released);
+            hardwareRequest = &legacyHardware;
+        }
+    }
     int requestedCurvePoints = 0;
     if (desired) {
         for (int ci = 0; ci < VF_NUM_POINTS; ci++) {
@@ -155,13 +206,32 @@ static bool service_apply_desired_settings(const DesiredSettings* desired, bool 
         requestedCurvePoints);
     set_last_apply_phase("service apply: apply desired settings");
     bool hardwareWriteAttempted = false;
+    g_app.fanMutationAttempted = false;
+    g_app.lastRollbackFanHandbackAutoVerified = false;
+    g_app.lastRollbackFanHandbackIncomplete = false;
+    g_app.lastRollbackFanHandbackOutcome = 0;
+    g_app.lastRollbackFanHandbackSummary[0] = 0;
     gc_u32 backendSeverity = (gc_u32)SERVICE_OUTCOME_SEVERITY_ERROR;
     const bool outgoingOwnedFlatten = g_serviceHasActiveDesired &&
         g_serviceActiveDesired.hasLock && g_serviceActiveDesired.lockMode == LOCK_MODE_FLATTEN;
-    bool ok = apply_desired_settings_service(desired, interactive,
+    const bool outgoingOwnedLock = g_serviceHasActiveDesired &&
+        g_serviceActiveDesired.hasLock &&
+        (g_serviceActiveDesired.lockMode == LOCK_MODE_FLATTEN ||
+         g_serviceActiveDesired.lockMode == LOCK_MODE_HARD);
+    const int outgoingOwnedFlattenCi = outgoingOwnedLock ? g_serviceActiveDesired.lockCi : -1;
+    bool ok = apply_desired_settings_service(hardwareRequest, interactive,
         result, resultSize, &hardwareWriteAttempted, &backendSeverity,
-        scopedPlan.releasesCurveCeiling, outgoingOwnedFlatten);
+        scopedPlan.releasesCurveCeiling, outgoingOwnedFlatten, outgoingOwnedFlattenCi,
+        released > 0 ? releasedPoints : nullptr);
     if (writeAttemptedOut) *writeAttemptedOut = hardwareWriteAttempted;
+    if (!ok) g_serviceCurveInDoubt |= hardwareWriteAttempted;
+    else if (g_serviceCurveInDoubt) {
+        // Only settings that say something about every point end it; memory, power or
+        // the fan leave the curve as unknown as it was.
+        g_serviceCurveInDoubt = !curveDoubtSettled;
+        debug_log("service apply: curve offsets left by a failed Apply are %s\n",
+            curveDoubtSettled ? "accounted for" : "still unknown; this request did not cover the curve");
+    }
     if (outcomeSeverityOut) *outcomeSeverityOut = backendSeverity;
     if (ok) {
         set_last_apply_phase("service apply: capture authoritative state");
@@ -234,6 +304,7 @@ static bool service_apply_desired_settings(const DesiredSettings* desired, bool 
             mergedActiveDesired.videoClkOffsetKhz = 0;
         }
         mergedActiveDesired.resetOcBeforeApply = false;
+        if (fanHoldKept) fan_intent_hold_emergency(&mergedActiveDesired, FAN_RUNTIME_EMERGENCY_PERCENT);
         GpuAdapterInfo nextActiveGpu = {};
         if (g_app.selectedGpu.valid) {
             nextActiveGpu = g_app.selectedGpu;
@@ -248,18 +319,24 @@ static bool service_apply_desired_settings(const DesiredSettings* desired, bool 
         g_serviceActiveDesired = mergedActiveDesired;
         g_serviceActiveDesiredGpu = nextActiveGpu;
         g_serviceHasActiveDesired = nextHasActiveDesired;
+        const bool lockMarkersRestored = service_restore_owned_lock_markers(&g_app, mergedActiveDesired);
         LeaveCriticalSection(&g_appLock);
+        if (lockMarkersRestored)
+            debug_log("service apply: lock markers name the retained lock again ci=%d mhz=%u mode=%d\n",
+                mergedActiveDesired.lockCi, mergedActiveDesired.lockMHz, (int)mergedActiveDesired.lockMode);
         if (!nextHasActiveDesired && !service_ownership_marker_clear("scoped intent fully released")) {
             set_message(result, resultSize, "Settings were released, but the ownership record could not be retired");
             if (outcomeSeverityOut) *outcomeSeverityOut = SERVICE_OUTCOME_SEVERITY_ERROR;
             return false;
         }
+        service_settle_unverified_after_apply(unverifiedBefore, *desired, result, resultSize);
         InterlockedExchange(&g_serviceReapplyInProgress, 0);
         service_clear_restart_reapply_snapshot();
         // The runtime must now drive exactly what the published intent owns
         // (main_service_fan_intent.cpp); a divergence is repaired and reported.
+        // A held fan has no runtime: its duty was written once, by the handback.
         char fanInvariantNote[384] = {};
-        const ServiceFanIntentEnforcement fanInvariant =
+        const ServiceFanIntentEnforcement fanInvariant = fanHoldKept ? SERVICE_FAN_INTENT_HELD :
             service_enforce_fan_runtime_matches_intent("apply", fanInvariantNote,
                 sizeof(fanInvariantNote));
         if (fanInvariant != SERVICE_FAN_INTENT_HELD) {
@@ -275,7 +352,9 @@ static bool service_apply_desired_settings(const DesiredSettings* desired, bool 
         // A successful Apply that wrote the fan re-established it on purpose:
         // a previous runtime handback is history unless post-Apply invariant
         // repair failed (main_service_fan_fault.cpp).
-        if (fan_fault_should_clear_after_apply(desired && desired->hasFan,
+        if (fanHoldKept) {
+            debug_log("fan fault: hold kept; this Apply did not choose a fan setting\n");
+        } else if (fan_fault_should_clear_after_apply(desired && desired->hasFan,
                 fanInvariant == SERVICE_FAN_INTENT_REPAIR_FAILED)) {
             if (standbyStashReplay) {
                 service_fan_fault_clear("the standby restore's fan stash replay", false);
@@ -572,6 +651,14 @@ static bool service_reset_all(char* result, size_t resultSize,
                 recovery.restrictionReleased = true;
                 g_app.transitionClockCapActive = false;
                 debug_log("service_reset_all: resetGpuLockedClocks ok\n");
+            } else if (r == NVML_ERROR_NOT_SUPPORTED && apply_clock_control_proven_absent(true,
+                           g_app.transitionClockCapActive,
+                           g_app.lockMode == LOCK_MODE_HARD || g_app.appliedLockMode == LOCK_MODE_HARD)) {
+                // The driver has no such control, so a flat curve is all that
+                // could have been applied, and the curve reset undid it.
+                recovery.restrictionReleased = true;
+                debug_log("service_reset_all: resetGpuLockedClocks not supported by this GPU;"
+                          " lockMode=%s needs no release\n", lock_mode_name(g_app.lockMode));
             } else if (restrictionMayExist) {
                 // Green Curve believes a restriction was active, so a refused
                 // release is a real failure of this Reset, not a no-op on a
@@ -671,6 +758,8 @@ static bool service_reset_all(char* result, size_t resultSize,
     }
     // (active-desired intent was cleared above, before refresh_global_state, so the
     // post-reset lock/fan derivation and control-state snapshot reflect true stock)
+    // A Reset that failed half way leaves offsets behind that no setting names.
+    g_serviceCurveInDoubt = failCount != 0;
     if (failCount == 0) {
         g_app.appliedGpuOffsetMHz = 0;
         g_app.appliedGpuOffsetExcludeLowCount = 0;

@@ -35,6 +35,7 @@
 #include <climits>
 
 #include "curve_point_offset_policy.h"
+#include "curve_point_verify_policy.h"
 #include "vf_offset_range_policy.h"
 
 // Upper bound on correction passes.  The budget and the fixed-point exit
@@ -105,6 +106,13 @@ static inline int apply_correction_required_delta_khz(const ApplyCorrectionReadb
     return (int)delta;
 }
 
+// Whether verification accepts the point as it is.
+static inline bool apply_correction_point_settled(const ApplyCorrectionRequest& q,
+        const ApplyCorrectionReadback& rb, int ci, unsigned int targetMHz) {
+    return curve_point_absolute_target_verified_over(
+        [&](int i) { return rb.freqKHz[i]; }, ci, q.pointCount, targetMHz);
+}
+
 struct ApplyCorrectionPlan {
     bool haveCorrections;
     int tailFloorCount;
@@ -114,6 +122,7 @@ struct ApplyCorrectionPlan {
     int firstClampedResultKHz;
     int offsetIntentCount;     // non-tail points held at their requested offset
     int absoluteCount;         // non-tail points steered to a typed MHz
+    int settledCount;          // of those, points that are where they belong already
 };
 
 // Offsets for one correction pass.  Every offset is recomputed ABSOLUTELY from
@@ -163,6 +172,13 @@ static inline ApplyCorrectionPlan apply_correction_plan_pass(
             if (diff > INT_MAX) diff = INT_MAX;
             if (diff < INT_MIN) diff = INT_MIN;
             offsetsOut[ci] = clamp(ci, (int)diff);
+            // The readback is rounded to a clock step, so the base behind it is known
+            // to one step only.  Aiming again at a point verification accepts moves it
+            // by that error, and with many points one of them is off after every pass.
+            if (!want.fromGpuOffset && apply_correction_point_settled(q, rb, ci, targetMHz)) {
+                offsetsOut[ci] = rb.programmedOffsetKHz[ci];
+                plan.settledCount++;
+            }
         } else if (isTail && ci != q.lockCi) {
             offsetsOut[ci] = floorKHz;
             plan.tailFloorCount++;

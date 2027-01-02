@@ -192,6 +192,24 @@ if (!service_route_admits(request, response)) {
                 break;
             }
         }
+        if (!service_control_revision_matches_locked(request, result, sizeof(result))) {
+            response->status = SERVICE_STATUS_STALE_STATE;
+            StringCchCopyA(response->message, ARRAY_COUNT(response->message), result);
+            populate_service_snapshot(&response->snapshot);
+            service_copy_active_state_for_response(response);
+            unlock_service_runtime();
+            break;
+        }
+        service_fan_hold_reconcile_locked("before an Apply", true);
+        if (!service_fan_hold_admit_apply_locked(request, result, sizeof(result))) {
+            response->status = SERVICE_STATUS_ERROR;
+            StringCchCopyA(response->message, ARRAY_COUNT(response->message), result);
+            populate_service_snapshot(&response->snapshot);
+            service_copy_active_state_for_response(response);
+            unlock_service_runtime();
+            break;
+        }
+        const bool fanHoldKept = service_fan_hold_kept_locked(request->desired);
         if (request->expectedControlFingerprint) {
             if (!service_prepare_requested_gpu(request, false, result, sizeof(result)) ||
                 !service_control_preconditions_match_locked(request, result, sizeof(result))) {
@@ -258,6 +276,9 @@ if (!service_route_admits(request, response)) {
                 break;
             }
         }
+        // Cover pre-write GPU preparation, Apply, failed-Apply fan handback,
+        // and post-Apply snapshot reads under the hardware wedge watchdog.
+        ServiceHardwareWorkScope hardwareWork("service apply");
         bool ok = service_prepare_requested_gpu(request, false, result,
             sizeof(result));
         bool hadPreviousIntent = g_serviceHasActiveDesired;
@@ -272,8 +293,9 @@ if (!service_route_admits(request, response)) {
                     request, &profileSource, &profileSlot));
         DesiredSettings hardwareRequest = request->desired;
         if (replaceActiveIntent) {
+            DesiredSettings withoutHeldFan = {};
             service_build_profile_transition_request(
-                hadPreviousIntent ? &g_serviceActiveDesired : nullptr,
+                service_intent_without_held_fan(fanHoldKept, &withoutHeldFan),
                 &request->desired, &hardwareRequest);
         }
         if (ok) {
@@ -311,7 +333,7 @@ if (!service_route_admits(request, response)) {
             result, sizeof(result), &writeAttempted,
             replaceActiveIntent,
             replaceActiveIntent ? &request->desired : nullptr,
-            &applySeverity);
+            &applySeverity, false, fanHoldKept);
         if (!writeAttempted && hadPreviousIntent) {
             service_refresh_selected_gpu_notification_best_effort(
                 &previousRestoreTarget,
@@ -329,28 +351,34 @@ if (!service_route_admits(request, response)) {
             // time proving period. Automatic writes never clear history.
             bool proofRecorded = service_record_oc_apply_stamp();
             if (explicitUserApply && proofRecorded) {
-                // Only a deliberate successful user write with a
-                // durably published fresh proof acknowledges
-                // instability/TDR history.
-                //
-                // The recorded cause goes FIRST, before the lockout can
-                // read NONE: if re-arming then fails and re-latches
-                // below, that lockout is this Apply's, and a snapshot
-                // taken in between must not re-announce the old
-                // automatic failure as if it had just happened.
-                service_auto_apply_failure_clear();
-                bool lockoutCleared =
-                    service_clear_auto_restore_lockout();
-                bool historyCleared =
-                    service_clear_restart_history();
-                if (lockoutCleared && historyCleared) {
-                    EnterCriticalSection(&g_appLock);
-                    g_serviceLifecycleState.lockedOut = false;
-                    LeaveCriticalSection(&g_appLock);
+                if (fanHoldKept) {
+                    // An unrelated Apply kept the emergency fan hold active:
+                    // do not re-arm automatic restoration until the fan hold ends.
+                    debug_log("service APPLY: keeping auto-restore lockout and history while fan emergency hold remains active\n");
                 } else {
-                    service_latch_auto_restore_lockout(
-                        SERVICE_AUTO_RESTORE_LOCKOUT_AUTOMATIC_APPLY_FAILED,
-                        "explicit Apply could not durably re-arm automatic restoration");
+                    // Only a deliberate successful user write with a
+                    // durably published fresh proof acknowledges
+                    // instability/TDR history.
+                    //
+                    // The recorded cause goes FIRST, before the lockout can
+                    // read NONE: if re-arming then fails and re-latches
+                    // below, that lockout is this Apply's, and a snapshot
+                    // taken in between must not re-announce the old
+                    // automatic failure as if it had just happened.
+                    service_auto_apply_failure_clear();
+                    bool lockoutCleared =
+                        service_clear_auto_restore_lockout();
+                    bool historyCleared =
+                        service_clear_restart_history();
+                    if (lockoutCleared && historyCleared) {
+                        EnterCriticalSection(&g_appLock);
+                        g_serviceLifecycleState.lockedOut = false;
+                        LeaveCriticalSection(&g_appLock);
+                    } else {
+                        service_latch_auto_restore_lockout(
+                            SERVICE_AUTO_RESTORE_LOCKOUT_AUTOMATIC_APPLY_FAILED,
+                            "explicit Apply could not durably re-arm automatic restoration");
+                    }
                 }
             }
         } else if (writeAttempted) {
@@ -362,10 +390,13 @@ if (!service_route_admits(request, response)) {
             lockoutEvent.type = SERVICE_LIFECYCLE_EVENT_LOCKOUT;
             service_lifecycle_reduce_locked(&lockoutEvent);
             LeaveCriticalSection(&g_appLock);
+            const bool keepEmergencyFan = service_release_owned_fan_on_write_failure(
+                explicitUserApply ? "explicit apply failure" : "automatic apply failure");
             service_disable_automatic_restore(SERVICE_AUTO_RESTORE_LOCKOUT_AUTOMATIC_APPLY_FAILED,
                 explicitUserApply
                     ? "explicit apply hardware write did not complete"
-                    : "automatic apply hardware write did not complete");
+                    : "automatic apply hardware write did not complete",
+                false, keepEmergencyFan);
         }
         response->status = ok ? SERVICE_STATUS_OK : SERVICE_STATUS_ERROR;
         // Only a real apply can report a partial verify; every
@@ -454,6 +485,9 @@ if (!service_route_admits(request, response)) {
             unlock_service_runtime();
             break;
         }
+        // Cover pre-write GPU preparation, Reset, and post-Reset snapshot reads
+        // under the hardware wedge watchdog.
+        ServiceHardwareWorkScope hardwareWork("service reset");
         bool ok = service_prepare_requested_gpu(request, true, result,
             sizeof(result));
         if (ok) {
@@ -506,10 +540,14 @@ if (!service_route_admits(request, response)) {
             lockoutEvent.type = SERVICE_LIFECYCLE_EVENT_LOCKOUT;
             service_lifecycle_reduce_locked(&lockoutEvent);
             LeaveCriticalSection(&g_appLock);
+            const bool keepRunningFan =
+                g_app.fanCurveRuntimeActive || g_app.fanFixedRuntimeActive;
+            const bool keepEmergencyOwnership =
+                !keepRunningFan && service_owned_fan_is_non_auto();
             service_disable_automatic_restore(
                 SERVICE_AUTO_RESTORE_LOCKOUT_AUTOMATIC_APPLY_FAILED,
                 "explicit Reset hardware write did not complete",
-                g_app.fanCurveRuntimeActive || g_app.fanFixedRuntimeActive);
+                keepRunningFan, keepEmergencyOwnership);
         }
         response->status = ok ? SERVICE_STATUS_OK : SERVICE_STATUS_ERROR;
         StringCchCopyA(response->message, ARRAY_COUNT(response->message), result);

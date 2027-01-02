@@ -28,9 +28,10 @@ static void apply_power_settings(const DesiredSettings* desired, bool powerTarge
                   " (before the curve write), no second write\n",
             desired->powerLimitPct);
     } else if (desired->hasPowerLimit) {
+        (void)nvml_read_power_limit();
         int currentPowerPct = g_app.powerLimitPct;
         const bool forcePowerWrite = g_app.powerLimitWriteUncertain;
-        if (forcePowerWrite || desired->powerLimitPct != currentPowerPct) {
+        if (forcePowerWrite || !g_app.readback.powerLimit || desired->powerLimitPct != currentPowerPct) {
             if (desired->powerLimitPct != clamp_power_limit_pct(desired->powerLimitPct)) {
                 append_failure("Power limit %d%% outside safe range %d..%d%%", desired->powerLimitPct, POWER_LIMIT_MIN_PCT, POWER_LIMIT_MAX_PCT);
                 failCount++;

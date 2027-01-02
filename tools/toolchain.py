@@ -562,6 +562,8 @@ def unpinned_actions(workflow_paths):
                 if not stripped.startswith(("uses:", "- uses:")):
                     continue
                 ref = stripped.split("uses:", 1)[1].split("#", 1)[0].strip()
+                if ref.startswith("./"):
+                    continue  # this repository's own action, from the same commit
                 if "@" not in ref:
                     problems.append(f"{os.path.basename(path)}:{number}: {ref} has no ref")
                     continue

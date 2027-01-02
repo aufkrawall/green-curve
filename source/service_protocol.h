@@ -93,21 +93,11 @@ enum {
     // v41 appends ServiceVfTailFloor (the measured flatten-tail depth).
     // v42 gives targetGpu one routing meaning for every command (service_gpu_route.h)
     // and appends each adapter's UUID and summary to ServiceSnapshot.
-    SERVICE_PROTOCOL_VERSION = 42,
+    // v43: fan recovery mark (fan_recovery_policy.h), control revision.
+    SERVICE_PROTOCOL_VERSION = 43,
 };
 
-// ServiceRequest.flags bits. Bit 0 = interactive apply; on a state read it
-// permits one explicit retry of an unavailable GPU backend. Bit 30 marks an
-// "apply shared slot N" request (N in bits 8..15): under the shared-only policy
-// the service ignores the client-supplied settings and applies its OWN copy of
-// shared bank slot N, so a restricted user cannot smuggle custom OC.
-#define SERVICE_REQUEST_FLAG_INTERACTIVE        0x00000001u
-// Narrowly scoped Linux Reset flag: verify and release only the non-VF
-// controls owned by a settled ACTIVE journal on a GPU without VF topology.
-#define SERVICE_REQUEST_FLAG_RESET_OWNED_ONLY   0x00000002u
-#define SERVICE_REQUEST_FLAG_SHARED_SLOT        0x40000000u
-#define SERVICE_REQUEST_SHARED_SLOT_SHIFT  8
-#define SERVICE_REQUEST_SHARED_SLOT_MASK   0xFFu
+#include "service_request_flags.h"
 
 enum ServiceCommand {
     SERVICE_CMD_NONE = 0,
@@ -258,7 +248,7 @@ enum ServiceLifecycleResult {
     SERVICE_LIFECYCLE_RESULT_TRANSIENT_NOT_READY = 5,
     SERVICE_LIFECYCLE_RESULT_SUPERSEDED = 6,
     SERVICE_LIFECYCLE_RESULT_CANCELLED_LOGOFF = 7,
-    SERVICE_LIFECYCLE_RESULT_FAILED = 8,
+    SERVICE_LIFECYCLE_RESULT_FAILED = 8, SERVICE_LIFECYCLE_RESULT_NOT_POSSIBLE = 9, // 9: refused before any write; retained
 };
 
 enum ServiceAutoRestoreLockoutReason {
@@ -686,7 +676,9 @@ struct ServiceRequest {
     char path[GC_REQUEST_PATH_MAX];
     gc_u32 captureDomains; // Getter-only command; zero for every other verb.
     gc_u64 expectedControlFingerprint; // Opaque service capture.revision, not the portable physical fingerprint.
-    gc_u32 expectedControlDomains;
+    gc_u32 expectedControlDomains, expectedFanFaultSerial; // latter: the failure a FAN_RECOVERY choice answers
+    // controlRevision the edit was based on; nonzero: refused once that changed.
+    gc_u64 expectedControlRevision;
 };
 
 // Static field-offset assertions: these catch accidental ABI breaks when
@@ -711,7 +703,7 @@ static_assert(sizeof(DesiredSettings) == 4488,
               "SERVICE_ACTIVE_DESIRED_VERSION (see desired_settings_schema.h)");
 static_assert(sizeof(ServiceSnapshot) == 4936,
               "ServiceSnapshot changed without an IPC protocol-version bump");
-static_assert(sizeof(ServiceRequest) == 5096,
+static_assert(sizeof(ServiceRequest) == 5104,
               "ServiceRequest changed without an IPC protocol-version bump");
 
 #include "service_protocol_wire_validation.h"
@@ -743,6 +735,9 @@ struct ServiceStateEnvelope {
     gc_u32 startupPolicySlot;
     gc_bool8 activeDesiredValid;
     gc_bool8 reservedBool[7];
+    gc_u64 controlRevision;  // of the owned intent and its recovery state; 0 = none published
+    // SERVICE_MUTATION_DOMAIN_* of `desired` nobody confirmed on the GPU.
+    gc_u32 unverifiedDomains, reservedEnvelope;
 };
 
 struct ServiceResponse {
@@ -782,7 +777,7 @@ struct ServiceResponse {
     char message[512];
     HardwareCaptureObservation capture;
 };
-static_assert(sizeof(ServiceResponse) == 20064,
+static_assert(sizeof(ServiceResponse) == 20080,
               "ServiceResponse changed without an IPC protocol-version bump");
 
 static_assert(offsetof(ServiceResponse, magic) == 0, "ServiceResponse.magic must be at offset 0");

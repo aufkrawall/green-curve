@@ -35,6 +35,8 @@ import linux_packages_tests  # ditto; Arch/Debian/Fedora/openSUSE package fixtur
 import build_state  # ditto; owns the Windows resource scripts
 import pe_verify  # ditto; owns the PE checksum / VERSIONINFO identity helpers
 import pe_layout  # ditto; owns the post-link .buildid debug-layout normalization
+import sim_build  # ditto; owns the simulation build command
+import sim_gates  # ditto; owns headless simulation roster/oracle/wiring gates
 import wiki_public_gates  # ditto; owns the public-wiki / agent-instruction tracking rules
 
 # Fuzz targets built from tests/fuzz_main.cpp.  The key is the GC_FUZZ_TARGET
@@ -51,6 +53,7 @@ FUZZ_TARGETS = {
     "service_response": 7,
     "installer_archive": 8,
     "profile_codec": 9,
+    "stateful_sim": 10,
 }
 
 # Targets that build on a native Linux host.  The one omission is not an
@@ -73,7 +76,8 @@ FUZZ_TARGETS = {
 # reason update_manifest does.
 FUZZ_LINUX_TARGETS = frozenset({"service_request", "vf_snapshot", "wire_prefix",
                                 "config_strings", "update_manifest",
-                                "service_response", "installer_archive", "profile_codec"})
+                                "service_response", "installer_archive", "profile_codec",
+                                "stateful_sim"})
 
 # Extra translation units a Linux fuzz target needs, keyed by target name.  Most
 # resolve entirely inside the harness and its headers; an empty/absent entry
@@ -91,6 +95,7 @@ FUZZ_LINUX_TARGETS = frozenset({"service_request", "vf_snapshot", "wire_prefix",
 # so every entry is proven on every host instead of only in Linux CI.
 FUZZ_LINUX_EXTRA_SOURCES = {
     "profile_codec": ("fan_curve.cpp", "config_text_utils.cpp"),
+    "stateful_sim": ("fan_curve.cpp", "config_text_utils.cpp", "vf_backends.cpp"),
     "service_request": ("fan_curve.cpp", "config_text_utils.cpp"),
     # Same dependency as service_request, and for the same reason: the response
     # validator reaches validate_desired_settings_for_ipc(), which calls the
@@ -136,6 +141,9 @@ LINUX_FIXTURES = (
     ("linux_crash_report_regression", "crash report"),
     ("linux_gpu_selection_store_regression", "GPU selection store"),
     ("linux_daemon_state_regression", "daemon recovery state"),
+    ("linux_full_sim_fixture", "integrated Linux headless simulation"),
+    ("linux_tui_session_sim_fixture", "Linux TUI, socket and daemon session simulation"),
+    ("integrated_sim_fuzz", "integrated Linux production-path fuzz replay"),
 )
 LINUX_FIXTURE_EXTRA_SOURCES = {
     "linux_transport_regression": ("fan_curve.cpp", "config_text_utils.cpp"),
@@ -147,6 +155,22 @@ LINUX_FIXTURE_EXTRA_SOURCES = {
         "linux_gpu_target_config.cpp", "linux_port.cpp",
         "linux_port_profiles.cpp", "linux_profile_output.cpp", "linux_startup_sync.cpp",
         "config_text_utils.cpp", "fan_curve.cpp"),
+    "linux_full_sim_fixture": (
+        "fan_curve.cpp", "config_text_utils.cpp", "app_shared.cpp",
+        "vf_backends.cpp", "platform_posix.cpp"),
+    # The production editor itself; "tests/" names a unit outside source/.
+    "linux_tui_session_sim_fixture": (
+        "fan_curve.cpp", "config_text_utils.cpp", "app_shared.cpp",
+        "vf_backends.cpp", "platform_posix.cpp", "linux_port.cpp",
+        "linux_port_profiles.cpp", "linux_gpu_target_config.cpp",
+        "linux_profile_output.cpp", "linux_live_output.cpp",
+        "linux_startup_sync.cpp", "linux_tui_actions.cpp",
+        "linux_tui_render.cpp", "linux_tui_layout.cpp",
+        "linux_tui_layout_vf.cpp", "linux_tui_layout_fan_profiles.cpp",
+        "tests/linux_tui_client_tu.cpp"),
+    "integrated_sim_fuzz": (
+        "fan_curve.cpp", "config_text_utils.cpp", "app_shared.cpp",
+        "vf_backends.cpp", "platform_posix.cpp"),
 }
 
 # Translation units every Win32 fuzz target links.  Hoisted out of the command
@@ -311,7 +335,8 @@ def _linux_fixture_link_units(ctx, stem, label):
               f"add one (an empty tuple means 'link nothing extra') so its link "
               f"line stays declared, not implied")
         sys.exit(1)
-    extra_sources = [os.path.join(ctx.SOURCE_DIR, name)
+    extra_sources = [os.path.join(ctx.SCRIPT_DIR if name.startswith("tests/")
+                                  else ctx.SOURCE_DIR, name)
                      for name in LINUX_FIXTURE_EXTRA_SOURCES[stem]]
     for extra in extra_sources:
         if not os.path.exists(extra):
@@ -353,6 +378,7 @@ def run_linux_fixtures(ctx, tmp_dir, extra_flags, test_env):
             "-o", fixture_exe,
             fixture_source,
             *extra_sources,
+            "-lpthread", "-ldl",
         ])
         if native and extra_flags:
             cmd.extend(extra_flags)
@@ -515,6 +541,89 @@ def run_windows_pipe_fixture(ctx, tmp_dir, extra_flags):
         sys.exit(result.returncode)
     import windows_loader_tests
     windows_loader_tests.run(ctx, tmp_dir)
+    run_windows_full_sim_fixture(ctx, tmp_dir, extra_flags)
+
+
+def run_windows_full_sim_fixture(ctx, tmp_dir, extra_flags):
+    """Build and run the integrated Windows service headless simulation fixture.
+
+    Executes the real GREEN_CURVE_SERVICE_BINARY against VirtualOsWorld,
+    virtualized HKLM registry, virtualized multi-user sessions, and
+    LockOrderOracle across all GPU generations, thermal/fan closed loops,
+    hot/cold boots, standby/Fast Startup/crash handback, fresh driver install
+    and upgrades, multi-GPU isolation, multi-user privilege boundaries, and a
+    40-seed stateful random walk.
+    """
+    if sys.platform != "win32":
+        return
+    tests_dir = os.path.join(ctx.SCRIPT_DIR, "tests")
+    fixture_source = os.path.join(tests_dir, "windows_full_sim_fixture.cpp")
+    fixture_exe = os.path.join(tmp_dir, "windows_full_sim_fixture.exe")
+    service_sources = [os.path.join(ctx.SOURCE_DIR, name) for name in sim_build.WINDOWS_SOURCES]
+    service_libs = sim_build.WINDOWS_LIBS
+    cmd = [
+        ctx.LLVM_MINGW_CLANG, "-std=c++17", "-O1", "-DNDEBUG",
+        "-DGREEN_CURVE_SERVICE_BINARY=1",
+        f'-DAPP_VERSION="{ctx.APP_VERSION}"',
+        f"-DAPP_BUILD_NUMBER={ctx.APP_BUILD_NUMBER}",
+        "-fno-exceptions", "-fno-rtti",
+        "-Wall", "-Wextra", "-Wno-unused-function", "-Wno-unused-parameter",
+        "-Werror",
+        f"-I{ctx.SOURCE_DIR}", f"-I{tests_dir}",
+        "-o", fixture_exe,
+        fixture_source,
+        *service_sources,
+        *service_libs,
+    ]
+    if extra_flags:
+        cmd.extend(extra_flags)
+    print("Compiling Windows integrated service simulation tests")
+    result = subprocess.run(cmd, cwd=ctx.SCRIPT_DIR)
+    if result.returncode != 0:
+        print("Windows integrated service simulation compilation FAILED")
+        sys.exit(result.returncode)
+    env = os.environ.copy()
+    env["PATH"] = os.path.dirname(ctx.LLVM_MINGW_CLANG) + os.pathsep + env.get("PATH", "")
+    print("Running Windows integrated service simulation tests")
+    sys.stdout.flush()
+    failed = sim_build.run_side_by_side(fixture_exe, [[part] for part in sim_build.WINDOWS_SUITE_PARTS],
+                                        ctx.SCRIPT_DIR, env)
+    if failed != 0:
+        print(f"Windows integrated service simulation FAILED ({failed})")
+        sys.exit(failed)
+    # Reuse the exact same pinned service source list & flags for integrated
+    # production-path fuzz replay so every PR executes the corpus automatically.
+    fuzz_exe = os.path.join(tmp_dir, "integrated_sim_fuzz.exe")
+    fuzz_cmd = [
+        ctx.LLVM_MINGW_CLANG, "-std=c++17", "-O1", "-DNDEBUG",
+        "-DGREEN_CURVE_SERVICE_BINARY=1",
+        f'-DAPP_VERSION="{ctx.APP_VERSION}"',
+        f"-DAPP_BUILD_NUMBER={ctx.APP_BUILD_NUMBER}",
+        "-fno-exceptions", "-fno-rtti",
+        "-Wall", "-Wextra", "-Wno-unused-function", "-Wno-unused-parameter",
+        "-Werror",
+        f"-I{ctx.SOURCE_DIR}", f"-I{tests_dir}",
+        "-o", fuzz_exe,
+        os.path.join(tests_dir, "integrated_sim_fuzz.cpp"),
+        *service_sources,
+        *service_libs,
+    ]
+    if extra_flags:
+        fuzz_cmd.extend(extra_flags)
+    print("Compiling Windows integrated production-path fuzz replay")
+    c_fuzz = subprocess.run(fuzz_cmd, cwd=ctx.SCRIPT_DIR)
+    if c_fuzz.returncode != 0:
+        print("Windows integrated production-path fuzz compilation FAILED")
+        sys.exit(c_fuzz.returncode)
+    print("Running Windows integrated production-path fuzz replay")
+    r_fuzz = subprocess.run([fuzz_exe], cwd=ctx.SCRIPT_DIR, env=env)
+    if r_fuzz.returncode != 0:
+        print(f"Windows integrated production-path fuzz replay FAILED ({r_fuzz.returncode})")
+        sys.exit(r_fuzz.returncode)
+    # windows_gui_session_sim_fixture.cpp + windows_gui_client_process.cpp
+    import windows_gui_sim
+    if windows_gui_sim.run_fixture(ctx, tmp_dir, env, extra_flags) != 0:
+        sys.exit(1)
 
 
 def run_profile_commands_fixture(ctx, built_exe, os_name, arch):
@@ -935,15 +1044,39 @@ def _workflow_runner_errors(path, text):
     return errors
 
 
+def _campaign_workflow_errors(path, text):
+    """The scheduled campaign runs unattended: bounded, and never an unchecked compiler.
+
+    --fetch-toolchain only downloads archives; a job that relies on it finds no
+    compiler on a cold cache and runs whatever the cache holds on a warm one.
+    The composite action unpacks and verifies.
+    """
+    errors = []
+    for job in re.split(r"(?m)^  (?=[\w-]+:\n)", text.split("\njobs:\n", 1)[-1])[1:]:
+        name = job.split(":", 1)[0]
+        if "    timeout-minutes: " not in job:
+            errors.append(f"{path}: job {name} has no timeout-minutes")
+        if job.count("actions/checkout@") != job.count("persist-credentials: false"):
+            errors.append(f"{path}: job {name} keeps the checkout token")
+        if "runs-on: windows" in job and "uses: ./.github/actions/windows-toolchain\n" not in job:
+            errors.append(f"{path}: job {name} does not provision a verified toolchain")
+    for forbidden in ("--fetch-toolchain", "actions/cache@"):
+        if forbidden in text:
+            errors.append(f"{path}: {forbidden} does not provide a verified compiler")
+    return errors
+
+
 def check_workflow_structure(ctx):
     """Keep the security/test merge workflows loadable."""
     all_errors = []
-    for name in ("ci.yml", "release.yml", "freshness.yml"):
+    for name in ("ci.yml", "release.yml", "freshness.yml", "sim-extended.yml"):
         path = os.path.join(ctx.SCRIPT_DIR, ".github", "workflows", name)
         with open(path, "r", encoding="utf-8") as handle:
             workflow_text = handle.read()
         all_errors.extend(_workflow_structure_errors(path, workflow_text))
         all_errors.extend(_workflow_runner_errors(path, workflow_text))
+        if name == "sim-extended.yml":
+            all_errors.extend(_campaign_workflow_errors(path, workflow_text))
     # The freshness reminder: a daily, read-only, secret-free check whose
     # failure is the maintainer's prompt to renew (tools/freshness_watch.py).
     freshness_path = os.path.join(ctx.SCRIPT_DIR, ".github", "workflows", "freshness.yml")
@@ -2306,6 +2439,7 @@ def check_fuzz_harness_in_sync(ctx, require_text, forbid_text):
                  "shared fan-curve text uses the per-platform degree sign")
     forbid_text(fan_curve_cpp, "\\xB0\"",
                 "a hardcoded 0xB0 is invalid UTF-8 in the Linux TUI")
+    sim_gates.check_all(ctx, require_text, forbid_text)
 
 
 # Prebuilt llvm-mingw runtime archives (libc++, libc++abi with its bundled

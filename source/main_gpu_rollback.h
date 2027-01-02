@@ -68,21 +68,36 @@ static ApplyRecoveryResult rollback_to_safe_defaults() {
             recovery.power.verified ? 1 : 0,
             g_app.powerLimitWriteUncertain ? 1 : 0);
     }
-    // Stop fan runtime and return to driver auto.
-    stop_fan_curve_runtime();
-    if (app_is_service_process() && g_serviceFanThread) {
-        stop_service_fan_runtime_thread();
-    }
-    if (!g_app.fanIsAuto || g_app.activeFanMode != FAN_MODE_AUTO) {
-        char fanDetail[128] = {};
-        if (nvml_set_fan_auto(fanDetail, sizeof(fanDetail))) {
+    // Return manual fans to driver Auto (or per-fan emergency duty) before
+    // retiring the runtime worker so one failing fan cannot strand others.
+    // Check fanMutationAttempted too so a first-ever failed manual fan Apply
+    // cannot escape handback/fault publication when activeFanMode reverted.
+    if (!g_app.fanIsAuto || g_app.activeFanMode != FAN_MODE_AUTO || g_app.fanMutationAttempted) {
+        FanEmergencyHandbackReport fanReport = {};
+        char fanDetail[192] = {};
+        if (nvml_emergency_fan_handback(&fanReport, fanDetail, sizeof(fanDetail))) {
             g_app.fanIsAuto = true;
             g_app.activeFanMode = FAN_MODE_AUTO;
             g_app.activeFanFixedPercent = 0;
+            g_app.fanMutationAttempted = false;
+            g_app.lastRollbackFanHandbackAutoVerified = true;
+            g_app.lastRollbackFanHandbackIncomplete = false;
+            g_app.lastRollbackFanHandbackOutcome = 0;
+            g_app.lastRollbackFanHandbackSummary[0] = 0;
         } else {
-            debug_log("rollback: Fan control did not return to driver auto: %s\n",
+            g_app.lastRollbackFanHandbackIncomplete = true;
+            g_app.lastRollbackFanHandbackOutcome = (gc_u8)fanReport.outcome;
+            StringCchCopyA(g_app.lastRollbackFanHandbackSummary,
+                ARRAY_COUNT(g_app.lastRollbackFanHandbackSummary),
+                fanReport.summary[0] ? fanReport.summary : fanDetail);
+            debug_log("rollback: Fan control did not fully return to driver auto (outcome=%s): %s\n",
+                fan_emergency_handback_outcome_name(fanReport.outcome),
                 fanDetail[0] ? fanDetail : "");
         }
+    }
+    stop_fan_curve_runtime();
+    if (app_is_service_process() && g_serviceFanThread) {
+        stop_service_fan_runtime_thread();
     }
     clear_runtime_selective_gpu_offset_request();
     // Also clear in-memory selective offset state so the GUI does not
@@ -125,12 +140,15 @@ static ApplyRecoveryResult rollback_to_safe_defaults() {
     } else if (g_nvml_api.resetGpuLockedClocks) {
         if (nvml_ensure_ready()) {
             nvmlReturn_t r = g_nvml_api.resetGpuLockedClocks(g_app.nvmlDevice);
-            recovery.restrictionReleased = (r == NVML_SUCCESS);
-            if (recovery.restrictionReleased) g_app.transitionClockCapActive = false;
+            // A driver without this control holds no limit, unless one is on record.
+            recovery.restrictionReleased = r == NVML_SUCCESS ||
+                apply_clock_control_proven_absent(r == NVML_ERROR_NOT_SUPPORTED, g_app.transitionClockCapActive,
+                    g_app.lockMode == LOCK_MODE_HARD || g_app.appliedLockMode == LOCK_MODE_HARD);
+            if (r == NVML_SUCCESS) g_app.transitionClockCapActive = false;
             debug_log("rollback: resetGpuLockedClocks (lockMode=%s) → %s\n",
                 lock_mode_name(g_app.lockMode),
                 r == NVML_SUCCESS ? "ok" : nvml_err_name(r));
-            if (r != NVML_SUCCESS) {
+            if (!recovery.restrictionReleased) {
                 // A failed unlock is not benign: it may mean a restriction is
                 // still in force that nothing in the UI accounts for.
                 debug_log("rollback: the locked-clock release FAILED; a clock"

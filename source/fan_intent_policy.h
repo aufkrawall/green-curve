@@ -34,6 +34,15 @@ static inline int fan_runtime_driven_mode(bool curveRuntimeActive,
     return FAN_MODE_AUTO;
 }
 
+// The duty the service's fixed runtime holds, for its own mirror.  Like the
+// mode, a running runtime is the authority: a refresh in the middle of an Apply
+// still sees the OUTGOING intent and would put the old duty back.
+static inline int service_fixed_fan_target(bool fixedRuntimeActive,
+    int runtimePercent, int intentPercent, int livePercent) {
+    if (fixedRuntimeActive && runtimePercent > 0) return runtimePercent;
+    return intentPercent > 0 ? intentPercent : livePercent;
+}
+
 // What the service reports as Green Curve's fan mode: the owned intent when
 // it claims the fan, otherwise whatever the runtime itself is driving.
 static inline int service_reported_fan_intent_mode(bool intentOwnsFan,

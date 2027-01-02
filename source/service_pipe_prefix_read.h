@@ -258,4 +258,54 @@ static bool service_pipe_drain_inbound_message(HANDLE pipe, DWORD timeoutMs,
     return false;
 }
 
+enum ServicePipeCloseWait {
+    SERVICE_PIPE_CLIENT_CLOSED = 0,
+    SERVICE_PIPE_CLIENT_LINGERED = 1,   // still connected when the time was up
+    SERVICE_PIPE_CLIENT_KEPT_SENDING = 2,
+};
+
+// A written response sits in the pipe until the client reads it, and
+// DisconnectNamedPipe() throws unread data away: a client that was scheduled a
+// moment later saw a broken connection and had to call an Apply that had
+// succeeded unknown.  The client closes its end once it has the response, so wait
+// for that within one deadline.  What is still unread of its request is thrown away
+// on the way: seeing it says nothing about the response.
+static ServicePipeCloseWait service_pipe_wait_for_client_close(HANDLE pipe, DWORD timeoutMs,
+    HANDLE stopEvent = nullptr) {
+    enum { CHUNK_BYTES = 1024, MAX_CHUNKS = 16 };  // the largest request fits twice
+    unsigned char scratch[CHUNK_BYTES];
+    const ULONGLONG startMs = GetTickCount64();
+    OVERLAPPED ov = {};
+    ov.hEvent = CreateEventA(nullptr, TRUE, FALSE, nullptr);
+    if (!ov.hEvent) return SERVICE_PIPE_CLIENT_LINGERED;
+    ServicePipeCloseWait result = SERVICE_PIPE_CLIENT_KEPT_SENDING;
+    HANDLE waits[2] = { ov.hEvent, stopEvent };
+    const DWORD waitCount = stopEvent ? 2u : 1u;
+    for (int chunk = 0; chunk < MAX_CHUNKS; ++chunk) {
+        const ULONGLONG spentMs = GetTickCount64() - startMs;
+        const DWORD remainingMs = spentMs >= timeoutMs ? 0 : timeoutMs - (DWORD)spentMs;
+        ResetEvent(ov.hEvent);
+        const BOOL started = ReadFile(pipe, scratch, CHUNK_BYTES, nullptr, &ov);
+        const DWORD startErr = started ? ERROR_SUCCESS : GetLastError();
+        if (!started && startErr != ERROR_IO_PENDING && startErr != ERROR_MORE_DATA) {
+            result = SERVICE_PIPE_CLIENT_CLOSED;
+            break;
+        }
+        DWORD transferred = 0;
+        const DWORD waited = WaitForMultipleObjects(waitCount, waits, FALSE, remainingMs);
+        if (waited != WAIT_OBJECT_0) {
+            CancelIoEx(pipe, &ov);
+            GetOverlappedResult(pipe, &ov, &transferred, TRUE);
+            result = SERVICE_PIPE_CLIENT_LINGERED;
+            break;
+        }
+        if (!GetOverlappedResult(pipe, &ov, &transferred, FALSE) && GetLastError() != ERROR_MORE_DATA) {
+            result = SERVICE_PIPE_CLIENT_CLOSED;
+            break;
+        }
+    }
+    CloseHandle(ov.hEvent);
+    return result;
+}
+
 #endif // GREEN_CURVE_SERVICE_PIPE_PREFIX_READ_H

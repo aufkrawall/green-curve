@@ -389,3 +389,6 @@ Recovery paths for single-owner multi-GPU hosts:
   with exact topology-signature matching) so another GPU can be unblocked across
   restarts without discarding unfinished recovery (`PREPARED`, `UNCERTAIN`,
   `stateUncertain`, or named graphics surfaces) (`15653`, `15831`, `15834`, `15836`).
+- The list of editable VF points belongs to one GPU: Windows drops its cached mask
+  whenever the driver handle changes, or a card with more points would keep the top of its
+  curve unwritten (`22123`, mutation `M93`).

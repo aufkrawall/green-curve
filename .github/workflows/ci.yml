@@ -40,65 +40,89 @@ jobs:
       - name: Scan the complete history for secrets
         run: python3 tools/secret_scan.py
 
+  # Several jobs instead of one: together these checks take about 45 minutes, and
+  # a failure in the first must not hide what the others would have found.
   windows:
     runs-on: windows-2025-vs2026
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
-      - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
-        with:
-          python-version: '3.12.10'
-      # The toolchains are ~190 MB of llvm-mingw plus Zig, redownloaded on every
-      # job otherwise. build.py verifies every binary in the cached release
-      # toolchains against the pinned digests. The separate upstream LLVM
-      # archive is verified before extraction on every run.
-      - name: Cache toolchains
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: |
-            llvm-mingw
-            zig
-            seven-zip
-            build-tmp/ci-msvc-llvm/LLVM-22.1.8-win64.exe
-          key: toolchain-windows-${{ hashFiles('build.py', 'compilers/*/manifest.json', '.github/workflows/ci.yml') }}
-          restore-keys: toolchain-windows-
-      - name: Provision LLVM for the Visual Studio 2026 STL
-        shell: pwsh
-        run: |
-          $archive = 'build-tmp/ci-msvc-llvm/LLVM-22.1.8-win64.exe'
-          if (-not (Test-Path -LiteralPath $archive)) {
-            New-Item -ItemType Directory -Force -Path (Split-Path $archive) | Out-Null
-            curl.exe --fail --location --retry 3 --silent --show-error --output $archive `
-              'https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.8/LLVM-22.1.8-win64.exe'
-            if ($LASTEXITCODE -ne 0) { throw 'LLVM download failed' }
-          }
-          $expected = '16e5709785fef73c854646241c4a92c5cd574318d1b33c63330dd7721903e55c'
-          $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
-          if ($actual -ne $expected) { throw "LLVM archive SHA-256 mismatch: $actual" }
-
-          # Extract the upstream NSIS archive with full 7-Zip from the runner image.
-          $root = Join-Path $env:RUNNER_TEMP 'greencurve-msvc-llvm'
-          $sevenZip = Join-Path $env:ProgramFiles '7-Zip\7z.exe'
-          & $sevenZip x $archive "-o$root" -y 'bin\clang-cl.exe' 'bin\lld-link.exe' 'bin\llvm-pdbutil.exe' 'lib\clang' | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw 'LLVM extraction failed' }
-          "GREENCURVE_MSVC_LLVM_BIN=$(Join-Path $root 'bin')" >> $env:GITHUB_ENV
-      - name: Verify the pinned toolchain
-        run: python build.py --verify-toolchain
-      # Keep these as separate steps: PowerShell otherwise returns only the
-      # final native command's status and can hide a failed test behind a
-      # successful check build. --test already enables UBSan by default.
+          persist-credentials: false
+      - name: Set up the Windows toolchain
+        uses: ./.github/actions/windows-toolchain
+      # --test already enables UBSan by default.  One native command per step:
+      # PowerShell returns only the last one's status.
       - name: Test with UndefinedBehaviorSanitizer
         run: python build.py --test
-      - name: Check-build full target matrix
-        run: python build.py --check --target all
+
+  windows-asan:
+    runs-on: windows-2025-vs2026
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up the Windows toolchain
+        uses: ./.github/actions/windows-toolchain
       - name: Build with AddressSanitizer
         run: python build.py --test --asan
+
+  windows-simulation:
+    runs-on: windows-2025-vs2026
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up the Windows toolchain
+        uses: ./.github/actions/windows-toolchain
+      - name: Simulation comparator and mutation self-tests
+        shell: bash
+        run: |
+          set -eu
+          python tools/sim_differential_compare.py --self-test
+          python tools/sim_mutation_check.py --self-test
+      - name: Run integrated production-path fuzzer corpus (Windows)
+        run: python tools/sim_build.py integrated_sim_fuzz -- --count 64 -- --count 96 --extended -- --wide --count 64
+      - name: Capture Windows differential summary
+        shell: bash
+        run: |
+          set -eu
+          export GC_SIM_DUMP_DIFF=1
+          python tools/sim_build.py windows_full_sim_fixture -- --suites=10-11 > build-tmp/diff_win.txt
+      - name: Upload Windows differential summary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: sim-diff-win
+          path: build-tmp/diff_win.txt
+          if-no-files-found: error
+          retention-days: 1
+      - name: Run fast critical Windows simulation mutations
+        run: python tools/sim_mutation_check.py --platform=win --timeout=300 --only=M12,M28,M29,M33,M34,M44,M49
+
+  windows-analysis:
+    runs-on: windows-2025-vs2026
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up the Windows toolchain
+        uses: ./.github/actions/windows-toolchain
       - name: Static analysis ratchet
         run: python build.py --tidy
       - name: Fuzz untrusted-input boundaries
         run: python build.py --fuzz --fuzz-runs 5000
+
+  windows-packages:
+    runs-on: windows-2025-vs2026
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up the Windows toolchain
+        uses: ./.github/actions/windows-toolchain
+      - name: Check-build full target matrix
+        run: python build.py --check --target all
       - name: Build verified Windows release packages
         run: python build.py --target windows
       - name: Confirm both native Windows compiler variants
@@ -129,6 +153,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Set up Python
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
         with:
@@ -170,6 +195,21 @@ jobs:
       # never ran in CI at all.
       - name: Test
         run: python build.py --test
+      - name: Run integrated production-path fuzzer corpus (Linux)
+        run: python tools/sim_build.py integrated_sim_fuzz -- --count 64 -- --count 512 --extended -- --wide --count 800
+      - name: Race detection between the daemon's threads
+        run: python tools/sim_build.py --sanitize=thread linux_race_fixture
+      - name: Capture Linux differential summary
+        run: GC_SIM_DUMP_DIFF=1 python tools/sim_build.py linux_full_sim_fixture > build-tmp/diff_linux.txt
+      - name: Upload Linux differential summary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: sim-diff-linux
+          path: build-tmp/diff_linux.txt
+          if-no-files-found: error
+          retention-days: 1
+      - name: Run fast critical Linux simulation mutations
+        run: python tools/sim_mutation_check.py --platform=linux --timeout=300 --only=M26,M27,M30,M31,M32,M53,M57,M98
       - name: Test with AddressSanitizer
         run: python build.py --test --asan
       - name: Static analysis ratchet
@@ -242,6 +282,30 @@ jobs:
           python tools/linux_package_container_check.py --engine docker --arch arm64
           --packages dist/linux-arm64 --binary dist/linux-arm64/greencurve/greencurve
 
+  differential-compare:
+    needs: [windows-simulation, linux]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        with:
+          python-version: '3.12.10'
+      - name: Download Windows differential summary
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: sim-diff-win
+          path: build-tmp/diff-win
+      - name: Download Linux differential summary
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: sim-diff-linux
+          path: build-tmp/diff-linux
+      - name: Compare Windows and Linux differential summaries
+        run: python3 tools/sim_differential_compare.py --compare-files build-tmp/diff-win/diff_win.txt build-tmp/diff-linux/diff_linux.txt
+
   # The release workflow builds the Windows artifacts on a Linux runner, and
   # that combination -- cross-compiled PEs packaged by the pinned Linux 7-Zip --
   # otherwise runs for the first time during an actual release, where a failure
@@ -257,6 +321,8 @@ jobs:
       GREENCURVE_TOOLCHAIN_LOCAL_ONLY: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - name: Set up Python
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
         with:

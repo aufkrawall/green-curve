@@ -60,7 +60,9 @@ static void initialize_gui_fan_settings_from_live_state(bool syncGuiCurve) {
     }
     if (g_app.activeFanMode == FAN_MODE_FIXED) {
         int intentPct = current_green_curve_fan_intent_fixed_percent();
-        g_app.activeFanFixedPercent = intentPct > 0 ? intentPct : current_manual_fan_target_percent();
+        g_app.activeFanFixedPercent = service_fixed_fan_target(
+            app_is_service_process() && g_app.fanFixedRuntimeActive,
+            g_app.activeFanFixedPercent, intentPct, current_manual_fan_target_percent());
     }
     if (g_app.guiFanMode < FAN_MODE_AUTO || g_app.guiFanMode > FAN_MODE_CURVE) {
         g_app.guiFanMode = g_app.activeFanMode;
@@ -566,9 +568,16 @@ static void apply_fan_curve_tick_once() {
             ((now - fixedLastApplyTickMs) >= backoffMs);
         bool matches = false;
         char detail[128] = {};
+        // Not needed to hold a fixed speed, but clients show this reading and
+        // warn about it, and while a fan runtime is active nothing else polls it.
+        if (!nvml_read_temperature(nullptr, detail, sizeof(detail)))
+            debug_log_on_change("fan runtime: fixed fan temperature not readable: %s\n", detail);
+        detail[0] = 0;
         // nvml_manual_fan_matches_target can crash in nvml.dll — NO CS held.
         if (nvml_manual_fan_matches_target(fixedTargetPercent, &matches, detail, sizeof(detail))) {
-            if (matches) {
+            // A new target is written even when the old duty is within the
+            // readback tolerance of it.
+            if (matches && fixedLastApplyTickMs != 0) {
                 EnterCriticalSection(&g_appLock);
                 if (needsReapply) {
                     mark_fan_runtime_success(now);
@@ -598,8 +607,7 @@ static void apply_fan_curve_tick_once() {
         g_app.activeFanFixedPercent = fixedTargetPercent;
         mark_fan_runtime_success(now);
         if (app_is_service_process()) {
-            populate_control_state(&g_serviceControlState);
-            g_serviceControlStateValid = true;
+            service_publish_control_state();
         }
         sync_fan_ui_from_cached_state(window_should_redraw_fan_controls());
         const unsigned int logFanCount = (unsigned int)g_app.fanCount;
@@ -717,8 +725,7 @@ static void apply_fan_curve_tick_once() {
             fan_curve_first_enabled_temperature(&activeCurve));
     }
     if (app_is_service_process()) {
-        populate_control_state(&g_serviceControlState);
-        g_serviceControlStateValid = true;
+        service_publish_control_state();
     }
     sync_fan_ui_from_cached_state(window_should_redraw_fan_controls());
     const unsigned int logFanCount = (unsigned int)g_app.fanCount;

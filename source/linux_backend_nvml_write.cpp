@@ -69,13 +69,13 @@ static bool nvml_set_fan(LinuxGpuState* g, int fanMode, bool fanAuto, int fanPer
         if (refusedBeforeWriteOut) *refusedBeforeWriteOut = true;
         return false;
     }
+    linux_backend_note_fan_count(g, numFans);
     if (numFans > MAX_GPU_FANS) numFans = MAX_GPU_FANS;
     const unsigned int ownedFloor =
         g->ownedFanCount > g->persistedOwnedFanCount
             ? g->ownedFanCount : g->persistedOwnedFanCount;
-    const bool enforceFloor = (fanAuto || fanMode == FAN_MODE_AUTO) || !g->emergencyFanWriteActive;
     const unsigned int minRequiredFans =
-        (enforceFloor && ownedFloor > expectedFanCount) ? ownedFloor : expectedFanCount;
+        ownedFloor > expectedFanCount ? ownedFloor : expectedFanCount;
     if ((expectedFanCount > 0 && numFans != expectedFanCount) ||
         (minRequiredFans > 0 && numFans < minRequiredFans)) {
         lb_log("fan: fan count mismatch (reported=%u expected=%u owned=%u persisted=%u); refusing incomplete fan write\n",
@@ -120,15 +120,13 @@ static bool nvml_set_fan(LinuxGpuState* g, int fanMode, bool fanAuto, int fanPer
         if (refusedBeforeWriteOut) *refusedBeforeWriteOut = true;
         return false;
     }
-    if (!g->emergencyFanWriteActive && g->persistedOwnedFanCount > 0 &&
+    if (g->persistedOwnedFanCount > 0 &&
         numFans > g->persistedOwnedFanCount) {
         lb_log("fan: live fan count %u exceeds durable fan ownership count %u; "
                "refusing manual fan write\n", numFans, g->persistedOwnedFanCount);
         if (refusedBeforeWriteOut) *refusedBeforeWriteOut = true;
         return false;
     }
-    if (g->emergencyFanWriteActive && g->onEmergencyFanCount)
-        g->onEmergencyFanCount(numFans, g->onEmergencyFanCountOpaque);
     if (numFans > g->ownedFanCount) g->ownedFanCount = numFans;
     int requestedPercent = fanPercent;
     int effectivePercent = fan_manual_effective_percent(

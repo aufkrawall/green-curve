@@ -395,6 +395,20 @@ static bool linux_clock_control_proven_absent(const LinuxGpuState* g,
         t.outgoingHadHardPin);
 }
 
+// Release the locked clocks.  A driver that answers "not supported" has no such
+// control, on any generation and not only on Pascal: that is a release too, as
+// long as this daemon neither installed nor inherited a limit.
+static bool linux_release_locked_clocks(LinuxGpuState* g, const LinuxApplyCeilingTransaction& t) {
+    if (!g->nvml.resetGpuLockedClocks) return false;
+    const auto r = g->nvml.resetGpuLockedClocks(g->nvmlDevice);
+    if (r == NVML_SUCCESS) return true;
+    const bool absent = apply_clock_control_proven_absent(
+        r == NVML_ERROR_NOT_SUPPORTED, t.armed || g->retainedTransitionCeilingMHz != 0, t.outgoingHadHardPin);
+    lb_log("locked-clock release: nvml=%d%s\n", (int)r,
+           absent ? "; this GPU has no such control and none was set" : "");
+    return absent;
+}
+
 static bool linux_apply_write_final_lock(LinuxGpuState* g,
                                          const LinuxApplyCeilingTransaction& t,
                                          const DesiredSettings* d) {
@@ -408,8 +422,7 @@ static bool linux_apply_write_final_lock(LinuxGpuState* g,
                " no hard pin or retained cap exists\n");
         lockOk = true;
     } else
-        lockOk = g->nvml.resetGpuLockedClocks &&
-                 g->nvml.resetGpuLockedClocks(g->nvmlDevice) == NVML_SUCCESS;
+        lockOk = linux_release_locked_clocks(g, t);
     if (lockOk) {
         g->retainedTransitionCeilingMHz = 0;
         // Post-handoff clocks obey the final state, not the old lower cap.
@@ -442,8 +455,7 @@ static bool linux_apply_reset_baseline_locked_clocks(LinuxGpuState* g,
         lb_log("apply: baseline NVML locked-clock reset is inapplicable on Pascal\n");
         return true;
     }
-    return g->nvml.resetGpuLockedClocks &&
-           g->nvml.resetGpuLockedClocks(g->nvmlDevice) == NVML_SUCCESS;
+    return linux_release_locked_clocks(g, t);
 }
 
 #endif

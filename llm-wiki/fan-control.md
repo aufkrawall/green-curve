@@ -1,5 +1,238 @@
 # Fan Control
 
+## Emergency hold: who may end it (2026-12-29)
+
+- **State:** after a failed write the driver may refuse to take a fan back. It then
+  runs at 100 %, the fault is published with a handback other than driver Auto, and
+  the ownership marker stays.
+- **A manual fan setting needs an answer to that very failure.** The request carries
+  `SERVICE_REQUEST_FLAG_FAN_RECOVERY` and `expectedFanFaultSerial`; the service and the
+  daemon compare it under the runtime lock before any write
+  (`fan_recovery_request_verdict()`, `source/fan_recovery_policy.h`). A newer failure,
+  another service instance or another GPU withdraws the choice in the editor, too
+  (`fan_recovery_choice_observe()`). Auto and Reset never need an answer.
+- **An Apply without a fan keeps the hold and never touches the fan.** On Windows that
+  decision is a parameter of this one Apply (`service_fan_hold_kept_locked()`), never
+  shared state. The plan is built on the owned settings *without* the held fan
+  (`service_intent_without_held_fan()`), so it cannot rewrite, restart or release it;
+  ownership of the emergency duty is put back afterwards. An empty request stays an empty
+  request (`22603-22609`, `M122`, `M123`).
+- **The hold is a fact about the fan, not about its record.** Linux sets `fanRecoveryHold`
+  whenever the driver did not take the fan back, also when the ownership marker could not
+  be written (`22514`, `M133`). A committed Apply ends hold and fault only once its manual
+  fan runs or the driver confirmed Auto (`daemon_settle_committed_fan()`, `22517`, `M134`).
+- **A fan failure puts only the fan in doubt.** Clocks, memory and power keep the
+  confirmation they had (`daemon_enter_uncertain_after_fan_lockout()`, `22511`, `M132`).
+- **The hold ends when the driver has the fan**, whoever gave it back (a suspend, a
+  driver restart): `daemon_fan_reconcile_driver_auto()` on Linux and
+  `service_fan_hold_reconcile_locked()` on Windows retire hold, marker, fault,
+  unconfirmed fan and the stopped manual setting together. Only a policy readback of
+  Auto on every fan counts; without that getter the hold stays. A Windows standby
+  restore that may still replay the older setting goes first.
+- **On Linux the hold retires the marker before updating `active.bin`**
+  (`daemon_fan_reconcile_driver_auto()`, `source/linux_fan_driver_return.h`,
+  `daemon_record_fan_returned()`): requires `ctl.gpu.writeIdentityResolved` and matching
+  GPU/UUID identity before trusting Auto, and retires `fan-owned.bin` before settling or
+  removing `active.bin` so a failed retirement never leaves `active.bin` cleared while the
+  hold remains active. A resume without any saved settings does this too (`22520-22523`,
+  `M157`, `M158`).
+- **Windows automatic restores and explicit holds (2027-01-02):** automatic logon refuses to
+  write while a fan emergency hold remains active after reconciling Auto; standby resume (outside
+  a standby-stash replay) and driver recovery reconcile Auto first or keep `fanHoldKept = true`
+  with the held fan stripped so the fault record stays intact and normal manual fan runtime does
+  not restart. An explicit non-fan Apply that keeps a hold leaves auto-restore lockout and restart
+  history intact. `guiFanChoice.chosen && holdSerial` counts as a pending/changed fan setting in
+  Windows pending-change evaluation and capture so confirming `FIXED 100%` can exit a hold.
+- **Windows owned fan count and fallback (2027-01-02):** `nvml_read_fans_for_count()` records a
+  GPU-matched `lastKnownFanCount` before any later failure clears `g_app.fanCount`,
+  `service_ownership_handback_run_locked()` always invokes `nvml_emergency_fan_handback()` instead
+  of gating on `g_app.fanSupported`, and `ServiceOwnershipMarker` v3 (232 B, still decoding v1/v2)
+  persists `ownedFanCount` so undercounted multi-fan cards pass `coolEveryFan = true` and return
+  `PARTIAL`. If `getNumFans` returns `NOT_SUPPORTED`/`FUNCTION_NOT_FOUND` with no owned or known
+  fans, handback reports `ABSENT`; if `getNumFans` fails with `ownedFloor > 0`, it falls back to
+  `ownedFloor` (`12930`, `12931`). A resume while auto-restore is paused marks pre-sleep settings
+  not-in-force, re-reads controls, and reconciles a held fan if sleep returned it to Auto. In
+  `fan_emergency_handback_execute_ex2()`, `coolEveryFan` suppresses `VERIFIED_AUTO`
+  classification so visible Auto fans still take the bounded emergency retry.
+- **Choosing the duty a held fan already runs at is a choice.** It changes no value, so
+  both editors keep it apart from the values: the TUI across its refresh, the window across
+  Save, releasing a lock and another window's Apply (`M154`, `M159`, `M160`).
+- **Windows publishes a hold found at start**, when the handback after an unexpected
+  stop is refused, like the Linux daemon. When the Reset that follows returns the fan, the
+  first refusal is history (`22616`, `M126`).
+- **A returned stall stays reported, not held:** the handback of a `STALL` record becomes
+  driver Auto, the kind stays (`22613`, `M125`).
+- **Text follows the answer:** clients describe the fan from the state the Apply
+  returned (`fan_recovery_left_out_note()`), not from the one before it.
+- An editor that withdraws a setting changes its own controls inside a programmatic
+  update; otherwise the change counts as a choice.
+
+## Pause of the Linux fan worker (2026-12-31)
+
+- The worker pauses while the fan itself is in doubt or held, not because some other
+  setting is (`linux_daemon_fan_dormant()`, `source/linux_gpu_controller.h`). Entering the
+  uncertain state after a failed write hands the fan back and drops the setting, so there
+  is nothing left to run. A partial Apply after an incomplete resume also marks the state
+  uncertain, without a handback: a general pause there would leave the fan standing at
+  its last manual speed. Pinned by `21427-21429`, mutation `M106`.
+
+## Critical temperature under a user's fan setting (2026-12-31)
+
+- The configured fan is obeyed at any temperature. Both clients show a notice when the
+  sensor reaches 90 °C while that setting holds a fan below its maximum, and withdraw it
+  below 85 °C (`source/fan_heat_notice_policy.h`). Taking the fan away instead was decided
+  against: it would change what the user configured.
+- The duty compared is the one the setting asks for at this temperature, not the driver's
+  target readback: that one is missing on some GPUs and 0 while fans start (`22200-22205`).
+- One episode belongs to one GPU; another card starts its own (`22215`, `M152`).
+- On Windows the heat warning and the fan-failure notice wait for the tray icon apart from
+  each other. Neither replaces the other, and a waiting heat warning is only dropped when
+  its episode ends (`22206-22212`, `M151`).
+
+## What an emergency handback may count as safe (2026-12-31)
+
+- **No fan-policy control is not a conflict.** Some GPUs export the policy entry points and
+  answer `NOT_SUPPORTED`. `fan_policy_api_absent()` treats that like a missing entry point:
+  an accepted default-speed write is Auto. Any other error still counts against it
+  (`22500`, `22501`, `M128`).
+- **A fan out of reach.** When the driver lists fewer fans than Green Curve owns, the listed
+  ones cool at the emergency duty instead of returning to Auto, and the outcome is
+  `PARTIAL` whatever they reached (`22503-22506`, `M129`, `M130`).
+- **The count to compare with** is remembered on every successful reading and survives a
+  rebuilt backend for the same GPU (`linux_backend_note_fan_count()`, `22507`, `22508`,
+  `M131`).
+- **Windows shows what runs now.** After a loss of settings the cached control state is not
+  served until the controls were read again (`g_serviceControlsNeedRead`,
+  `source/service_control_state.h`, `22621`, `M127`); after a failed Apply it is published
+  again once the old settings are retired (`22612`, `M124`).
+
+## Shared non-transactional emergency fan handback (2026-12-29)
+
+Source anchors: `source/fan_emergency_handback_policy.h`,
+`source/main_runtime_nvml_fans.cpp` (`nvml_emergency_fan_handback()`),
+`source/main_service_lifecycle_apply.cpp` (`service_release_owned_fan_on_write_failure()`),
+`source/main_service_recovery.cpp` (`service_disable_automatic_restore()`),
+`source/main_service_pipe_switch.cpp`,
+`source/main_service_reset_fan.h`,
+`source/main_service_ownership_handback.cpp`,
+`source/main_fan_runtime_failure.cpp`,
+`source/main_gpu_rollback.h`,
+`source/linux_backend_fan_control.h` (`linux_backend_emergency_fan_handback()`),
+`source/linux_fan_ownership.h`,
+`source/linux_fan_runtime.h`,
+`tests/windows_full_sim_scenarios_ext.h` (Suite 9A/9B, `20820-20831`),
+`tests/linux_full_sim_scenarios_ext.h` (`20905-20909`),
+`tests/sim_virtual_world_tests.cpp` (`20580-20583`),
+`tools/sim_gates.py`.
+
+- **Why transactional fan writes failed emergency cooling:** ordinary manual
+  fan writes (`nvml_set_fan_manual()`) abort on the first failing fan and roll
+  back earlier fans. On a 3-fan GPU where one fan refuses manual writes and
+  another refuses driver Auto, calling transactional `nvml_set_fan_manual(100)`
+  aborted emergency cooling and left the Auto-refusing fan stranded at low
+  manual duty while clearing ownership and publishing no fault.
+- **Invariant:** every emergency handback path on both OSes (failed Apply,
+  runtime escalation/stall, ownership handback, shutdown, GPU rollback, and
+  Linux uncertain/lockout paths) executes `fan_emergency_handback_execute_ex()`
+  (via `fan_emergency_handback_execute()` wrapper):
+  pass 1 tries driver Auto independently on every controllable fan and reads
+  back; pass 2 tries clamped emergency maximum (`FAN_RUNTIME_EMERGENCY_PERCENT`)
+  independently only on fans not verified Auto; it never aborts on one fan's
+  failure, never rolls back a fan that reached Auto or emergency cooling, and
+  **never reuses pass-1 Auto write success as evidence after an intervening
+  pass-2 manual policy attempt** when policy readback returns unsupported.
+  When an emergency attempt achieves neither verified Auto nor verified
+  emergency cooling (including explicit write failure, `SILENT_NOOP`, clamping
+  below target, or contradictory/missing readback), one bounded recovery runs:
+  if `autoWriteOk[f] && emgRes[f].policyWriteAttempted`, one Auto-restore
+  attempt runs and counts as Auto only when live policy readback explicitly
+  confirms Auto; if `!autoWriteOk[f]`, one bounded emergency duty retry
+  (`recoveryEmergencyAttemptedCount` / `recoveryEmergencyVerifiedCount`) runs
+  so a transient error or one-shot `SILENT_NOOP` recovers to protective duty
+  when the manual emergency path works (`20587`, `20980-20981`, `21020`,
+  `M29`).
+  Mixed-fan `unsupportedAutoCount` is tracked explicitly, and compact summary
+  tags (`rec-auto-unverified`, `auto+emg-fail`, `emg-pol+duty-fail`,
+  `emg-duty-fail`, `unverified`) distinguish unresolved states. Outcomes
+  distinguish `ABSENT`, `VERIFIED_AUTO`, `EMERGENCY_COOLING`, `PARTIAL`,
+  `FAILED`, and `UNKNOWN`; `PARTIAL`/`FAILED`/`UNKNOWN` map to
+  `SERVICE_FAN_HANDBACK_FAILED`, preserve active/marker ownership until
+  verified Auto or Reset, and put the compact per-fan summary
+  (`auto=... emg=... fail=... [f3:...]`) first in the 104-byte
+  `ServiceFanFault::detail` buffer so per-fan fault tags are not truncated.
+  On verified Auto handback, stale `SERVICE_FAN_FAULT_REPEATED_FAILURES`
+  records with `handback != SERVICE_FAN_HANDBACK_DRIVER_AUTO` are cleared
+  (preserving confirmed stalls and standby stashes): Windows via
+  `service_fan_fault_clear_stale_handback()` (`source/main_service_fan_fault.cpp`,
+  `21025-21026`, `M35`) and Linux in `source/linux_fan_ownership.h` (`21022`,
+  `M32`).
+- **First-Apply fan mutation tracking & rollback Auto dedup (Windows):**
+  `AppData` tracks `fanMutationAttempted`,
+  `lastRollbackFanHandbackAutoVerified`, `lastRollbackFanHandbackIncomplete`,
+  `lastRollbackFanHandbackOutcome`, and `lastRollbackFanHandbackSummary`
+  (`source/app_shared.h`, `source/main_runtime_nvml.cpp`,
+  `source/main_gpu_rollback.h`, `source/main_service_apply_runtime.cpp`,
+  `source/main_service_lifecycle_apply.cpp`). Rollback runs
+  `nvml_emergency_fan_handback()` whenever `!fanIsAuto || activeFanMode !=
+  AUTO || fanMutationAttempted` and records both verified Auto and incomplete
+  outcomes instead of discarding them;
+  `service_release_owned_fan_on_write_failure()` skips a duplicate second
+  handback pass when rollback already verified Auto (`M28`, `20981`), or
+  consumes an incomplete rollback record directly and publishes the non-Auto
+  `ServiceFanFault` even when no prior manual fan intent existed.
+  Verified by Suite 10F-1 (`20980-20981`, fail-after-mutation, 1-shot
+  `SILENT_NOOP` recovery to 100%, persistent `SILENT_NOOP` at 35% with fault
+  and ownership, and `defaultFanCalls == 3` dedup), `10F-1c` (`21025-21026`),
+  and `M21`/`M28`/`M29`/`M35`.
+- **Emergency ownership separation (Windows):** both
+  `service_fan_runtime_handback_publish(..., retireNonFanIntent = true)`
+  (`source/main_service_fan_fault.cpp`) and
+  `service_disable_automatic_restore(..., keepEmergencyOwnership = true)`
+  (`source/main_service_recovery.cpp`) strip all non-fan tuning domains (OC,
+  memory, power, locks, VF points, advanced domains, profile slot attribution)
+  while retaining only physical GPU binding and unresolved/emergency fan
+  ownership, so a subsequent fan-only Apply and standby/resume cannot resurrect
+  rolled-back settings.
+- **Linux shutdown & fault propagation:** graceful shutdown
+  (`daemon_release_fan_to_driver()` in `source/linux_daemon_serve.h`) routes
+  through `linux_backend_emergency_fan_handback()` instead of all-fan manual
+  fallback, preserving fans already verified Auto and retiring the ownership
+  marker only when `autoOk`. Incomplete emergency outcomes in
+  `source/linux_fan_ownership.h` publish client-visible `ctl.fanFault` records
+  through `daemon_fan_fault_record()` (`source/linux_fan_fault_record.h`), with one
+  monotonic serial counter shared with `source/linux_fan_runtime.h`. `LinuxGpuState` caches
+  `lastKnownFanCount` bound to `lastKnownFanCountGpu` on successful
+  `getNumFans` queries (`source/linux_backend.h`,
+  `source/linux_backend_nvml_write.cpp`,
+  `source/linux_backend_fan_control.h`); transient `getNumFans` failure during
+  emergency handback falls back only when `lastKnownFanCount > 0` and
+  `linux_gpu_identity_matches(&lastKnownFanCountGpu, &selectedGpu)`.
+  `daemon_release_fan_to_driver()` also publishes `ctl.fanFault` when shutdown
+  handback is incomplete. In `source/linux_daemon_snapshot_runtime.cpp`,
+  `populate_snapshot()` reports `FAN_MODE_FIXED` (with emergency duty and
+  dormant worker flags) whenever the ownership marker matches the selected GPU
+  and `fanFault` holds non-Auto emergency/unresolved ownership (`21021`,
+  `M30`), so snapshots never claim `AUTO` while manual emergency cooling holds
+  a fan. Covered by Linux Suite 8b (`20986`), 8c (`20987`), 8j (`21020-21022`),
+  and `M23`/`M30`/`M32`.
+- **Watchdog coverage:** `service_release_owned_fan_on_write_failure()`,
+  `service_shutdown_owned_fan()`, `escalate_fan_runtime_handback()`, and the
+  post-lock bodies of `SERVICE_CMD_APPLY` and `SERVICE_CMD_RESET` execute under
+  `ServiceHardwareWorkScope` so hung recovery or preparation driver calls remain
+  visible to the hardware wedge watchdog even when no fan worker runs.
+- **Windows failed-Apply handback history:** the original gap where
+  `service_disable_automatic_restore()` retired ownership without releasing an
+  owned manual fan was caught by Suite 8 random-walk exploration and fixed via
+  `service_release_owned_fan_on_write_failure()`. Ordinary Reset continues to
+  use `service_reset_fan_to_driver()`.
+- **Verification:** Suite 9A/9B (`20820-20831`, including standalone
+  no-worker watchdog check), Linux Suite 6 (`20905-20909`), virtual-world
+  policy permutations (`20580-20583`), `stateful_sim` libFuzzer (20,000 runs),
+  mutation checks (`M1`-`M4`, `M8` all killed), and source gates in
+  `tools/sim_gates.py`, `tools/fan_gates.py`, and `tools/apply_ceiling_gates.py`.
+  Software-simulated only; physical multi-fan partial-refusal hardware remains
+  unverified.
+
 ## Windows fan hysteresis re-verify and Linux fan-ownership hardening (2026-12-26)
 
 Source anchors: `source/fan_runtime_policy.h` (`fan_curve_windows_tick_target()`),
@@ -914,10 +1147,6 @@ validates every byte of the summary as UTF-8 on Linux.
 
 ## Open questions
 
-- No thermal failsafe: a user curve may request a low duty at a high
-  temperature and the runtime obeys it. Handing back to driver auto above a
-  critical temperature would change configured semantics, so it is a product
-  decision, not a fix.
 - The fan pulse cannot run while an Apply holds the runtime mutex (up to the
   ~20 s handler budget); the fan keeps its last duty for that time.
 - Stall detection needs sensor proof from this process: after a service or
@@ -930,6 +1159,32 @@ validates every byte of the summary as UTF-8 on Linux.
 
 ## Last Verified
 
+- 2026-12-29: Round 5 emergency fan hold, per-domain uncertainty, and handback
+  setter-conflict/final-retry policy (PR #25):
+  - `LinuxGpuController` separates `fanRecoveryHold` (emergency/unresolved fan
+    hold) from `uncertainDomains` (`source/linux_gpu_controller.h`,
+    `source/linux_daemon.cpp`, `source/linux_daemon_snapshot_runtime.cpp`,
+    `source/linux_fan_runtime.h`, `source/linux_fan_ownership.h`,
+    `source/linux_auto_restore_runtime.h`). Unrelated non-fan Applies strip
+    dormant `hasFan` intent and keep `fanRecoveryHold = true` so emergency
+    cooling never drops back to 35% or a custom curve (`21030-21034`, `M36`);
+    fan-only Auto Applies clear only `SERVICE_MUTATION_DOMAIN_FAN` while
+    leaving untouched uncertain domains uncertain (`21035-21039`, `M38`), and
+    the daemon stores its record as `LINUX_DAEMON_RECORD_UNCERTAIN`
+    when uncertainty remains so crash/restart preserves recovery gating.
+    Partial manual-fan Applies while other domains remain uncertain refuse
+    pre-write.
+  - `fan_emergency_handback_execute_ex2()`
+    (`source/fan_emergency_handback_policy.h`, wired in
+    `source/main_runtime_nvml_fans.cpp` and `source/linux_backend_fan_control.h`)
+    adds `FanHandbackAutoResult` and `assumedAutoCount`: when policy readback
+    is unsupported and `setDefaultFanSpeed` succeeded silently while
+    `setFanControlPolicy(AUTO)` explicitly failed, it tags
+    `auto-setter-conflict` instead of assuming Auto (`20590`, `21045`, `21050`,
+    `M41`). When initial Auto succeeded, emergency cooling failed/no-oped, and
+    bounded Auto recovery failed or stayed unverified, it executes one bounded
+    final emergency duty retry (`20591`, `21046`, `21051`, `M42`).
+  - No live GPU hardware run.
 - 2026-11-20: Fan stall detection and the v39 fan fault record (top of page).
   Native Windows `python build.py --test` and `--gates` passed after each
   commit; mutations of the policy's proof, driver-policy and gap rules, the

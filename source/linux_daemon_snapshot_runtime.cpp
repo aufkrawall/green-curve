@@ -117,8 +117,7 @@ static void populate_snapshot(LinuxGpuController& ctl, ServiceSnapshot* s, Contr
     if (ctl.stateUncertain) {
         s->health.reason = SERVICE_GPU_HEALTH_STATE_UNCERTAIN;
         s->health.driverStatus = 0;
-        gc_strlcpy(s->health.detail, sizeof(s->health.detail),
-            "previous daemon state or rollback is uncertain; explicit Apply/Reset is required");
+        daemon_describe_unverified(ctl, s->health.detail, sizeof(s->health.detail));
     }
     if (!ctl.gpuReady) return;
     s->initialized = true;
@@ -186,8 +185,7 @@ static void populate_snapshot(LinuxGpuController& ctl, ServiceSnapshot* s, Contr
     if (ctl.stateUncertain) {
         s->health.reason = SERVICE_GPU_HEALTH_STATE_UNCERTAIN;
         s->health.driverStatus = 0;
-        gc_strlcpy(s->health.detail, sizeof(s->health.detail),
-            "previous daemon state or rollback is uncertain; explicit Apply/Reset is required");
+        daemon_describe_unverified(ctl, s->health.detail, sizeof(s->health.detail));
     }
     // Backend health transition logging already records the first loss/recovery
     // of control domains. Do not repeat the same failure on every telemetry read.
@@ -252,12 +250,18 @@ static void populate_snapshot(LinuxGpuController& ctl, ServiceSnapshot* s, Contr
     }
 
     const bool intentMatchesSelected = daemon_active_intent_on_served(ctl);
+    const bool fanHold = linux_daemon_fan_in_emergency_hold(ctl);
     const bool fanRuntimeActive = linux_daemon_fan_runtime_active(ctl.gpuReady,
-        ctl.hasActiveDesired, ctl.stateUncertain, intentMatchesSelected,
+        ctl.hasActiveDesired, linux_daemon_fan_dormant(ctl), intentMatchesSelected,
         ctl.activeDesired.hasFan != 0, ctl.activeDesired.fanMode,
         ctl.activeDesired.fanAuto != 0);
     const bool intentOwnsSelectedFan = intentMatchesSelected &&
-        !ctl.stateUncertain && ctl.activeDesired.hasFan != 0;
+        !linux_daemon_fan_dormant(ctl) && ctl.activeDesired.hasFan != 0;
+    const bool markerMatchesSelected = ctl.fanOwnershipMarkerCommitted &&
+        (!ctl.fanOwnershipRecord.targetGpu.valid ||
+         daemon_fan_marker_owner(ctl, ctl.fanOwnershipRecord) == LINUX_JOURNAL_OWNER_SERVED);
+    const bool emergencyMarkerActive = markerMatchesSelected &&
+        !intentOwnsSelectedFan && fanHold;
     if (intentMatchesSelected) {
         s->hasLock = ctl.activeDesired.hasLock;
         s->lockCi = ctl.activeDesired.lockCi;
@@ -269,16 +273,30 @@ static void populate_snapshot(LinuxGpuController& ctl, ServiceSnapshot* s, Contr
             ctl.activeDesired.gpuOffsetExcludeLowCount;
         s->lastApplyUsedGpuOffset = ctl.activeDesired.hasGpuOffset;
         // An unclaimed, uncertain, or other-GPU fan is not driven by the
-        // worker (fan_intent_policy.h); the runtime flags agree with the worker.
+        // worker (fan_intent_policy.h); when emergency/unresolved manual
+        // ownership holds the fan, never report unqualified AUTO.
         s->activeFanMode = fan_owned_intent_mode(intentOwnsSelectedFan,
             ctl.activeDesired.fanMode, ctl.activeDesired.fanAuto != 0);
+        if (emergencyMarkerActive) s->activeFanMode = FAN_MODE_FIXED;
         s->activeFanFixedPercent = intentOwnsSelectedFan
-            ? ctl.activeDesired.fanPercent : 0;
+            ? ctl.activeDesired.fanPercent
+            : ((emergencyMarkerActive &&
+                ctl.fanFault.handback == SERVICE_FAN_HANDBACK_EMERGENCY_MAX)
+                ? (ctl.gpu.fanRangeKnown ? (int)ctl.gpu.fanMaxPct : FAN_RUNTIME_EMERGENCY_PERCENT)
+                : 0);
         s->activeFanCurve = ctl.activeDesired.fanCurve;
-        s->fanCurveRuntimeActive = fanRuntimeActive &&
+        s->fanCurveRuntimeActive = fanRuntimeActive && !emergencyMarkerActive &&
                                    s->activeFanMode == FAN_MODE_CURVE;
-        s->fanFixedRuntimeActive = fanRuntimeActive &&
+        s->fanFixedRuntimeActive = fanRuntimeActive && !emergencyMarkerActive &&
                                    s->activeFanMode == FAN_MODE_FIXED;
+    } else if (emergencyMarkerActive) {
+        s->activeFanMode = FAN_MODE_FIXED;
+        s->activeFanFixedPercent =
+            ctl.fanFault.handback == SERVICE_FAN_HANDBACK_EMERGENCY_MAX
+                ? (ctl.gpu.fanRangeKnown ? (int)ctl.gpu.fanMaxPct : FAN_RUNTIME_EMERGENCY_PERCENT)
+                : 0;
+        s->fanCurveRuntimeActive = false;
+        s->fanFixedRuntimeActive = false;
     }
 
     if (!control) return;
@@ -647,7 +665,7 @@ static bool mutation_preconditions_match(LinuxGpuController& ctl, const ServiceR
     bool matches = ctl.gpu.writeIdentityResolved && linux_mutation_authority_matches(
         req, daemon_service_instance_id(), ctl.gpuGeneration,
         topology, currentGpu, requestedDomains);
-    if (matches) return true;
+    if (matches) return !refresh || daemon_control_revision_matches(ctl, req, resp);
 
     resp->status = SERVICE_STATUS_STALE_STATE;
     gc_snprintf(resp->message, sizeof(resp->message),

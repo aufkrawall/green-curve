@@ -66,6 +66,7 @@
 #include "desired_settings_ui_policy.h"
 #include "gpu_capability_policy.h"
 #include "fan_request_policy.h"
+#include "fan_recovery_policy.h"
 #include "fan_intent_policy.h"
 #include "nvapi_module_policy.h"
 // The in-app updater's pure policy and its trust root.  gpu_core.h has already
@@ -646,6 +647,13 @@ struct AppData {
     bool fanRangeKnown;
     bool fanIsAuto;
     unsigned int fanCount;
+    unsigned int lastKnownFanCount;
+    bool lastKnownFanCountValid;
+    GpuAdapterInfo lastKnownFanCountGpu;
+    unsigned int ownedFanCount;
+    GpuAdapterInfo ownedFanCountGpu;
+    unsigned int persistedOwnedFanCount;
+    void (*onOwnedFanCount)(unsigned int count);
     unsigned int fanMinPct;
     unsigned int fanMaxPct;
     unsigned int fanPercent[MAX_GPU_FANS];
@@ -728,6 +736,7 @@ struct AppData {
     int guiFanMode;
     int guiFanFixedPercent;
     FanCurveConfig guiFanCurve;
+    FanRecoveryChoice guiFanChoice;  // fan setting chosen since a published hold
     int guiXbarOffsetKhz;
     int guiXbarMsvddOffsetUv;
     bool guiXbarOffsetFromProfileLoad;
@@ -742,6 +751,14 @@ struct AppData {
     FanCurveConfig activeFanCurve;
     bool fanCurveRuntimeActive;
     bool fanFixedRuntimeActive;
+    bool fanMutationAttempted;
+    bool lastRollbackFanHandbackAutoVerified;
+    bool lastRollbackFanHandbackIncomplete;
+    // The last service Apply was refused because its settings cannot work on
+    // this GPU as it is now: nothing was written and a retry changes nothing.
+    bool lastApplyRefusedAsImpossible;
+    gc_u8 lastRollbackFanHandbackOutcome;
+    char lastRollbackFanHandbackSummary[128];
     // Curve intent may temporarily hand the hardware to driver automatic mode
     // for native zero-RPM.  Keep that runtime sub-state separate from
     // activeFanMode, which remains FAN_MODE_CURVE throughout.
@@ -829,6 +846,13 @@ struct AppData {
     // the window thread.
     GuiServiceModel guiServiceModel;
     GuiDraft guiDraft;
+    // Counts user edits. A write remembers the count it was started with, so its
+    // result does not discard what the user changed in the meantime.
+    gc_u32 guiDraftRevision;
+    // Of the last adopted service state: its controlRevision, and which wanted
+    // settings are not in force on the GPU (unverified_domains_policy.h).
+    gc_u64 serviceControlRevision;
+    gc_u32 serviceUnverifiedDomains;
     bool backgroundServiceToggleInFlight;
     bool backgroundServiceToggleTargetEnabled;
     bool backgroundServicePendingRelaunch;

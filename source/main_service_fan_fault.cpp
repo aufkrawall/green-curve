@@ -23,6 +23,7 @@
 // (service_standby_fan_stash_policy.h).
 
 #include "fan_fault_notice_policy.h"
+#include "fan_recovery_policy.h"
 #include "service_scoped_apply_policy.h"
 #include "service_standby_fan_stash_policy.h"
 
@@ -32,6 +33,8 @@ static void service_clear_restart_reapply_snapshot();
 // main_service_lifecycle_events.cpp: the reducer state is guarded by g_appLock,
 // which this takes; call it WITHOUT g_appLock.
 static bool service_lifecycle_standby_fan_handback_window(gc_u64* epochOut);
+static bool service_fan_hold_reconcile_locked(const char* why, bool readFans,
+    bool ignoreStandbyWindow = false);
 
 // Guarded by g_appLock.
 static ServiceFanFault g_serviceFanFault = {};
@@ -99,10 +102,27 @@ static void service_fan_fault_clear(const char* reason, bool clearStandbyStash =
             reason ? reason : "unspecified");
 }
 
+// The driver verifiably has the fan again.  A stall stays reported, but no
+// longer as a fan nobody took back.
+static void service_fan_fault_clear_stale_handback(const char* reason) {
+    EnterCriticalSection(&g_appLock);
+    const ServiceFanFault previous = g_serviceFanFault;
+    const bool stale = fan_recovery_hold_published(previous);
+    const bool stall = previous.kind == SERVICE_FAN_FAULT_STALL;
+    if (stale && stall) g_serviceFanFault.handback = SERVICE_FAN_HANDBACK_DRIVER_AUTO;
+    else if (stale) g_serviceFanFault = ServiceFanFault{};
+    LeaveCriticalSection(&g_appLock);
+    if (stale)
+        debug_log("fan fault: stale handback kind=%s serial=%u %s by %s\n",
+            gc_fan_fault_kind_name(previous.kind), (unsigned int)previous.serial,
+            stall ? "marked as returned" : "cleared", reason ? reason : "verified Auto handback");
+}
+
 // Called by the runtime handback in the service process, WITHOUT g_appLock and
 // with the service runtime lock held (the fan worker's pulse, or the runtime
 // start inside an Apply), which is what serializes the owned intent.
-static void service_fan_runtime_handback_publish(const ServiceFanFault* fault) {
+static void service_fan_runtime_handback_publish(const ServiceFanFault* fault,
+    bool retireNonFanIntent) {
     if (!fault || fault->kind == SERVICE_FAN_FAULT_NONE) return;
     if (!service_runtime_lock_held_by_current_thread())
         debug_log("fan fault: handback published WITHOUT the runtime lock; the owned"
@@ -124,6 +144,15 @@ static void service_fan_runtime_handback_publish(const ServiceFanFault* fault) {
     int publishedProfileSlot = 0;
     bool nextHasIntent = false;
     EnterCriticalSection(&g_appLock);
+    if (retireNonFanIntent) {
+        // Failed Apply/Reset already rolled back (or attempted rollback of)
+        // non-fan tuning domains. Keep ONLY the physical GPU binding and any
+        // unresolved/emergency fan ownership so a later fan-only Apply can
+        // never resurrect rolled-back OC/power/lock/VF settings.
+        initialize_desired_settings_defaults(&g_serviceActiveDesired);
+        g_serviceActiveDesired.lockCi = -1;
+        g_serviceActiveDesired.powerLimitPct = POWER_LIMIT_DEFAULT_PCT;
+    }
     if (fault->handback == SERVICE_FAN_HANDBACK_DRIVER_AUTO) {
         // The driver has the fan: Green Curve no longer owns it.
         g_serviceActiveDesired.hasFan = 0;
@@ -134,15 +163,12 @@ static void service_fan_runtime_handback_publish(const ServiceFanFault* fault) {
         // Green Curve still holds the fan manually (forced to 100%), or could
         // not confirm either write: own the emergency duty, so every later
         // repair aims at maximum cooling rather than at the failed curve.
-        if (!hadIntent) {
+        if (!hadIntent && !retireNonFanIntent) {
             g_serviceActiveDesired = {};
             g_serviceActiveDesired.lockCi = -1;
             g_serviceActiveDesired.powerLimitPct = POWER_LIMIT_DEFAULT_PCT;
         }
-        g_serviceActiveDesired.hasFan = 1;
-        g_serviceActiveDesired.fanAuto = 0;
-        g_serviceActiveDesired.fanMode = FAN_MODE_FIXED;
-        g_serviceActiveDesired.fanPercent = FAN_RUNTIME_EMERGENCY_PERCENT;
+        fan_intent_hold_emergency(&g_serviceActiveDesired, FAN_RUNTIME_EMERGENCY_PERCENT);
     }
     g_serviceHasActiveDesired = service_scoped_has_owned_intent(g_serviceActiveDesired);
     nextHasIntent = g_serviceHasActiveDesired;
@@ -188,10 +214,10 @@ static void service_fan_runtime_handback_publish(const ServiceFanFault* fault) {
     // handback left.  A confirmed fan stall never captures or keeps a stash.
     const bool isRepeatedFailure =
         fault->kind == SERVICE_FAN_FAULT_REPEATED_FAILURES;
-    const bool keptForEpoch = standbyWindow && isRepeatedFailure &&
+    const bool keptForEpoch = !retireNonFanIntent && standbyWindow && isRepeatedFailure &&
         service_standby_fan_stash_use(&g_serviceStandbyFanStash, standbyEpoch,
             hadIntent, &previousDesired) == SERVICE_STANDBY_FAN_STASH_REPLAY;
-    const bool stashCaptured = !keptForEpoch &&
+    const bool stashCaptured = !retireNonFanIntent && !keptForEpoch &&
         service_standby_fan_stash_should_capture(standbyWindow, fault->kind,
             hadIntent, &previousDesired);
     if (keptForEpoch) {
@@ -209,11 +235,13 @@ static void service_fan_runtime_handback_publish(const ServiceFanFault* fault) {
         stash.handbackIntent = g_serviceActiveDesired;
         g_serviceStandbyFanStash = stash;
     } else {
-        service_standby_fan_stash_clear(!isRepeatedFailure
-            ? "a confirmed fan stall"
-            : (standbyWindow
-                ? "a fan handback that keeps nothing to replay"
-                : "a fan handback outside a standby window"));
+        service_standby_fan_stash_clear(retireNonFanIntent
+            ? "a failed Apply retired non-fan intent"
+            : (!isRepeatedFailure
+                ? "a confirmed fan stall"
+                : (standbyWindow
+                    ? "a fan handback that keeps nothing to replay"
+                    : "a fan handback outside a standby window")));
     }
     debug_log("standby fan stash: window=%d epoch=%llu kind=%s captured=%d keptEarlier=%d valid=%d previousMode=%s\n",
         standbyWindow ? 1 : 0, (unsigned long long)standbyEpoch,
@@ -245,4 +273,49 @@ static void service_fan_runtime_handback_publish(const ServiceFanFault* fault) {
         (unsigned int)record.fanIndex, (unsigned int)record.commandedPercent,
         (unsigned int)record.stalledForMs, gc_fan_fault_handback_name(record.handback),
         record.detail[0] ? record.detail : "<none>");
+}
+
+// Called with the runtime lock, before any write.  While a fan is held at its
+// emergency duty, a manual fan setting needs a deliberate choice.
+static bool service_fan_hold_admit_apply_locked(const ServiceRequest* request,
+    char* result, size_t resultSize) {
+    EnterCriticalSection(&g_appLock);
+    const ServiceFanFault fault = g_serviceFanFault;
+    LeaveCriticalSection(&g_appLock);
+    const FanRecoveryVerdict verdict = fan_recovery_request_verdict(
+        fan_recovery_hold_published(fault), fault.serial, request->desired,
+        request->flags, request->expectedFanFaultSerial);
+    if (verdict == FAN_RECOVERY_ALLOWED) return true;
+    set_message(result, resultSize, "Apply refused: %s", fan_recovery_refusal_text(verdict));
+    debug_log("service APPLY rejected: fan held (serial=%u handback=%s), mode=%d %s (answers serial=%u); operation=%llu\n",
+        (unsigned int)fault.serial, gc_fan_fault_handback_name(fault.handback),
+        request->desired.fanMode, verdict == FAN_RECOVERY_OUTDATED ? "answers an earlier failure" : "was not chosen since",
+        (unsigned int)request->expectedFanFaultSerial, (unsigned long long)request->operationId);
+    return false;
+}
+
+// A request without a fan leaves a held fan alone, even one that replaces the
+// whole intent: nothing writes the fan, and the service keeps owning the
+// emergency duty.  Returns whether that is the case; the caller passes it on with
+// this one Apply, so no other runtime operation can see it.  The request itself
+// stays as it was sent: a fan added to it would be written, and a release of
+// something else would release the fan.  Runtime lock held.
+static bool service_fan_hold_kept_locked(const DesiredSettings& desired) {
+    EnterCriticalSection(&g_appLock);
+    const bool hold = fan_recovery_hold_published(g_serviceFanFault);
+    const unsigned int serial = g_serviceFanFault.serial;
+    LeaveCriticalSection(&g_appLock);
+    if (!hold || desired.hasFan) return false;
+    debug_log("service APPLY: no fan setting requested; keeping the emergency duty (serial=%u)\n", serial);
+    return true;
+}
+
+// What an Apply that keeps the hold builds on: the owned settings without the
+// held fan, so no plan restarts, rewrites or releases it.
+static const DesiredSettings* service_intent_without_held_fan(bool fanHoldKept, DesiredSettings* storage) {
+    if (!g_serviceHasActiveDesired) return nullptr;
+    if (!fanHoldKept || !g_serviceActiveDesired.hasFan) return &g_serviceActiveDesired;
+    *storage = g_serviceActiveDesired;
+    fan_intent_strip(storage);
+    return storage;
 }

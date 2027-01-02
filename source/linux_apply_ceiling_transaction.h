@@ -25,6 +25,9 @@ struct LinuxApplyCeilingTransaction {
     ApplyClockCeilingArmResult armResult = APPLY_CEILING_ARM_NOT_NEEDED;
     bool armed = false;
     bool writeAttempted = false;
+    // A refused clamp could not be undone either; a clock limit may remain on
+    // the card even without a confirmed retainedTransitionCeilingMHz.
+    bool limitMayRemain = false;
     // The plan AS ARMED, cached for the rest of the transaction. The reset and
     // curve phases change the outgoing state the plan is derived from, so a
     // recomputed plan would describe a half-done transition and the witness

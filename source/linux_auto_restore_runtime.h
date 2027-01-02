@@ -527,11 +527,12 @@ static LinuxAutoRestoreOutcome daemon_automatic_restore_write(LinuxGpuController
         gc_strlcpy(outcome.message, sizeof(outcome.message), "could not build the restore request");
         return outcome;
     }
+    DesiredSettings hardware = request;
     const LinuxDaemonStateRecord* priorRecord = previousRecord ? previousRecord
         : (journal.present ? &journal.record : nullptr);
     if (priorRecord) ctl.gpu.memoryControlSurfaces |= priorRecord->memoryControlSurfaces;
     if (request.applicationScope != DESIRED_SCOPE_LEGACY &&
-        !daemon_resolve_scoped_ownership(ctl, previous, &request, &committed, err, sizeof(err))) {
+        !daemon_resolve_scoped_ownership(ctl, previous, &request, &committed, err, sizeof(err), &hardware)) {
         gc_strlcpy(outcome.message, sizeof(outcome.message), err);
         return outcome;
     }
@@ -618,7 +619,8 @@ static LinuxAutoRestoreOutcome daemon_automatic_restore_write(LinuxGpuController
         // which may name the card's location before a PCI renumbering.
         store_daemon_record(ctl, LINUX_DAEMON_RECORD_UNCERTAIN, &ctl.gpu.selectedGpu, &committed,
                             stateErr, sizeof(stateErr), 0, SERVICE_OPERATION_NONE, role, &binding);
-        daemon_enter_uncertain_state(ctl, "automatic restore write failed");
+        daemon_enter_uncertain_state(ctl, "automatic restore write failed",
+            linux_daemon_request_domains(hardware) | linux_daemon_request_domains(committed));
         auto_restore_note_automatic_failure(ctl, trigger, outcome.message,
                                             mutation.rollbackSucceeded, mutation.anyWrite);
         dlog("daemon auto-restore: %s failed -> %s (rollback=%d anyWrite=%d)\n",
@@ -690,7 +692,8 @@ static LinuxAutoRestoreOutcome daemon_automatic_restore_write(LinuxGpuController
         bool uncertaintyRecorded = store_daemon_record(ctl, LINUX_DAEMON_RECORD_UNCERTAIN, &committedTarget,
             &committed, uncertainErr, sizeof(uncertainErr), 0, SERVICE_OPERATION_NONE, role, &binding);
         const bool withdrawn = !uncertaintyRecorded && withdraw_leftover_active_record();
-        daemon_enter_uncertain_state(ctl, "automatic restore persistence failed");
+        daemon_enter_uncertain_state(ctl, "automatic restore persistence failed",
+            linux_daemon_request_domains(hardware) | linux_daemon_request_domains(committed));
         if (noWriteRestoreFailed) {
             gc_snprintf(outcome.message, sizeof(outcome.message),
                         "no hardware write; commit: %s; restore: %s",
@@ -717,19 +720,13 @@ static LinuxAutoRestoreOutcome daemon_automatic_restore_write(LinuxGpuController
     ctl.hasActiveDesired = hasOwned;
     if (mutation.memoryReleased) ctl.gpu.memoryControlSurfaces = 0;
     if (!hasOwned) { ctl.activeTarget = {}; ctl.activeTargetUuid = {}; ctl.activeTargetRole = GPU_LOCATION_ROLE_REQUIRED; }
+    ctl.stateUncertain = false;
+    ctl.uncertainDomains = ctl.lifecycleLostDomains = 0;
+    ctl.lockOpenByLimitOnly = false;
     ctl.fanFailureCount = 0;
-    if (ctl.fanOwnershipMarkerCommitted &&
-        (mutation.completedPhases & LINUX_MUTATION_FAN) != 0 &&
-        ctl.gpu.ownedFanCount == 0 &&
-        ((committed.hasFan && committed.fanMode == FAN_MODE_AUTO) ||
-         (!committed.hasFan &&
-          (request.applicationScope != DESIRED_SCOPE_LEGACY ||
-           (request.hasFan && request.fanMode == FAN_MODE_AUTO)))))
-        daemon_fan_ownership_retire(ctl, "automatic restore returned the fan");
+    daemon_settle_committed_fan(ctl, hardware, committed, "automatic restore", false);
     if (!hasOwned && keepRecovery)
         daemon_enter_uncertain_state(ctl, "unreleased recovery coverage remains");
-    else
-        ctl.stateUncertain = false;
     wake_fan_runtime(ctl);
     dlog("daemon auto-restore: %s committed -> %s\n",
          linux_auto_restore_trigger_name(trigger), outcome.message);
@@ -754,6 +751,8 @@ static void daemon_handle_resume_restore(LinuxGpuController& ctl, ServiceRespons
         gc_strlcpy(resp->message, sizeof(resp->message),
             "no active Green Curve intent; nothing to restore after resume");
         dlog("daemon resume: no active intent; nothing to restore\n");
+        // A fan held since before the suspend is the driver's again all the same.
+        daemon_fan_reconcile_driver_auto(ctl, "after the resume");
         populate_snapshot(ctl, &resp->snapshot, &resp->controlState);
         return;
     }
@@ -787,6 +786,8 @@ static void daemon_handle_resume_restore(LinuxGpuController& ctl, ServiceRespons
     dlog("daemon resume: result success=%d attempted=%d fanStashReplay=%d uncertain=%d: %s\n",
          outcome.success ? 1 : 0, outcome.attempted ? 1 : 0, replay ? 1 : 0,
          ctl.stateUncertain ? 1 : 0, outcome.message);
+    if (!outcome.success) daemon_note_settings_lost(ctl, "resume restore did not commit");
+    daemon_fan_reconcile_driver_auto(ctl, "after the resume");
     resp->status = outcome.success ? SERVICE_STATUS_OK : SERVICE_STATUS_ERROR;
     gc_strlcpy(resp->message, sizeof(resp->message),
                outcome.message[0] ? outcome.message : "resume restore failed");

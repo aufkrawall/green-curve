@@ -9,6 +9,7 @@
 #include "linux_auto_restore_policy.h"
 #include "auto_apply_failure_notice_policy.h"
 #include "fan_fault_notice_policy.h"
+#include "fan_heat_notice_policy.h"
 #include "live_sensor_strip.h"
 
 #include <stdio.h>
@@ -243,6 +244,11 @@ void print_linux_live_state_text(FILE* out, const ServiceResponse* response) {
         if (gc_fan_fault_compose(&snapshot.fanFault, notice, sizeof(notice),
                 title, sizeof(title), body, sizeof(body)))
             fprintf(out, "Fan fault: %s\n", notice);
+        const GcFanHeatInput heat = gc_fan_heat_input(snapshot);
+        if (gc_fan_heat_active(false, heat)) {
+            gc_fan_heat_compose(heat, notice, sizeof(notice), nullptr, 0, nullptr, 0);
+            fprintf(out, "Warning: %s\n", notice);
+        }
     }
     print_live_sensors_text(out, snapshot);  // protocol v40
     fputc('\n', out);

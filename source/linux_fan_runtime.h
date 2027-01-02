@@ -35,22 +35,15 @@ static FanRuntimeOutcome daemon_fixed_fan_maintain(LinuxGpuController& ctl, cons
     return ok ? FAN_RUNTIME_OUTCOME_SUCCESS : FAN_RUNTIME_OUTCOME_WRITE_FAILED;
 }
 
-static void daemon_fan_fault_clear(LinuxGpuController& ctl, const char* why) {
-    if (ctl.fanFault.kind == SERVICE_FAN_FAULT_NONE) return;
-    dlog("daemon fan fault: record kind=%u serial=%u cleared by %s\n",
-         (unsigned int)ctl.fanFault.kind, (unsigned int)ctl.fanFault.serial,
-         why ? why : "unspecified");
-    ctl.fanFault = ServiceFanFault{};
-}
+#include "linux_fan_fault_record.h"
 
-// A committed Apply or Reset ends any worker lockout: its failure count and its
-// fault record are history.  Caller holds g_lock.
+// A committed Reset ends any worker lockout: its failure count and its fault
+// record are history.  An Apply settles them with the fan it wrote
+// (daemon_settle_committed_fan).  Caller holds g_lock.
 static void daemon_fan_runtime_note_commit(LinuxGpuController& ctl, const char* why) {
     ctl.fanFailureCount = 0;
     daemon_fan_fault_clear(ctl, why);
 }
-
-#include "linux_fan_fault_record.h"
 
 // The worker gives the fan up: driver automatic control first, maximum cooling
 // when the driver refuses it, an UNCERTAIN record, the v39 fault record, and
@@ -61,17 +54,23 @@ static void daemon_fan_runtime_lockout(LinuxGpuController& ctl, gc_u32 kind, con
                                        unsigned int fanIndex, int commandedPercent,
                                        unsigned long long stalledForMs) {
     const char* why = reason && reason[0] ? reason : "fan runtime locked out";
-    bool autoOk = linux_backend_set_fan_auto(&ctl.gpu);
-    bool emergencyOk = false;
+    FanEmergencyHandbackReport report = {};
+    const bool autoOk = daemon_fan_ownership_return_or_cool(ctl, &report);
     if (fan_runtime_escalation_after_auto_restore(autoOk) ==
             FAN_RUNTIME_ESCALATION_EMERGENCY_MAX) {
-        emergencyOk = daemon_fan_ownership_force_emergency(ctl);
-        dlog("daemon: fan runtime emergency: driver auto restore failed, forced %d%% ok=%d\n",
-             FAN_RUNTIME_EMERGENCY_PERCENT, emergencyOk ? 1 : 0);
+        dlog("daemon: fan runtime emergency: outcome=%s %s\n",
+             fan_emergency_handback_outcome_name(report.outcome),
+             report.summary[0] ? report.summary : "none");
     }
-    const gc_u8 handback = autoOk ? (gc_u8)SERVICE_FAN_HANDBACK_DRIVER_AUTO
-        : (emergencyOk ? (gc_u8)SERVICE_FAN_HANDBACK_EMERGENCY_MAX
-                       : (gc_u8)SERVICE_FAN_HANDBACK_FAILED);
+    const gc_u8 handback = fan_emergency_handback_to_wire(report.outcome);
+    char faultDetail[SERVICE_FAN_FAULT_DETAIL_CHARS] = {};
+    if (!autoOk && report.summary[0]) {
+        // Put the compact per-fan handback summary first so the 104-byte wire
+        // detail never truncates the failing fan tag (e.g. [f3:auto+emg-fail]).
+        snprintf(faultDetail, sizeof(faultDetail), "%s; %s", report.summary, why);
+    } else {
+        gc_strlcpy(faultDetail, sizeof(faultDetail), why);
+    }
     const bool hadIntent = ctl.hasActiveDesired;
     const int previousMode = fan_owned_intent_mode(
         hadIntent && ctl.activeDesired.hasFan, ctl.activeDesired.fanMode,
@@ -121,7 +120,7 @@ static void daemon_fan_runtime_lockout(LinuxGpuController& ctl, gc_u32 kind, con
          ctl.hasActiveDesired ? 1 : 0,
          stateErr[0] ? stateErr : "persisted");
     daemon_fan_fault_record(ctl, kind, handback,
-        fanIndex, commandedPercent, stalledForMs, why);
+        fanIndex, commandedPercent, stalledForMs, faultDetail);
     daemon_enter_uncertain_after_fan_lockout(ctl, why, autoOk);
     daemon_standby_fan_stash_note_lockout(ctl, kind, hadIntent, &previousDesired,
         &previousTarget, wasUncertain, autoOk, recordPersisted);
@@ -206,13 +205,15 @@ static void daemon_fan_stall_check(LinuxGpuController& ctl, FanStallTracker* tra
 // ownership marker keeps the card's binding until a Reset on the proven card
 // returns the fan. The journal is untouched. Caller holds g_lock.
 static void daemon_fan_report_unproven(LinuxGpuController& ctl) {
-    if (!linux_daemon_fan_runtime_active(true, ctl.hasActiveDesired, ctl.stateUncertain, true,
+    const bool fanDormant = linux_daemon_fan_dormant(ctl);
+    if (!linux_daemon_fan_runtime_active(true, ctl.hasActiveDesired, fanDormant, true,
             ctl.activeDesired.hasFan != 0, ctl.activeDesired.fanMode, ctl.activeDesired.fanAuto != 0)) return;
     static const char kUnproven[] = "fan control stopped: this GPU's identity can no longer be confirmed";
     daemon_fan_ownership_latch_incomplete(ctl, kUnproven);
     daemon_fan_fault_record(ctl, SERVICE_FAN_FAULT_REPEATED_FAILURES, SERVICE_FAN_HANDBACK_FAILED,
                             0, 0, 0, kUnproven);
-    daemon_enter_uncertain_after_fan_lockout(ctl, kUnproven, false);  // marker kept, no write
+    // Marker kept, no write.  Which card carries the other settings is unknown, too.
+    daemon_enter_uncertain_after_fan_lockout(ctl, kUnproven, false, linux_daemon_owned_domains_mask(ctl));
     dlog("daemon: %s; no fan write, ownership retained for Reset\n", kUnproven);
 }
 
@@ -226,11 +227,13 @@ static void daemon_fan_report_unproven(LinuxGpuController& ctl) {
 static bool daemon_fan_worker_evaluate_state(LinuxGpuController& ctl, unsigned int* pollMsOut,
                                              bool* liveUuidUnreadable = nullptr) {
     if (liveUuidUnreadable) *liveUuidUnreadable = false;
+    // A fan setting from before a failure stays dormant during the hold.
+    const bool fanDormant = linux_daemon_fan_dormant(ctl);
     // The intent must be proven on the served card (a revoked binding, lost
     // PCI metadata, or another card at its old location is not the card it was
     // written for).
     bool active = linux_daemon_fan_runtime_active(ctl.gpuReady,
-        ctl.hasActiveDesired, ctl.stateUncertain,
+        ctl.hasActiveDesired, fanDormant,
         linux_gpu_identity_matches(&ctl.activeTarget, &ctl.gpu.selectedGpu) && daemon_active_intent_on_served(ctl),
         ctl.activeDesired.hasFan != 0, ctl.activeDesired.fanMode,
         ctl.activeDesired.fanAuto != 0);
@@ -238,7 +241,7 @@ static bool daemon_fan_worker_evaluate_state(LinuxGpuController& ctl, unsigned i
     // allowing maintenance writes: a hot-swapped GPU or conflicting marker must
     // be caught even before the next telemetry refresh.
     if (active && !daemon_fan_maintenance_authority_ok(ctl, liveUuidUnreadable)) active = false;
-    if (!active && linux_daemon_fan_runtime_active(true, ctl.hasActiveDesired, ctl.stateUncertain, true,
+    if (!active && linux_daemon_fan_runtime_active(true, ctl.hasActiveDesired, fanDormant, true,
             ctl.activeDesired.hasFan != 0, ctl.activeDesired.fanMode, ctl.activeDesired.fanAuto != 0))
         daemon_fan_report_unproven(ctl);
     if (pollMsOut) {

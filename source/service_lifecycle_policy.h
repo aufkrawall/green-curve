@@ -210,6 +210,7 @@ struct ServiceLifecycleEvent {
     ServiceLifecycleIdentity identity;
     gc_bool8 success;
     gc_bool8 writeAttempted;
+    gc_bool8 notPossible;  // refused before any write; the same retry fails again
     gc_bool8 driverProofReady;
     gc_bool8 controlledRecoveryValidated;
 };
@@ -452,7 +453,12 @@ static inline ServiceLifecycleDecision service_lifecycle_reduce(
         case SERVICE_LIFECYCLE_EVENT_STANDBY_WRITE_FINISHED:
             if (state->standbyPending && state->standbyWriteIssued) {
                 state->standbyWriteIssued = false;
-                if (!event->writeAttempted) {
+                if (!event->writeAttempted && event->notPossible) {
+                    // Not a readiness problem: later signals of this resume would
+                    // only repeat it.  The next suspend starts a new attempt.
+                    state->standbyPending = false;
+                    decision.result = SERVICE_LIFECYCLE_RESULT_NOT_POSSIBLE;
+                } else if (!event->writeAttempted) {
                     decision.result = SERVICE_LIFECYCLE_RESULT_TRANSIENT_NOT_READY;
                 } else {
                     state->standbyStashEpoch++;

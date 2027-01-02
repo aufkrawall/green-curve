@@ -308,6 +308,8 @@ static void populate_edits() {}
 static void gui_draft_capture_clean_projection() {}
 static void populate_desired_into_gui(const DesiredSettings*) { g_app.loadedSharedSlot = 0; }
 static void set_gui_state_dirty(bool dirty) { fixtureGuiDirty = dirty; }
+static int fixtureFanChoices;
+static void gui_fan_choice_made(const char*) { ++fixtureFanChoices; }
 static void gui_draft_capture_desired(const DesiredSettings*) {}
 static void gui_editor_base_attach(const DesiredSettings*, gc_u64, const char*) {}
 static void populate_global_controls() {}
@@ -435,6 +437,11 @@ int windows_gui_selection_sync_cases() {
         g_app.guiDraft.gpu.pciBus != 2 ||
         fixtureGuiPendingRefreshCalls == 0 || fixtureGuiEditorEnabledCalls == 0)
         return 15658;
+    // Loading a profile answers an open fan question only if it has a fan setting.
+    if (fixtureFanChoices != 0) return 15659;
+    fixtureGuiLoadedDesired.hasFan = 1;
+    gui_apply_loaded_shared_slot_to_editor(2, &fixtureGuiLoadedDesired);
+    if (fixtureFanChoices != 1) return 15659;
     return 0;
 }
 

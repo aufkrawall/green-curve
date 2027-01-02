@@ -47,6 +47,15 @@ struct GuiPreTailPointDecision {
     long long capturedOffsetHz = 0;
 };
 
+// Which applied points re-locking may retain at all. An editor filled from a
+// profile describes that profile, so nothing of the running settings belongs in
+// it. The anchor and tail of the running lock exist only because of that lock:
+// moving the lock releases them instead of turning them into typed points.
+static inline bool gui_pre_tail_retention_applies(
+    bool editorHoldsLoadedRecord, int activeLockCi, int ci) {
+    return !editorHoldsLoadedRecord && (activeLockCi < 0 || ci < activeLockCi);
+}
+
 // Decide whether a pre-anchor point with no explicit draft edit retains
 // Green Curve's own applied pre-anchor shape when re-locking (§5.3 / PLAN-11).
 // Live hardware programmed offsets (freqOffsets) are intentionally excluded:
@@ -82,6 +91,33 @@ static inline GuiPreTailPointDecision gui_pre_tail_point_decision(
         return out;
     }
     return out;
+}
+
+// Whether a requested curve point sits below the one before it. Only points the
+// user or the profile set can be wrong. Where the GPU will put a point nobody
+// set is only known to lie between what it shows now and stock plus the
+// requested offset, so it conflicts only if that whole range (plus a VF grid
+// step) is on the wrong side. The service checks the real curve before writing.
+struct GuiCurveOrderPoint {
+    int lowMHz = 0;
+    int highMHz = 0;
+    bool owned = false;
+};
+static inline GuiCurveOrderPoint gui_curve_order_point(int fieldMHz, bool owned, int projectedMHz) {
+    GuiCurveOrderPoint p;
+    p.owned = owned;
+    p.lowMHz = p.highMHz = fieldMHz;
+    if (!owned && projectedMHz > 0) {
+        if (projectedMHz < p.lowMHz) p.lowMHz = projectedMHz;
+        if (projectedMHz > p.highMHz) p.highMHz = projectedMHz;
+    }
+    return p;
+}
+static inline bool gui_curve_order_violated(const GuiCurveOrderPoint& previous,
+    const GuiCurveOrderPoint& point, int estimateToleranceMHz) {
+    if (!previous.owned && !point.owned) return false;
+    const int slack = previous.owned && point.owned ? 0 : estimateToleranceMHz;
+    return point.highMHz + slack < previous.lowMHz;
 }
 
 #endif

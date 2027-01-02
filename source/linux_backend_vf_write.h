@@ -95,6 +95,7 @@ static bool apply_curve_offsets_verified(LinuxGpuState* g, const int* targetOffs
     unsigned char* batchBuf = (unsigned char*)calloc(1, LB_CONTROL_BUF_SIZE);
     bool ok = false;
     if (baseControl && batchBuf && nvapi_read_control_table(g, baseControl, LB_CONTROL_BUF_SIZE)) {
+        bool landedEver = false;
         for (int pass = 0; pass < maxBatchPasses; pass++) {
             memcpy(batchBuf, baseControl, b->controlBufferSize);
             unsigned char writeMask[32] = {};
@@ -154,21 +155,31 @@ static bool apply_curve_offsets_verified(LinuxGpuState* g, const int* targetOffs
 
             bool anyPending = false;
             int exactPending = 0, firstExactPending = -1;
+            bool converged[VF_NUM_POINTS] = {}, benignZero[VF_NUM_POINTS] = {};
             for (int i = 0; i < VF_NUM_POINTS; i++) {
                 if (!desiredMask[i]) continue;
                 const bool precise = exactMask && exactMask[i];
-                pendingMask[i] = precise
-                    ? (!g->vfOffsetsHzValid || g->freqOffsetsHz[i] != desiredHz[i])
-                    : g->freqOffsets[i] != desiredOffsets[i];
+                converged[i] = precise ? g->vfOffsetsHzValid && g->freqOffsetsHz[i] == desiredHz[i]
+                                       : g->freqOffsets[i] == desiredOffsets[i];
+                benignZero[i] = !converged[i] && !precise &&
+                    vf_offset_zero_readback_is_benign(desiredOffsets[i],
+                        g->freqOffsets[i], g->curve[i].freq_kHz, VF_PLACEHOLDER_MAX_FREQ_MHz * 1000u);
+            }
+            const bool refusalProven = vf_zero_readbacks_prove_refusal(pendingMask, converged, benignZero,
+                VF_NUM_POINTS, pass > 0 || maxBatchPasses == 1, &landedEver);
+            if (!landedEver && !refusalProven)
+                lb_log("curve batch pass %d: no written point moved; the driver dropped the write, repeating it\n",
+                       pass + 1);
+            for (int i = 0; i < VF_NUM_POINTS; i++) {
+                if (!desiredMask[i]) continue;
+                const bool precise = exactMask && exactMask[i];
+                pendingMask[i] = !converged[i];
                 // Same rule as the Windows writer (main_runtime_gpu.cpp): an
                 // idle placeholder entry below the operating range that the
                 // driver pins at offset 0 can never converge.  Without this the
                 // loop spent every remaining pass (~1 s each) rewriting it and
                 // then failed -- and rolled back -- a curve that had landed.
-                if (pendingMask[i] && !precise &&
-                    vf_offset_zero_readback_is_benign(desiredOffsets[i],
-                        g->freqOffsets[i], g->curve[i].freq_kHz,
-                        VF_PLACEHOLDER_MAX_FREQ_MHz * 1000u)) {
+                if (benignZero[i] && refusalProven) {
                     if (!driverRefused[i]) {
                         driverRefused[i] = true;
                         lb_log("curve offset: driver refuses point %d (wrote %dkHz, readback pinned at 0, liveFreq=%ukHz); accepting as non-offsettable placeholder\n",

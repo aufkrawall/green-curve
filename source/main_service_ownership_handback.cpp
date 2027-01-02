@@ -18,6 +18,7 @@
 static volatile LONG g_serviceOwnershipMarkerCommitted = 0;
 static GpuAdapterInfo g_serviceOwnershipMarkerTarget = {};
 static gc_u32 g_serviceOwnershipGraphicsSurfaces = 0;
+static unsigned int g_serviceOwnershipOwnedFanCount = 0;
 // Guarded by the runtime lock.
 static OwnershipHandbackScope g_serviceHandbackPendingScope =
     OWNERSHIP_HANDBACK_SCOPE_NONE;
@@ -112,6 +113,8 @@ static bool service_ownership_marker_clear(const char* reason) {
     InterlockedExchange(&g_serviceOwnershipMarkerCommitted, 0);
     memset(&g_serviceOwnershipMarkerTarget, 0, sizeof(g_serviceOwnershipMarkerTarget));
     g_serviceOwnershipGraphicsSurfaces = 0;
+    g_serviceOwnershipOwnedFanCount = 0;
+    g_app.persistedOwnedFanCount = 0;
     char path[MAX_PATH] = {};
     if (!service_ownership_marker_path(path, sizeof(path))) return false;
     bool ok = gc_DeleteFileUtf8(path) != FALSE;
@@ -142,10 +145,41 @@ static bool service_ownership_current_target(GpuAdapterInfo* out) {
     return out->valid != 0;
 }
 
+static void service_ownership_marker_note_owned_fans(unsigned int count) {
+    if (!app_is_service_process() || count == 0) return;
+    if (count > MAX_GPU_FANS) count = MAX_GPU_FANS;
+    if (g_serviceHandbackRunning) {
+        if (count <= g_serviceHandbackMarker.ownedFanCount || !g_serviceHandbackMarker.targetGpu.valid) return;
+        g_serviceHandbackMarker.ownedFanCount = count;
+        g_app.persistedOwnedFanCount = count;
+        ServiceOwnershipMarker updated = g_serviceHandbackMarker;
+        if (!service_ownership_marker_store(&updated)) {
+            debug_log("ownership marker: could not persist handback ownedFanCount=%u\n", count);
+        }
+        return;
+    }
+    if (InterlockedExchangeAdd(&g_serviceOwnershipMarkerCommitted, 0) == 0 ||
+        count <= g_serviceOwnershipOwnedFanCount || !g_serviceOwnershipMarkerTarget.valid) return;
+    ServiceBootIdentity boot = {};
+    if (!service_query_boot_identity(&boot)) return;
+    ServiceOwnershipMarker marker = {};
+    service_ownership_marker_initialize(&marker, boot, &g_serviceOwnershipMarkerTarget);
+    marker.graphicsControlSurfaces = g_serviceOwnershipGraphicsSurfaces;
+    marker.ownedFanCount = count;
+    if (service_ownership_marker_store(&marker)) {
+        g_serviceOwnershipOwnedFanCount = count;
+        g_app.persistedOwnedFanCount = count;
+        debug_log("ownership marker: recorded ownedFanCount=%u\n", count);
+    } else {
+        debug_log("ownership marker: could not persist ownedFanCount=%u\n", count);
+    }
+}
+
 // The pre-write boundary.  Fail closed like the proof invalidation beside it:
 // a write whose ownership cannot be recorded is a write a crash could strand.
 static bool service_ownership_marker_ensure_before_write(bool forReset) {
     if (!app_is_service_process() || g_serviceHandbackRunning) return true;
+    g_app.onOwnedFanCount = &service_ownership_marker_note_owned_fans;
     // A note that this session ended in order no longer holds once it writes.
     service_session_note_sync("hardware write");
     bool namedResetTakeover = false;
@@ -177,6 +211,9 @@ static bool service_ownership_marker_ensure_before_write(bool forReset) {
     ServiceOwnershipMarker marker = {};
     service_ownership_marker_initialize(&marker, boot, target.valid ? &target : nullptr);
     marker.graphicsControlSurfaces = g_app.gpuOffsetRecoverySurfaces;
+    const bool sameTargetAsOld = target.valid && g_serviceOwnershipMarkerTarget.valid &&
+        gpu_adapter_has_same_pci_identity(&target, &g_serviceOwnershipMarkerTarget);
+    marker.ownedFanCount = sameTargetAsOld ? g_serviceOwnershipOwnedFanCount : 0u;
     if (!service_ownership_marker_store(&marker)) {
         debug_log("ownership marker: could not be committed; refusing the hardware write"
                   " (a crash after it could not be handed back)\n");
@@ -184,6 +221,8 @@ static bool service_ownership_marker_ensure_before_write(bool forReset) {
     }
     g_serviceOwnershipMarkerTarget = target;
     g_serviceOwnershipGraphicsSurfaces = marker.graphicsControlSurfaces;
+    g_serviceOwnershipOwnedFanCount = marker.ownedFanCount;
+    g_app.persistedOwnedFanCount = marker.ownedFanCount;
     InterlockedExchange(&g_serviceOwnershipMarkerCommitted, 1);
     if (namedResetTakeover) service_ownership_handback_finish_locked();
     // A session already suspending or shutting down notes the new marker too.
@@ -209,6 +248,7 @@ static bool service_ownership_marker_note_graphics_surface_before_write(gc_u32 s
         ServiceOwnershipMarker marker{};
         service_ownership_marker_initialize(&marker, boot, &g_serviceOwnershipMarkerTarget);
         marker.graphicsControlSurfaces = mask;
+        marker.ownedFanCount = g_serviceOwnershipOwnedFanCount;
         if (!service_ownership_marker_store(&marker)) {
             debug_log("graphics recovery: durable preparation failed surface=%u; refusing named control\n", (unsigned)surface);
             return false;
@@ -388,6 +428,8 @@ static bool service_ownership_handback_run_locked(const char* origin,
         return false;
     }
     if (writeAttemptedOut) *writeAttemptedOut = true;
+    g_app.onOwnedFanCount = &service_ownership_marker_note_owned_fans;
+    g_app.persistedOwnedFanCount = g_serviceHandbackMarker.ownedFanCount;
     g_app.gpuOffsetRecoverySurfaces |= g_serviceHandbackMarker.graphicsControlSurfaces;
     g_serviceHandbackRunning = true;
     debug_log("ownership handback (%s): returning %s GPU state to the driver"
@@ -397,25 +439,22 @@ static bool service_ownership_handback_run_locked(const char* origin,
 
     // Fan first: it is the only owned state that is unsafe without a
     // controller.  Idempotent when the driver already owns the fan.
+    // Non-transactional emergency handback ensures one failing fan never
+    // strands other controllable fans or rolls back verified protection.
     bool fanOk = true;
-    char fanDetail[128] = {};
-    if (g_app.fanSupported) {
-        set_last_apply_phase("ownership handback: fan to driver auto");
-        fanOk = nvml_set_fan_auto(fanDetail, sizeof(fanDetail));
-        if (fanOk) {
-            g_app.fanIsAuto = true;
-            g_app.activeFanMode = FAN_MODE_AUTO;
-            g_app.activeFanFixedPercent = 0;
-        } else if (fan_runtime_escalation_after_auto_restore(false) ==
-                   FAN_RUNTIME_ESCALATION_EMERGENCY_MAX) {
-            char emergencyDetail[128] = {};
-            bool emergencyOk = nvml_set_fan_manual(FAN_RUNTIME_EMERGENCY_PERCENT,
-                nullptr, emergencyDetail, sizeof(emergencyDetail));
-            debug_log("ownership handback (%s): driver auto fan refused (%s);"
-                      " forced %d%% ok=%d\n", origin,
-                fanDetail[0] ? fanDetail : "unknown", FAN_RUNTIME_EMERGENCY_PERCENT,
-                emergencyOk ? 1 : 0);
-        }
+    char fanDetail[192] = {};
+    FanEmergencyHandbackReport fanReport = {};
+    set_last_apply_phase("ownership handback: fan to driver auto");
+    fanOk = nvml_emergency_fan_handback(&fanReport, fanDetail, sizeof(fanDetail));
+    if (fanOk) {
+        g_app.fanIsAuto = true;
+        g_app.activeFanMode = FAN_MODE_AUTO;
+        g_app.activeFanFixedPercent = 0;
+        g_app.persistedOwnedFanCount = 0;
+    } else {
+        debug_log("ownership handback (%s): fan handback incomplete outcome=%s %s\n",
+            origin, fan_emergency_handback_outcome_name(fanReport.outcome),
+            fanReport.summary[0] ? fanReport.summary : "unknown");
     }
     debug_log("ownership handback (%s): fan -> driver auto ok=%d%s%s\n", origin,
         fanOk ? 1 : 0, fanDetail[0] ? " detail=" : "", fanDetail);
@@ -429,6 +468,11 @@ static bool service_ownership_handback_run_locked(const char* origin,
         debug_log("ownership handback (%s): reset to stock ok=%d attempted=%d detail=%s\n",
             origin, resetOk ? 1 : 0, resetAttempted ? 1 : 0,
             resetDetail[0] ? resetDetail : "none");
+        if (resetOk && !fanOk) {
+            // Reset verified driver control itself and retired marker and fault.
+            fanOk = true;
+            debug_log("ownership handback (%s): the Reset returned the fan the first attempt could not\n", origin);
+        }
     }
     g_serviceHandbackRunning = false;
 
@@ -443,8 +487,21 @@ static bool service_ownership_handback_run_locked(const char* origin,
         if (service_ownership_marker_store(&inFlight)) {
             g_serviceOwnershipMarkerTarget = inFlight.targetGpu;
             g_serviceOwnershipGraphicsSurfaces = inFlight.graphicsControlSurfaces;
+            g_serviceOwnershipOwnedFanCount = inFlight.ownedFanCount;
             InterlockedExchange(&g_serviceOwnershipMarkerCommitted, 1);
         }
+    }
+    if (!fanOk) {
+        // The emergency duty is this process's now: every client sees the
+        // failure, and a fan setting chosen before the restart cannot answer it.
+        ServiceFanFault fault = {};
+        fault.kind = SERVICE_FAN_FAULT_REPEATED_FAILURES;
+        fault.handback = fan_emergency_handback_to_wire(fanReport.outcome);
+        fault.serial = 1;
+        set_message(fault.detail, sizeof(fault.detail), "%s; %s handback",
+            fanReport.summary[0] ? fanReport.summary : "emergency handback incomplete", origin);
+        service_fan_runtime_handback_publish(&fault, scope == OWNERSHIP_HANDBACK_SCOPE_FULL);
+        service_publish_control_state();
     }
     if (!success) {
         set_message(detail, detailSize, "%s%s%s",

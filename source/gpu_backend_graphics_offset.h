@@ -113,11 +113,58 @@ static bool nvapi_verify_graphics_scalar_recovery(bool retireCoverage) {
     }
     return true;
 }
+// The driver's own offset adds to every VF point, so raising it lifts points that
+// are raised already above both the old and the new settings.  They come down
+// first; lowered points stay, they are what holds the curve down.  `only` limits
+// it to points that are written again afterwards.  False: some may still be
+// raised, so the offset must not go up.
+static bool nvapi_lower_raised_points(const bool* only, bool* wrote) {
+    const VfBackendSpec* backend = g_app.vfBackend;
+    if (!backend || !backend->readSupported || !backend->writeSupported) return true;  // nothing here raised one
+    bool read = false;
+    for (int round = 0; !read && round < 2; ++round) read = nvapi_read_curve() && nvapi_read_offsets();
+    if (!read) {
+        debug_log("raised points: the VF curve cannot be read; the GPU offset stays as it is\n");
+        return false;
+    }
+    int zeros[VF_NUM_POINTS] = {};
+    bool raised[VF_NUM_POINTS] = {};
+    int count = 0;
+    for (int ci = 0; ci < VF_NUM_POINTS; ++ci) {
+        raised[ci] = g_app.curve[ci].freq_kHz != 0 && g_app.freqOffsets[ci] > 0 &&
+            (g_app.vfMask[ci / 8] & (1u << (ci % 8))) != 0 && (!only || only[ci]);
+        count += raised[ci] ? 1 : 0;
+    }
+    if (!count) return true;
+    if (wrote) *wrote = true;
+    bool ok = false;
+    for (int round = 0; !ok && round < 2; ++round) ok = apply_curve_offsets_verified(zeros, raised, 2);
+    debug_log("raised points: lowered %d before the GPU offset rises from %d kHz ok=%d%s\n",
+        count, g_app.gpuClockOffsetkHz, ok ? 1 : 0, ok ? "" : "; the offset stays as it is");
+    return ok;
+}
+// Whether zeroing the driver's own offset, or one of the named controls, raises the
+// clocks.  One that cannot be read counts as if it did.
+static bool nvapi_offset_rises_to(int targetMHz, gc_u32 surfaces) {
+    if (!vf_curve_global_gpu_offset_supported() &&
+        (!g_app.readback.gpuOffset || g_app.gpuOffsetUncertainSurface || g_app.gpuClockOffsetkHz < targetMHz * 1000)) return true;
+    const gc_u32 named[] = {(gc_u32)CLOCK_OFFSET_SURFACE_P0, (gc_u32)CLOCK_OFFSET_SURFACE_GLOBAL};
+    for (gc_u32 surface : named) {
+        if (!(surfaces & graphics_scalar_recovery_bit(surface))) continue;
+        const auto now = nvml_exact_clock_read(g_nvml_api, g_app.nvmlDevice, NVML_CLOCK_GRAPHICS, surface);
+        if (!now.valid || now.value < targetMHz) return true;
+    }
+    return false;
+}
+static bool nvapi_lower_raised_points_before_reset(gc_u32 surfaces) {
+    return !nvapi_offset_rises_to(0, surfaces) || nvapi_lower_raised_points(nullptr, nullptr);
+}
 static bool nvapi_reset_graphics_scalar_controls(bool retireCoverage) {
     const gc_u32 mask = g_app.gpuOffsetRecoverySurfaces |
         graphics_scalar_recovery_bit(g_app.gpuOffsetUncertainSurface) |
         graphics_scalar_recovery_bit(g_app.gpuOffsetOwnedSurface);
     if (!graphics_scalar_recovery_mask_valid(mask)) return false;
+    if (!nvapi_lower_raised_points_before_reset(mask)) return false;
     constexpr gc_u32 surfaces[]{CLOCK_OFFSET_SURFACE_P0, CLOCK_OFFSET_SURFACE_GLOBAL};
     for (gc_u32 surface : surfaces) {
         const gc_u32 bit = graphics_scalar_recovery_bit(surface);

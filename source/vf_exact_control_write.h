@@ -82,9 +82,17 @@ static inline VfExactWriteResult vf_exact_control_write(const VfBackendSpec* bac
     if (batchPasses < 1) batchPasses = 1;
     if (batchPasses > 3) batchPasses = 3;
     if (policy == VF_WRITE_SINGLE_BATCH) batchPasses = 1;
+    // One failed call may be a passing refusal; the same points get one more try.
+    bool repeatAllowed = policy != VF_WRITE_SINGLE_BATCH;
     for (int pass = 0; pass < batchPasses && r.firstCi >= 0; ++pass) {
         if (!io.mayWrite()) { r.status = VF_EXACT_BUDGET_EXHAUSTED; return r; }
-        if (!write(-1) || !read()) return r;
+        if (!write(-1)) {
+            if (!repeatAllowed || !io.mayWrite()) return r;
+            repeatAllowed = false;
+            if (!read()) return r;
+            if (r.firstCi >= 0 && !write(-1)) return r;
+        }
+        if (!read()) return r;
     }
     if (policy == VF_WRITE_SINGLE_BATCH) {
         r.strategyRestricted = r.firstCi >= 0;

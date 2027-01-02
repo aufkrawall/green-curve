@@ -220,7 +220,10 @@ static void gui_pending_evaluate_fan(GuiPendingChanges* out) {
 
     // Same predicate capture_gui_apply_settings() uses for its fanChanged
     // verdict, so the button and the apply path cannot disagree.
-    bool fanChanged = !fixedTextValid ||
+    const bool fanChoiceConfirmsHold = g_app.guiFanChoice.chosen &&
+        g_app.guiFanChoice.holdSerial != 0 &&
+        fan_recovery_hold_published(g_app.serviceFanFault);
+    bool fanChanged = !fixedTextValid || fanChoiceConfirmsHold ||
         !fan_setting_matches_current(g_app.guiFanMode, fanPercent,
                                      &g_app.guiFanCurve);
     if (!fanChanged) return;

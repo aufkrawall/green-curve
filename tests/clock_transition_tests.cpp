@@ -17,7 +17,8 @@ constexpr int VF_NUM_POINTS=128, MAX_GPU_FANS=4;
 using gc_u32=unsigned int;
 enum LockMode:int {LOCK_MODE_NONE=0,LOCK_MODE_FLATTEN=1,LOCK_MODE_HARD=2};
 enum GpuFamily:int {GPU_FAMILY_UNKNOWN=0,GPU_FAMILY_PASCAL=1,GPU_FAMILY_TURING=2};
-enum {NVML_SUCCESS=0,NVML_ERROR_NOT_SUPPORTED=3,
+using nvmlReturn_t=int;
+enum {NVML_SUCCESS=0,NVML_ERROR_NOT_SUPPORTED=3,NVML_ERROR_UNKNOWN=999,
       NVML_CLOCK_GRAPHICS=0,NVML_CLOCK_SM=1,NVML_CLOCK_MEM=2,
       NVML_CLOCK_ID_CURRENT=0,NVML_TEMPERATURE_GPU=0,
       NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW=0,
@@ -79,7 +80,8 @@ static bool refuseArm=false;
 // no locked-clock control at all, which the two cases must not be confused.
 static int armRefusalCode=1;
 static int setCap(int,unsigned int,unsigned int hi){++armCalls;if(refuseArm)return armRefusalCode;cap=hi;return 0;}
-static int resetCap(int){++resets;if(refuseReset)return NVML_ERROR_NOT_SUPPORTED;cap=0;return 0;}
+static int resetRefusalCode=NVML_ERROR_NOT_SUPPORTED;
+static int resetCap(int){++resets;if(refuseReset)return resetRefusalCode;cap=0;return 0;}
 enum ServiceMutationDomain : gc_u32 {
     SERVICE_MUTATION_DOMAIN_RESET_BASELINE = 1u << 0,
     SERVICE_MUTATION_DOMAIN_GPU_OFFSET = 1u << 1,
@@ -172,6 +174,10 @@ template<class T> static bool linux_write_reset_memory(LinuxGpuState*, T) { retu
 template<class T> static bool linux_reset_memory_matches(LinuxGpuState*, T) { return false; }
 static bool linux_backend_confirm_write_identity(LinuxGpuState* g, char*, size_t) { return g && g->writeIdentityResolved; }
 static bool linux_rollback_refresh_vf(LinuxGpuState*) { return true; }
+struct NvmlClockOffsetReadback { bool offsetValid; int offsetMHz; };
+static NvmlClockOffsetReadback nvml_read_clock_offset(LinuxGpuState*, unsigned int) { return {}; }
+struct FixtureExactRead { bool valid; int value; };
+template<class... A> static FixtureExactRead nvml_exact_clock_read(A...) { return {}; }
 #include "linux_backend_rollback.h"
 static bool linux_apply_reset_baseline_vf_curve(LinuxGpuState*) {++curveOffsetWrites;return true;}
 static bool linux_write_named_graphics(LinuxGpuState* g, gc_u32 surface, int value) {
@@ -202,7 +208,8 @@ struct App {
  Point curve[VF_NUM_POINTS]{}; int freqOffsets[VF_NUM_POINTS]{};
  long long freqOffsetsHz[VF_NUM_POINTS]{}; bool vfOffsetsHzValid{};
  long long curveFrequencyHz[VF_NUM_POINTS]{}; bool vfFrequenciesHzValid{};
- int gpuClockOffsetkHz{}; LockMode lockMode{};
+ int gpuClockOffsetkHz{}; LockMode lockMode{},appliedLockMode{};
+ int lockedVi=-1,lockedCi=-1,appliedLockVi=-1,appliedLockCi=-1; bool guiLockTracksAnchor=true;
  GpuFamily gpuFamily{};
  unsigned int appliedLockFreq{},lockedFreq{},transitionClockCapMHz{}; bool transitionClockCapActive{};
  int readback{}; bool powerLimitWriteUncertain{},memOffsetWriteUncertain{};
@@ -217,7 +224,8 @@ static bool nvml_set_gpu_locked_clocks(unsigned int lo,unsigned int hi,char*,siz
  int rc=setCap(0,lo,hi);
  if(notSupportedOut)*notSupportedOut=(rc==NVML_ERROR_NOT_SUPPORTED);
  return rc==0;}
-static bool nvml_reset_gpu_locked_clocks(char*,size_t){return resetCap(0)==0;}
+static bool nvml_reset_gpu_locked_clocks(char*,size_t,bool* notSupportedOut=nullptr){
+ const int rc=resetCap(0);if(notSupportedOut)*notSupportedOut=rc==NVML_ERROR_NOT_SUPPORTED;return rc==0;}
 static const char* lock_mode_name(LockMode){return "fixture";}
 static unsigned int displayed_curve_mhz(unsigned int khz){return khz/1000;}
 static unsigned int curve_point_verify_tolerance_mhz(int){return 8;}
@@ -629,8 +637,14 @@ static int run(){
    CHECK(!linux_apply_reset_baseline_locked_clocks(&g,tx,&flat));
    CHECK(resets==1);
    g.retainedTransitionCeilingMHz=0;g.family=GPU_FAMILY_TURING;
-   CHECK(!linux_apply_reset_baseline_locked_clocks(&g,tx,&flat));
+   // "Not supported" with nothing set means there is nothing to release, on
+   // any family.  Any other refusal still counts.
+   CHECK(linux_apply_reset_baseline_locked_clocks(&g,tx,&flat));
    CHECK(resets==2);
+   resetRefusalCode=1;
+   CHECK(!linux_apply_reset_baseline_locked_clocks(&g,tx,&flat));
+   resetRefusalCode=NVML_ERROR_NOT_SUPPORTED;
+   CHECK(resets==3);
    g.family=GPU_FAMILY_UNKNOWN;refuseReset=false;
    // A generic refusal on capable hardware keeps refusing even without a lock.
    armRefusalCode=1;
@@ -1083,6 +1097,19 @@ static int run(){
  CHECK(!vf_offset_zero_readback_is_benign(-100000,0,400000,500000));
  CHECK(!vf_offset_zero_readback_is_benign(100000,0,2500000,500000));
  CHECK(!vf_offset_zero_readback_is_benign(100000,0,0,500000));
+ {
+  // Point 0 reads back zero like a refused one.  Only another point that moved proves it.
+  const bool written[3]={true,true,true}, onlyZero[3]={true,false,false}, zero[3]={true,false,false};
+  const bool dropped[3]={false,false,false}, moved[3]={false,true,true};
+  bool landed=false;
+  CHECK(!vf_zero_readbacks_prove_refusal(written,dropped,zero,3,false,&landed)&&!landed);
+  CHECK(!vf_zero_readbacks_prove_refusal(written,dropped,zero,3,true,&landed)&&!landed);
+  CHECK(vf_zero_readbacks_prove_refusal(written,moved,zero,3,false,&landed)&&landed);
+  CHECK(vf_zero_readbacks_prove_refusal(onlyZero,dropped,zero,3,false,&landed));
+  landed=false;
+  CHECK(!vf_zero_readbacks_prove_refusal(onlyZero,dropped,zero,3,false,&landed));
+  CHECK(vf_zero_readbacks_prove_refusal(onlyZero,dropped,zero,3,true,&landed)&&!landed);
+ }
  CHECK(!apply_recovery_permits_release(ApplyRecoveryResult{}));
  CHECK(!apply_clock_witness_counts_toward_verdict(true,false,true));
  CHECK(apply_clock_witness_counts_toward_verdict(true,false,false));
@@ -1099,23 +1126,27 @@ static int run(){
    CHECK(linux_apply_clock_ceiling_plan(&g,tx,&cleanup,&previousFlat).required);
    tx = {};CHECK(!tx.scopedCurveTransition);
  }
- g_nvml_api=g.nvml;g_app.lockMode=LOCK_MODE_HARD;g_app.appliedLockFreq=2500;
+ g_nvml_api=g.nvml;
+ const auto ownLock=[]{g_app.lockMode=g_app.appliedLockMode=LOCK_MODE_HARD;g_app.appliedLockFreq=2500;};
+ ownLock();
  // A guard's destructor never releases an abandoned/partly written state.
  cap=2500;resets=0;
  {ApplyClockCeilingGuard guard(&next);CHECK(guard.arm()==APPLY_CEILING_ARM_INSTALLED);}
  CHECK(cap==2500&&resets==0&&g_app.transitionClockCapActive);
  for(int scalarFails=0;scalarFails<2;++scalarFails)for(int curveFails=0;curveFails<2;++curveFails){
-   failScalar=scalarFails;failCurve=curveFails;scalarWrites=curveWrites=0;resets=0;
+   failScalar=scalarFails;failCurve=curveFails;scalarWrites=curveWrites=0;resets=0;ownLock();
    {ApplyClockCeilingGuard guard(&next);CHECK(guard.arm()==APPLY_CEILING_ARM_INSTALLED);
     char result[256]{};CHECK(!apply_recover_clock_failure(guard,"injected partial write",result,sizeof(result)));
     // The service claims "returned to stock" only from this exact sentence.
     CHECK((std::strstr(result,GC_APPLY_RECOVERY_VERIFIED_TEXT)!=nullptr)==(!scalarFails&&!curveFails));}
    CHECK(scalarWrites==1);CHECK(curveWrites==(scalarFails?0:1));
    CHECK(resets==(!scalarFails&&!curveFails?1:0));
+   // Only a verified stock curve ends the lock record; otherwise a retry needs it.
+   CHECK(service_lock_markers_claim_lock(g_app)==(scalarFails||curveFails));
  }
 
  // Late failure after final release must acquire protection again before reset.
- failScalar=false;failCurve=true;scalarWrites=curveWrites=0;resets=0;
+ failScalar=false;failCurve=true;scalarWrites=curveWrites=0;resets=0;ownLock();
  {ApplyClockCeilingGuard guard(&next);CHECK(guard.arm()==APPLY_CEILING_ARM_INSTALLED);
   resetCap(0);guard.adopt("final release");CHECK(!guard.armed&&cap==0);
   char result[256]{};CHECK(!apply_recover_clock_failure(guard,"late fan failure",result,sizeof(result)));
@@ -1126,6 +1157,41 @@ static int run(){
   cap=3000;char result[256]{};
   CHECK(!apply_recover_clock_failure(guard,"partial final pin write",result,sizeof(result)));
   CHECK(cap==2500);}
+ // A re-arm the driver refuses must not take away the limit that already holds
+ // the half-written curve down.  The outgoing profile was flattened, so there is
+ // no hard lock to fall back to.
+ const App lockedApp=g_app;g_app.transitionClockCapActive=false;
+ g_app.lockMode=LOCK_MODE_FLATTEN;g_app.appliedLockMode=LOCK_MODE_NONE;g_app.appliedLockFreq=0;
+ g_app.curve[0].freq_kHz=2500000;
+ {ApplyClockCeilingGuard guard(&next);CHECK(guard.arm()==APPLY_CEILING_ARM_INSTALLED);
+  refuseArm=true;armRefusalCode=1;resets=0;const int before=scalarWrites;char result[256]{};
+  CHECK(!apply_recover_clock_failure(guard,"half-written curve",result,sizeof(result)));
+  CHECK(std::strstr(result,"Recovery stopped")&&scalarWrites==before);
+  CHECK(cap==2500&&resets==0&&g_app.transitionClockCapActive&&g_app.transitionClockCapMHz==2500);}
+ // Nor may the next Apply, which then still says truthfully that nothing changed.
+ {ApplyClockCeilingGuard guard(&next);CHECK(guard.arm()==APPLY_CEILING_ARM_REFUSED);
+  CHECK(cap==2500&&resets==0&&g_app.transitionClockCapActive&&!guard.limitMayRemain);}
+ g_app=lockedApp;
+ // The driver set the clamp, reported an error, and then refused the undo: the
+ // limit goes on record and the message does not claim that nothing changed.
+ // Without locked-clock control there is nothing that could remain.
+ for(int noControl=0;noControl<2;++noControl){
+  const App saved=g_app;g_app.transitionClockCapActive=false;g_app.transitionClockCapMHz=0;
+  g_app.appliedLockMode=LOCK_MODE_NONE;g_app.appliedLockFreq=0;
+  refuseReset=true;resetRefusalCode=noControl?NVML_ERROR_NOT_SUPPORTED:NVML_ERROR_UNKNOWN;
+  ApplyClockCeilingGuard guard(&next);CHECK(guard.arm()==APPLY_CEILING_ARM_REFUSED);
+  char message[512]{};guard.refusal_message(message,sizeof(message));
+  CHECK(guard.limitMayRemain==!noControl&&g_app.transitionClockCapActive==!noControl);
+  CHECK(noControl||g_app.transitionClockCapMHz==guard.plan.ceilingMHz);
+  CHECK((std::strstr(message,"No clock settings were changed")!=nullptr)==(noControl!=0));
+  refuseReset=false;resetRefusalCode=NVML_ERROR_NOT_SUPPORTED;g_app=saved;
+ }
+ // The undo puts an owned hard lock back; when that fails, the lock stays on
+ // record as the lock it is, not as a temporary limit any Apply may release.
+ {const App saved=g_app;g_app.transitionClockCapActive=false;ownLock();
+  ApplyClockCeilingGuard guard(&next);CHECK(guard.arm()==APPLY_CEILING_ARM_REFUSED);
+  CHECK(guard.limitMayRemain&&!g_app.transitionClockCapActive&&g_app.appliedLockFreq==2500);g_app=saved;}
+ refuseArm=false;armRefusalCode=NVML_ERROR_NOT_SUPPORTED;
  // The next apply uses a retained cap even when intent/curve markers changed.
  g_app.lockMode=LOCK_MODE_NONE;g_app.curve[0].freq_kHz=3600000;
  CHECK(apply_outgoing_ceiling_mhz()==2500);

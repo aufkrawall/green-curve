@@ -334,6 +334,7 @@ static void unlock_all() {
 #include "main_data_paths.cpp"
 #include "main_service_auto_apply_failure.cpp"
 #include "main_service_fan_fault.cpp"
+#include "service_control_state.h"
 #include "main_service_live_sensors.cpp"
 #include "main_state_sync.cpp"
 #include "main_service_recovery_clock.cpp"
@@ -578,6 +579,10 @@ static void unlock_all() {
 
 #include "fan_curve_dialog.cpp"
 #include "xbar_dialog.cpp"
+
+// Both defined in main_runtime_gpu.cpp.
+static int curve_stock_base_khz_for_point(int pointIndex);
+static unsigned int curve_point_verify_tolerance_mhz(int pointIndex);
 
 static bool capture_gui_desired_settings(DesiredSettings* desired, bool includeCurrentGlobals, bool expandLockedTail, char* err, size_t errSize) {
     if (!desired) return false;

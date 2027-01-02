@@ -83,7 +83,8 @@ bool linux_daemon_apply_checked(const GpuAdapterInfo* target,
                                 const DesiredSettings* desired, bool interactive,
                                 const ServiceStateEnvelope* expected,
                                 ServiceResponse* response,
-                                char* result, size_t resultSize, gc_u64 reviewedControls = 0);
+                                char* result, size_t resultSize, gc_u64 reviewedControls = 0,
+                                bool fanChosen = false, gc_u32 shownFanFault = 0);
 bool linux_daemon_reset_checked(const GpuAdapterInfo* target,
                                 const ServiceStateEnvelope* expected,
                                 ServiceResponse* response,

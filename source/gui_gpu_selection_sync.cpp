@@ -110,6 +110,7 @@ static void gui_apply_loaded_shared_slot_to_editor(int slot,
     // "apply shared slot N" so it works under the shared-only policy.
     g_app.loadedSharedSlot = slot;
     set_gui_state_dirty(true);
+    if (desired->hasFan) gui_fan_choice_made("shared profile");
     gui_draft_capture_desired(desired);
     gui_editor_base_attach(desired, 0, "shared load");
     populate_global_controls();

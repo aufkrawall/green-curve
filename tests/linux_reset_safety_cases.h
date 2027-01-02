@@ -185,9 +185,13 @@ static int run_linux_reset_safety_cases(LinuxGpuState& lim) {
     fanFixed.hasFan = 1; fanFixed.fanMode = FAN_MODE_FIXED; fanFixed.fanPercent = 65;
     LinuxMutationResult overCap = lifetime_backend_apply(&lim, ceiling, &fanFixed, nullptr, &fanFixed, rErr, sizeof(rErr));
     RS_ASSERT(!overCap.success && g_rsMock.fanSpeedCalls == 0, 15837, "manual fan write > persistedOwnedFanCount refused");
-    lim.emergencyFanWriteActive = true;
-    RS_ASSERT(lifetime_backend_set_curve_fan_percent(&lim, 100u) && g_rsMock.fanSpeedCalls == 2, 15878, "emergency 100% fan write succeeds");
-    lim.emergencyFanWriteActive = false;
+    // The driver refuses Auto: every listed fan cools, whatever the marker covers.
+    g_rsMock.fanPolicy[1] = NVML_FAN_POLICY_MANUAL;
+    lim.nvml.setDefaultFanSpeed = nullptr;
+    FanEmergencyHandbackReport cooled = {};
+    RS_ASSERT(!lifetime_backend_emergency_fan_handback(&lim, &cooled) && g_rsMock.fanSpeedCalls == 2 &&
+        cooled.outcome == FAN_HANDBACK_OUTCOME_EMERGENCY_COOLING, 15878, "emergency 100% fan write succeeds");
+    lim.nvml.setDefaultFanSpeed = rs_set_default_fan;
     g_rsMock.fanCount = 0u; g_rsMock.fanAutoCalls = 0;
     DesiredSettings fanAuto = {};
     fanAuto.hasFan = 1; fanAuto.fanMode = FAN_MODE_AUTO; fanAuto.fanAuto = 1;
@@ -281,9 +285,10 @@ static int run_linux_reset_safety_cases(LinuxGpuState& lim) {
     RS_ASSERT(!lifetime_backend_set_curve_fan_percent(&lim, 80u) && g_rsMock.fanSpeedCalls == 0, 15892, "curve worker refuses manual undercount 1<2");
     LinuxMutationResult underManual = lifetime_backend_apply(&lim, ceiling, &fanFixed, &fanFixed, &fanFixed, rErr, sizeof(rErr));
     RS_ASSERT(!underManual.success && g_rsMock.fanSpeedCalls == 0, 15893, "manual Apply refuses undercount 1<2");
-    lim.emergencyFanWriteActive = true;
-    RS_ASSERT(lifetime_backend_set_curve_fan_percent(&lim, 100u) && g_rsMock.fanSpeedCalls == 1, 15894, "emergency 100% exempt from manual undercount");
-    lim.emergencyFanWriteActive = false;
+    cooled = {};
+    RS_ASSERT(!lifetime_backend_emergency_fan_handback(&lim, &cooled) && g_rsMock.fanSpeedCalls == 1 &&
+        g_rsMock.fanAutoCalls == 0 && cooled.outcome == FAN_HANDBACK_OUTCOME_PARTIAL,
+        15894, "an undercounted handback cools the visible fan and does not call the other one safe");
     lim.ownedFanCount = lim.persistedOwnedFanCount = 0u; lim.fanOwnershipMarkerActive = false;
 
     // Astra R6 B1: read-only zero-valued P0 (no setClockOffsets) must NOT block Reset of writable GLOBAL.

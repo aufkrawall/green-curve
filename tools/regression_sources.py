@@ -15,6 +15,7 @@ REGRESSION_SOURCES = (
     'power_recovery_tests.cpp',
     'fan_request_apply_tests.cpp',
     'fan_intent_tests.cpp',
+    'client_contract_tests.cpp',
     'fan_stall_tests.cpp',
     'fan_handback_runtime_tests.cpp',
     'standby_fan_stash_tests.cpp',
@@ -137,6 +138,8 @@ REGRESSION_SOURCES = (
     'tui_profile_tools_tests.cpp',
     'gpu_generation_sim_tests.cpp',
     'gpu_generation_sim_edge_tests.cpp',
+    'sim_virtual_world_tests.cpp',
+    'sim_differential_tests.cpp',
     'service_restart_coordination_tests.cpp',
     'update_settings_order_tests.cpp',
 )

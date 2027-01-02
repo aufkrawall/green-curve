@@ -198,6 +198,8 @@ static void populate_service_state_response(ServiceResponse* response) {
         &g_serviceGpuGeneration, 0, 0);
     state.gpuPhase = (gc_u32)effectivePhase;
     state.activeDesiredValid = g_serviceHasActiveDesired;
+    state.controlRevision = service_control_revision_locked();
+    state.unverifiedDomains = service_unverified_domains_locked();
     state.validSections = SERVICE_STATE_SECTION_ACTIVE_INTENT;
 
     bool adapterValid = candidate.snapshot.adapterCount > 0 &&
@@ -263,9 +265,9 @@ static void populate_service_state_response(ServiceResponse* response) {
     // reader acts on (debug_log_steady_state_policy.h).  Decided under the
     // publication lock, which serializes the static tracker; logged after.
     static gc_log_steady::Tracker s_envelopeLog = {};
-    char key[160] = {};
+    char key[192] = {};
     StringCchPrintfA(key, ARRAY_COUNT(key),
-        "instance=%llu gpuGeneration=%llu phase=%u valid=0x%02X topology=%llu desired=%d",
+        "instance=%llu gpuGeneration=%llu phase=%u valid=0x%02X topology=%llu desired=%d notInForce=0x%x",
         (unsigned long long)response->state.serviceInstanceId,
         (unsigned long long)response->state.gpuGeneration,
         // Explicit width: gc_u32 is `unsigned long`, 64-bit on MinGW/LP64 and
@@ -273,7 +275,8 @@ static void populate_service_state_response(ServiceResponse* response) {
         (unsigned int)response->state.gpuPhase,
         (unsigned int)response->state.validSections,
         (unsigned long long)response->state.topologySignature,
-        response->state.activeDesiredValid ? 1 : 0);
+        response->state.activeDesiredValid ? 1 : 0,
+        (unsigned int)response->state.unverifiedDomains);
     gc_log_steady::Decision logDecision = gc_log_steady::observe(
         &s_envelopeLog, key, GetTickCount64(),
         (unsigned long long)response->state.stateRevision, g_debug_log_verbose);

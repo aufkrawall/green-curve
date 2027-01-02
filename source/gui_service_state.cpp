@@ -9,6 +9,7 @@
 #include "gui_draft_desired_policy.h"
 #include "gui_service_io_queue_policy.h"
 #include "gui_service_resync_policy.h"
+#include "gui_fan_recovery.h"
 #include "gui_fan_fault_notice.h"  // includes gui_auto_restore_notice.h
 
 static bool g_guiRenderTransactionActive = false;
@@ -69,52 +70,9 @@ static void gui_draft_bind_current_ready_state() {
     g_app.guiDraft.detached = false;
 }
 
-static void gui_draft_capture_clean_projection() {
-    gui_editor_base_clear_typed();
-    memset(g_app.guiDraft.curveMHz, 0, sizeof(g_app.guiDraft.curveMHz));
-    memset(g_app.guiDraft.curveValueValid, 0,
-        sizeof(g_app.guiDraft.curveValueValid));
-    memset(g_app.guiDraft.curveText, 0, sizeof(g_app.guiDraft.curveText));
-    for (int vi = 0; vi < g_app.numVisible; ++vi) {
-        int ci = g_app.visibleMap[vi];
-        if (ci < 0 || ci >= VF_NUM_POINTS) continue;
-        unsigned int value = g_app.appliedCurveMHz[ci];
-        if (!value) value = displayed_curve_mhz(g_app.curve[ci].freq_kHz);
-        if (!value) continue;
-        g_app.guiDraft.curveMHz[ci] = value;
-        g_app.guiDraft.curveValueValid[ci] = true;
-        StringCchPrintfA(g_app.guiDraft.curveText[ci],
-            ARRAY_COUNT(g_app.guiDraft.curveText[ci]), "%u", value);
-    }
-    StringCchPrintfA(g_app.guiDraft.gpuOffsetText,
-        ARRAY_COUNT(g_app.guiDraft.gpuOffsetText), "%d",
-        g_app.guiGpuOffsetMHz);
-    StringCchPrintfA(g_app.guiDraft.gpuOffsetExcludeLowText,
-        ARRAY_COUNT(g_app.guiDraft.gpuOffsetExcludeLowText), "%d",
-        g_app.guiGpuOffsetExcludeLowCount);
-    StringCchPrintfA(g_app.guiDraft.memOffsetText,
-        ARRAY_COUNT(g_app.guiDraft.memOffsetText), "%d",
-        g_app.guiMemOffsetMHz);
-    StringCchPrintfA(g_app.guiDraft.powerLimitText,
-        ARRAY_COUNT(g_app.guiDraft.powerLimitText), "%d",
-        g_app.guiPowerLimitPct);
-    StringCchPrintfA(g_app.guiDraft.fanFixedText,
-        ARRAY_COUNT(g_app.guiDraft.fanFixedText), "%d",
-        g_app.guiFanFixedPercent);
-    StringCchPrintfA(g_app.guiDraft.xbarOffsetText,
-        ARRAY_COUNT(g_app.guiDraft.xbarOffsetText), "%d",
-        g_app.guiXbarOffsetKhz / 1000);
-    StringCchPrintfA(g_app.guiDraft.xbarMsvddOffsetText,
-        ARRAY_COUNT(g_app.guiDraft.xbarMsvddOffsetText), "%d",
-        g_app.guiXbarMsvddOffsetUv / 1000);
-    StringCchPrintfA(g_app.guiDraft.sysClkOffsetText,
-        ARRAY_COUNT(g_app.guiDraft.sysClkOffsetText), "%d",
-        g_app.guiSysClkOffsetKhz / 1000);
-    StringCchPrintfA(g_app.guiDraft.videoClkOffsetText,
-        ARRAY_COUNT(g_app.guiDraft.videoClkOffsetText), "%d",
-        g_app.guiVideoClkOffsetKhz / 1000);
-    gui_draft_bind_current_ready_state();
-}
+#include "gui_draft_projection.h"
+#include "gui_draft_rebase.h"
+#include "unverified_domains_policy.h"
 
 static void gui_draft_begin_user_edit() {
     if (gui_state_dirty()) return;
@@ -128,6 +86,7 @@ static void gui_draft_begin_user_edit() {
 static void gui_draft_capture_curve_value(int ci, const char* text) {
     if (ci < 0 || ci >= VF_NUM_POINTS) return;
     gui_draft_begin_user_edit();
+    ++g_app.guiDraftRevision;
     int value = 0;
     bool valid = text && parse_int_strict(text, &value) && value > 0;
     g_app.guiDraft.curveValueValid[ci] = valid;
@@ -142,6 +101,7 @@ static void gui_draft_capture_curve_value(int ci, const char* text) {
 static void gui_draft_capture_text(char* destination,
     size_t destinationCount, const char* text) {
     gui_draft_begin_user_edit();
+    ++g_app.guiDraftRevision;
     if (!destination || destinationCount == 0) return;
     StringCchCopyA(destination, destinationCount, text ? text : "");
     gui_pending_changes_refresh();
@@ -216,7 +176,20 @@ static void gui_draft_mark_clean() {
         sizeof(g_app.guiDraft.pendingDesired));
     if (gui_service_model_ready(&g_app.guiServiceModel))
         gui_draft_capture_clean_projection();
+    gui_editor_clean_image_update();
     gui_pending_changes_refresh();
+}
+
+// A failed restore must not look like the settings are running.
+static void gui_announce_settings_not_in_force(gc_u32 domains) {
+    if (domains == g_app.serviceUnverifiedDomains) return;
+    g_app.serviceUnverifiedDomains = domains;
+    char names[96] = {};
+    intent_readback_domain_list(domains, names, sizeof(names));
+    debug_log("GUI service state: settings not in force 0x%x [%s]\n", (unsigned int)domains, names);
+    if (domains)
+        set_profile_status_text("Not restored after sleep or a driver restart: %s."
+            " The editor shows what the GPU runs; apply your profile again or Reset.", names);
 }
 
 static void gui_draft_discard() {
@@ -259,11 +232,20 @@ static void gui_set_editor_enabled(bool ready) {
     }
     HWND liveControls[] = {
         g_app.hGpuOffsetEdit, g_app.hGpuOffsetExcludeLowEdit,
-        g_app.hMemOffsetEdit, g_app.hPowerLimitEdit, g_app.hFanEdit,
-        g_app.hFanModeCombo, g_app.hFanCurveBtn, g_app.hXbarAdvancedBtn,
+        g_app.hMemOffsetEdit, g_app.hPowerLimitEdit, g_app.hXbarAdvancedBtn,
     };
     for (HWND control : liveControls) {
         if (control) EnableWindow(control, allowDraft ? TRUE : FALSE);
+    }
+    // Which fan field takes input depends on the mode the draft has.
+    if (allowDraft) {
+        begin_programmatic_edit_update();
+        update_fan_controls_enabled_state();
+        end_programmatic_edit_update();
+    } else {
+        HWND fanControls[] = {g_app.hFanModeCombo, g_app.hFanEdit, g_app.hFanCurveBtn};
+        for (HWND control : fanControls)
+            if (control) EnableWindow(control, FALSE);
     }
     if (g_app.hResetBtn) EnableWindow(g_app.hResetBtn, allowLive ? TRUE : FALSE);
     // Apply additionally needs something to apply (F-PENDING).  Reset stays
@@ -287,39 +269,6 @@ static void gui_set_editor_enabled(bool ready) {
     // transport failure and READY adoption passes through. It reads only cached
     // state, so running on the non-READY retry cadence costs nothing.
     update_profile_action_buttons();
-}
-
-static void gui_project_attached_draft_to_controls() {
-    begin_programmatic_edit_update();
-    for (int vi = 0; vi < g_app.numVisible; ++vi) {
-        int ci = g_app.visibleMap[vi];
-        if (ci < 0 || ci >= VF_NUM_POINTS) continue;
-        const char* curveText = g_app.guiDraft.curveText[ci];
-        if (g_app.hEditsMhz[vi]) SetWindowTextA(g_app.hEditsMhz[vi],
-            curveText && curveText[0] ? curveText : "");
-        if (g_app.hEditsMv[vi])
-            set_edit_value(g_app.hEditsMv[vi],
-                g_app.curve[ci].volt_uV / 1000);
-        // No lock-checkbox update here on purpose: draw_lock_checkbox() derives
-        // the tick from g_app.lockedVi/lockMode, which this snapshot projection
-        // does not change.  The paths that DO change them repaint themselves,
-        // and invalidating every lock checkbox on each service tick would be the
-        // background-probe flicker this projection exists to avoid.
-    }
-    if (g_app.hGpuOffsetEdit)
-        SetWindowTextA(g_app.hGpuOffsetEdit, g_app.guiDraft.gpuOffsetText);
-    if (g_app.hGpuOffsetExcludeLowEdit)
-        SetWindowTextA(g_app.hGpuOffsetExcludeLowEdit,
-            g_app.guiDraft.gpuOffsetExcludeLowText);
-    if (g_app.hMemOffsetEdit)
-        SetWindowTextA(g_app.hMemOffsetEdit, g_app.guiDraft.memOffsetText);
-    if (g_app.hPowerLimitEdit)
-        SetWindowTextA(g_app.hPowerLimitEdit,
-            g_app.guiDraft.powerLimitText);
-    if (g_app.hFanEdit)
-        SetWindowTextA(g_app.hFanEdit, g_app.guiDraft.fanFixedText);
-    end_programmatic_edit_update();
-    gui_set_editor_enabled(true);
 }
 
 // Defined in gui_service_stale_read.cpp, which is included after this file
@@ -504,12 +453,19 @@ static void gui_apply_ready_envelope(const ServiceResponse* response,
         // sparse overlay is reapplied after any topology rebuild below.
         set_gui_state_dirty(false);
     }
+    const bool settingsMoved = !rebaseUnkeyedDesired &&
+        g_app.serviceControlRevision != response->state.controlRevision;
+    const bool rebasing = gui_draft_rebase_begin(settingsMoved);
+    if (rebasing) wasDirty = false;
+    auto inForcePtr = std::make_unique<DesiredSettings>(
+        intent_in_force(response->desired, response->state.unverifiedDomains));
+    const DesiredSettings& inForce = *inForcePtr;
     char intentComparison[160] = {};
     bool activeDesiredChanged =
         g_app.serviceActiveDesiredValid != response->state.activeDesiredValid ||
         (response->state.activeDesiredValid &&
          !desired_settings_match_active_service_intent(
-             &g_app.serviceActiveDesired, &response->desired,
+             &g_app.serviceActiveDesired, &inForce,
              intentComparison, sizeof(intentComparison)));
     bool controlsMissing = g_app.numVisible > 0 && !g_app.hEditsMhz[0];
     bool suppressRedraw = gui_state_adoption_requires_redraw_suppression(
@@ -522,7 +478,7 @@ static void gui_apply_ready_envelope(const ServiceResponse* response,
             reason);
     }
     apply_service_snapshot_to_app(&response->snapshot,
-        response->state.activeDesiredValid, &response->desired,
+        response->state.activeDesiredValid, &inForce,
         kind == GUI_SERVICE_IO_FULL_SYNC);
     g_app.serviceSnapshotAuthoritative = true;
     if (!suppressRedraw && g_guiForceFullRefresh) {
@@ -539,7 +495,7 @@ static void gui_apply_ready_envelope(const ServiceResponse* response,
         // rewriting every edit HWND once per second.  Project active intent
         // only when it actually changed or this is a structural sync.
         if (activeDesiredChanged || kind != GUI_SERVICE_IO_TELEMETRY)
-            apply_service_desired_to_gui(&response->desired);
+            apply_service_desired_to_gui(&inForce);
     } else {
         applied_clear_curve_point_origins();
     }
@@ -563,6 +519,10 @@ static void gui_apply_ready_envelope(const ServiceResponse* response,
     bool sameGpu = gui_gpu_identity_equal(
         &g_app.guiDraft.gpu, &g_app.selectedGpu);
     bool sameTopology = g_app.guiDraft.topologySignature == newRenderTopology;
+    if (rebasing) {
+        sameGpu = gui_gpu_identity_equal(&g_guiDraftRebase.draft.draft.gpu, &g_app.selectedGpu);
+        sameTopology = g_guiDraftRebase.draft.draft.topologySignature == newRenderTopology;
+    }
     GuiDraftReconcileDecision draftDecision = gui_draft_reconcile_decide(
         wasDirty, sameGpu, sameTopology);
     if (draftDecision != GUI_DRAFT_REBASE_CLEAN) {
@@ -579,7 +539,7 @@ static void gui_apply_ready_envelope(const ServiceResponse* response,
 
     bool needsFullRender = gui_state_adoption_requires_full_render(
         kind == GUI_SERVICE_IO_FULL_SYNC, authorityOrTopologyChanged,
-        activeDesiredChanged, topologyChanged, rebaseUnkeyedDesired,
+        activeDesiredChanged, topologyChanged, rebaseUnkeyedDesired || rebasing || settingsMoved,
         g_guiForceFullRefresh, controlsMissing);
     if (needsFullRender) {
         g_guiForceFullRefresh = false;
@@ -604,10 +564,19 @@ static void gui_apply_ready_envelope(const ServiceResponse* response,
                 sizeof(g_app.guiDraft.pendingDesired));
             debug_log("GUI draft: rebased pre-READY sparse desired overlay on coherent live baseline\n");
         } else if (wasDirty && g_app.guiDraft.attached) {
+            if (activeDesiredChanged) gui_draft_follow_unset_points();
             gui_project_attached_draft_to_controls();
         } else {
+            // First, too: populate_edits() draws the boxes from the draft, which can
+            // still be the one for the GPU shown before.
+            if (!wasDirty) gui_draft_capture_clean_projection();
             populate_edits();
             if (!wasDirty) gui_draft_capture_clean_projection();
+        }
+        if (rebasing) {
+            gui_draft_rebase_finish(sameGpu && sameTopology);
+            // A detached draft belongs to another GPU: its values stay out of these fields.
+            if (gui_state_dirty() && g_app.guiDraft.attached) gui_project_attached_draft_to_controls();
         }
         sync_applied_profile_from_service_metadata();
         update_background_service_controls();
@@ -627,6 +596,8 @@ static void gui_apply_ready_envelope(const ServiceResponse* response,
         // must not re-enable/repaint the entire editor/control tree each tick.
         sync_fan_ui_from_cached_state(redrawControls);
     }
+    g_app.serviceControlRevision = response->state.controlRevision;
+    gui_editor_clean_image_update();
     gui_live_sensors_invalidate_if_changed();
     if (suppressRedraw) {
         UINT redrawFlags = RDW_INVALIDATE | RDW_ALLCHILDREN;
@@ -725,6 +696,8 @@ static bool gui_service_accept_response_on_main_thread(
         KillTimer(g_app.hMainWnd, SERVICE_RECONNECT_TIMER_ID);
     // Last, after every other status writer: a new lockout, then a fan fault.
     gui_announce_auto_restore_lockout();
+    gui_fan_choice_observe_service(fan_recovery_authority(response->state));
+    gui_announce_settings_not_in_force(response->state.unverifiedDomains);
     gui_announce_fan_fault();
     return true;
 }

@@ -19,6 +19,12 @@
 #include "apply_lock_pretail_policy.h"
 #include "curve_feasibility_message.h"
 
+// A refusal that depends on the settings and this GPU, not on its readiness.
+static bool apply_refused_as_impossible() {
+    g_app.lastApplyRefusedAsImpossible = true;
+    return false;
+}
+
 static void apply_curve_plan_log_line(const char* line) {
     debug_log("%s", line ? line : "");
 }
@@ -108,12 +114,13 @@ static CurvePlanResult apply_curve_plan_run(const DesiredSettings* desired,
     LockMode lockMode, const VFCurvePoint* curve, const int* offsetsKHz,
     CurvePlanEvidence evidence, ApplyLockPretailProvenance provenance,
     bool unownedAtStock, int excludeLow, const char* phase,
-    const gc_i64* frequencyHz, const gc_i64* offsetsHz) {
+    const gc_i64* frequencyHz, const gc_i64* offsetsHz, int offsetDropMHz = 0) {
     int componentKHz[VF_NUM_POINTS] = {};
     gc_i64 componentHz[VF_NUM_POINTS] = {};
     CurvePlanInput in = apply_curve_plan_input(desired, lockMode, curve,
         offsetsKHz, evidence, provenance, unownedAtStock, excludeLow, componentKHz, componentHz);
     in.frequencyHz = frequencyHz; in.programmedOffsetsHz = offsetsHz;
+    in.unownedMayDropHz = offsetDropMHz > 0 ? offsetDropMHz * 1000000LL : 0;
     CurvePlanResult plan = curve_plan_evaluate(in);
     curve_plan_log(plan, phase, apply_curve_plan_log_line);
     return plan;
@@ -191,14 +198,16 @@ static ApplyCurvePlanPreWriteRoute apply_curve_plan_pre_write_route(
         desired->gpuOffsetMHz, excludeLow, currentAppliedMHz, currentActiveExclude);
     route.excludeLow = excludeLow;
     route.offsetInVfTable = offsetInVfTable;
-    // The base here may still carry the outgoing profile's shape, so a
-    // provenance point is refused only when its stored MHz agrees.
-    route.provenance = apply_lock_pretail_provenance_mode(offsetInVfTable, false);
-    // An unshaped curve (every offset zero) IS the stock curve; anything else
-    // is an estimate whose baseline-derived failures need the reset first.
+    // An unshaped curve (every offset zero and scalar offset known zero) IS
+    // the stock curve; anything else is an estimate whose baseline-derived
+    // failures need the reset first, so only a shaped base needs AGREEMENT.
     route.evidence = curve_plan_classify_pre_write_evidence(
         g_app.curve, g_app.freqOffsets, g_app.vfFloorBinding.floor,
-        g_app.gpuClockOffsetkHz == 0, g_app.vfOffsetsHzValid ? g_app.freqOffsetsHz : nullptr);
+        g_app.readback.gpuOffset && g_app.gpuClockOffsetkHz == 0,
+        g_app.vfOffsetsHzValid ? g_app.freqOffsetsHz : nullptr);
+    route.provenance = apply_lock_pretail_provenance_mode(
+        offsetInVfTable,
+        route.evidence == CURVE_PLAN_EVIDENCE_UNSHAPED_LIVE);
     return route;
 }
 
@@ -258,7 +267,7 @@ static CurvePlanResult apply_curve_plan_backstop(const DesiredSettings* resolved
     LockMode lockMode, const bool* originalCurvePopulated,
     const int* originalCurveFreqkHz, const int* originalCurveOffsets,
     const unsigned int* originalCurveVoltUv, ApplyLockPretailProvenance provenance,
-    int excludeLow, const gc_i64* originalFrequencyHz, const gc_i64* originalOffsetsHz) {
+    int excludeLow, const gc_i64* originalFrequencyHz, const gc_i64* originalOffsetsHz, int offsetDropMHz) {
     VFCurvePoint curve[VF_NUM_POINTS] = {};
     for (int ci = 0; ci < VF_NUM_POINTS; ci++) {
         if (!originalCurvePopulated[ci]) continue;
@@ -272,7 +281,8 @@ static CurvePlanResult apply_curve_plan_backstop(const DesiredSettings* resolved
                                                  g_app.gpuClockOffsetkHz == 0, originalOffsetsHz);
     return apply_curve_plan_run(resolved, lockMode, curve, originalCurveOffsets,
         evidence, provenance, resolved->resetOcBeforeApply != 0, excludeLow,
-        resolved->resetOcBeforeApply ? "post-reset" : "pre-first-write", originalFrequencyHz, originalOffsetsHz);
+        resolved->resetOcBeforeApply ? "post-reset" : "pre-first-write", originalFrequencyHz, originalOffsetsHz,
+        resolved->resetOcBeforeApply ? 0 : offsetDropMHz);
 }
 
 static void apply_format_curve_target_build_failure(

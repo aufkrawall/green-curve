@@ -17,4 +17,11 @@ static inline GuiDraftReconcileDecision gui_draft_reconcile_decide(
         ? GUI_DRAFT_ATTACH_DIRTY : GUI_DRAFT_DETACH_DIRTY;
 }
 
+// Whether the draft on screen was edited after the user started the write whose
+// result is being adopted. Automatic writes replace the editor's content.
+static inline bool gui_mutation_draft_is_newer(bool dirty, bool startedByUserHere,
+    unsigned long revisionAtStart, unsigned long revisionNow) {
+    return dirty && startedByUserHere && revisionAtStart != revisionNow;
+}
+
 #endif // GREEN_CURVE_GUI_DRAFT_POLICY_H

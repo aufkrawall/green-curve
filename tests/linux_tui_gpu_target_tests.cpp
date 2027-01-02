@@ -109,6 +109,7 @@ void format_linux_gpu_bdf(const GpuAdapterInfo* target, char* text,
     snprintf(text, textSize, "bus%u", target && target->valid
                                           ? target->pciBus : 0u);
 }
+gc_u32 tui_domains_not_in_force(const ServiceResponse& response) { return response.state.unverifiedDomains; }
 void desired_from_live_response(const ServiceResponse& response,
                                 DesiredSettings* desired) {
     *desired = response.state.activeDesiredValid ? response.desired
@@ -195,6 +196,7 @@ static void tui_target_fixture_render(const TuiState*) {}
 static bool tui_target_fixture_apply_checked(const GpuAdapterInfo*, const DesiredSettings*,
                                              bool, const ServiceStateEnvelope*,
                                              ServiceResponse*, char*, size_t,
+                                             gc_u64 = 0, bool = false, gc_u32 = 0,
                                              gc_u64 = 0) { return false; }
 static bool tui_target_fixture_reset_checked(const GpuAdapterInfo*,
                                              const ServiceStateEnvelope*,

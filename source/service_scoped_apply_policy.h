@@ -72,6 +72,30 @@ static inline gc_u32 service_upgrade_legacy_scalar_scope(const DesiredSettings* 
     return kept;
 }
 
+// A legacy reset-before-apply clears the VF table but keeps the ownership of an
+// omitted GPU offset. A plain scalar offset survives that on the hardware too;
+// one that lives in the VF table does not, so the request has to put it back.
+// Otherwise the offset is gone while it is still reported, and returns at the
+// next restore. `upgradedToReplacement` says the request has since been given a
+// scope that would release what it leaves out. Returns true when `requested` now
+// names the owned offset. Windows only: the Linux daemon releases the offset.
+static inline bool service_legacy_reset_keeps_offset(const DesiredSettings* previous,
+    DesiredSettings* requested, bool gpuOffsetInVf, bool upgradedToReplacement) {
+    const bool legacyReset = requested && requested->applicationScope == DESIRED_SCOPE_LEGACY &&
+        requested->resetOcBeforeApply;
+    if (!previous || !requested || (!legacyReset && !upgradedToReplacement) || requested->hasGpuOffset ||
+        !previous->hasGpuOffset || previous->gpuOffsetMHz == 0) return false;
+    bool viaVf = upgradedToReplacement || gpuOffsetInVf ||
+        previous->gpuOffsetExcludeLowCount > 0 || previous->hasLock;
+    for (int ci = 0; ci < VF_NUM_POINTS && !viaVf; ++ci)
+        viaVf = desired_curve_point_present(previous, ci);
+    if (!viaVf) return false;
+    requested->hasGpuOffset = true;
+    requested->gpuOffsetMHz = previous->gpuOffsetMHz;
+    requested->gpuOffsetExcludeLowCount = previous->gpuOffsetExcludeLowCount;
+    return true;
+}
+
 static inline bool service_bind_scoped_memory_surface(ServiceScopedApplyPlan* p,
     gc_u32 surface, char* why, size_t whySize) {
     if (!p || !p->hardware.memOffsetPrecise) return p != nullptr;
@@ -324,10 +348,24 @@ static inline bool service_build_scoped_apply_plan_bound(const DesiredSettings* 
             const int pointOrdinal = ordinal;
             if (ci < floor.graphicsEnd && curve[ci].freq_kHz) ++ordinal;
             const bool oldOwned = service_scoped_point_owned(old, ci, pointOrdinal, oldGpuInVf);
-            const bool newOwned = service_scoped_point_owned(owned, ci, pointOrdinal, result.graphicsOffsetViaVf);
+            // An offset of 0 covers nothing: what the old one left goes back to stock.
+            const bool newOwned = service_scoped_point_owned(owned, ci, pointOrdinal,
+                result.graphicsOffsetViaVf && desired_graphics_hz(owned) != 0);
             const bool explicitPointRelease = release && desired_curve_point_present(&requested, ci);
-            if ((!oldOwned || newOwned) && !explicitPointRelease) continue;
             const bool directOldPoint = desired_curve_point_present(&old, ci);
+            // A point of its own that only the new offset covers now gets exactly
+            // that offset; written as a change it would keep its old distance.
+            if (directOldPoint && newOwned && !release && result.graphicsOffsetViaVf && owned.hasGpuOffset &&
+                !desired_curve_point_present(&owned, ci) &&
+                !(owned.hasLock && owned.lockMode != LOCK_MODE_NONE && ci >= owned.lockCi) &&
+                vf_point_target_status(floor, curve, ci) == VF_POINT_TARGET_OK) {
+                desired_curve_point_clear(&hardware, ci);
+                hardware.curvePointCaptured[ci] = 1;
+                hardware.curvePointCapturedOffsetHz[ci] = desired_graphics_hz(owned);
+                ++result.cleanupPoints;
+                continue;
+            }
+            if ((!oldOwned || newOwned) && !explicitPointRelease) continue;
             if (vf_point_target_status(floor, curve, ci) != VF_POINT_TARGET_OK) {
                 if (directOldPoint || explicitPointRelease)
                     return fail("A released VF point is no longer writable; refresh and review the topology");
@@ -366,5 +404,58 @@ static inline bool service_build_scoped_apply_plan(const DesiredSettings* previo
     if (!out) return false;
     *out = result;
     return true;
+}
+
+// Whether settings for the curve or the offset say what every point carries
+// afterwards, also those they do not list.
+static inline bool service_request_names_every_point(const DesiredSettings& request) {
+    return request.applicationScope == DESIRED_SCOPE_LEGACY || request.hasGpuOffset ||
+        desired_application_scope_kind(request.applicationScope) == DESIRED_SCOPE_REPLACE_PROFILE;
+}
+
+// A request without a scope that names an offset, a lock or points replaces the
+// owned points and lock.  Those it leaves out must also leave the GPU: each gets the
+// offset that covers it from now on, or none.  Returns how many were added.
+// `offsetsInDoubtKHz`: a failed Apply may have left offsets no saved setting
+// names, so for a request that replaces everything each one found counts as owned.
+static inline int service_release_dropped_points(const DesiredSettings* active, const DesiredSettings& request,
+    bool keepsActiveOffset, const VFCurvePoint* curve, const VfFloorTopology& floor,
+    bool uniformGpuOffsetInVf, DesiredSettings* hardware, const int* offsetsInDoubtKHz = nullptr,
+    const unsigned char* vfMask = nullptr, bool* releasedMaskOut = nullptr) {
+    const bool unscoped = request.applicationScope == DESIRED_SCOPE_LEGACY;
+    // So does one for a GPU offset: it names what every point it does not list carries.
+    const bool namesOffset = offsetsInDoubtKHz && request.hasGpuOffset;
+    if (!unscoped && !namesOffset &&
+        desired_application_scope_kind(request.applicationScope) != DESIRED_SCOPE_REPLACE_PROFILE) return 0;
+    if (!curve || !hardware || !floor.valid || request.resetOcBeforeApply ||
+        (!offsetsInDoubtKHz && (!active || !unscoped))) return 0;
+    DesiredSettings next = request;
+    if (!next.hasGpuOffset && keepsActiveOffset && active && active->hasGpuOffset) {
+        next.hasGpuOffset = true;
+        next.gpuOffsetMHz = active->gpuOffsetMHz;
+        next.gpuOffsetExcludeLowCount = active->gpuOffsetExcludeLowCount;
+        desired_graphics_precision_copy(&next, *active);
+    }
+    const bool viaVf = service_scoped_graphics_offset_in_vf(next, uniformGpuOffsetInVf, false);
+    int released = 0, ordinal = 0;
+    for (int ci = 0; ci < VF_NUM_POINTS; ++ci) {
+        const int pointOrdinal = ordinal;
+        if (ci < floor.graphicsEnd && curve[ci].freq_kHz) ++ordinal;
+        // Without a scope the lock ends, too, and its tail with it.
+        const bool ownTail = active && active->hasLock && active->lockMode != LOCK_MODE_NONE &&
+            active->lockCi >= 0 && ci >= active->lockCi;
+        const bool was = (active && unscoped && (desired_curve_point_present(active, ci) || ownTail)) ||
+            (offsetsInDoubtKHz && offsetsInDoubtKHz[ci] != 0);
+        if (!was || desired_curve_point_present(&request, ci) || request.curvePointCaptured[ci] ||
+            vf_point_target_status(floor, curve, ci) != VF_POINT_TARGET_OK ||
+            (vfMask && !(vfMask[ci / 8] & (1u << (ci % 8))))) continue;
+        if (request.hasLock && request.lockMode != LOCK_MODE_NONE && ci >= request.lockCi) continue;
+        hardware->curvePointCaptured[ci] = 1;
+        hardware->curvePointCapturedOffsetHz[ci] =
+            service_scoped_point_owned(next, ci, pointOrdinal, viaVf) ? desired_graphics_hz(next) : 0;
+        if (releasedMaskOut) releasedMaskOut[ci] = true;
+        ++released;
+    }
+    return released;
 }
 #endif

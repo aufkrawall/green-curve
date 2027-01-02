@@ -1,5 +1,321 @@
 # Testing
 
+## Comprehensive headless GPU/OS simulation suite (2027-01-01)
+
+Source anchors: `tests/sim_gpu_profiles.h`, `tests/sim_virtual_gpu.h`,
+`tests/sim_lock_oracle.h`, `tests/sim_virtual_world.h`, `tests/sim_driver_dispatch.h`
+(with `sim_driver_nvapi.h`, `sim_driver_nvml.h`, `sim_driver_nvml_fans.h`),
+`tests/sim_fault_scheduler.h`, `tests/sim_reference_model.h` (with
+`sim_reference_verify.h`), `tests/sim_invariants.h`,
+`tests/test_exit_status.h`, `tests/sim_virtual_world_tests.cpp` (`20520-20545`,
+`20564-20589`),
+`tests/linux_full_sim_fixture.cpp` + `tests/linux_full_sim_harness.h` +
+`tests/linux_full_sim_scenarios.h` + `tests/linux_full_sim_scenarios_ext.h` (`20900-20943`, `20986-20996`, `21010-21024`),
+`tests/windows_full_sim_fixture.cpp` + `tests/windows_full_sim_win32_shim.h` (with
+`windows_win32_shim_{state,driver_registry,sessions,threads}.h`) +
+`tests/windows_full_sim_harness.h` + `tests/windows_full_sim_scenarios_core.h` +
+`tests/windows_full_sim_scenarios_sys.h` + `tests/windows_full_sim_scenarios_ext.h` (`20820-20847`) +
+`tests/windows_full_sim_scenarios_s2.h` (Suite 10A-10F, `20950-20984`, `20997-21000`, `21025-21026`),
+`tests/sim_differential_tests.cpp` (`20850-20899`),
+`tests/stateful_sim_fuzz.h` + `tests/fuzz-corpus/stateful_sim/`,
+`tests/integrated_sim_fuzz.cpp`,
+`.github/workflows/ci.yml`, `.github/workflows/sim-extended.yml`,
+`tools/sim_gates.py`, `tools/sim_differential_compare.py`,
+`tools/sim_mutation_check.py`, `tools/security_gates.py`.
+
+- **Unified virtual GPU/OS world (`20520-20545`, `20564-20586`):** deterministic
+  integer milli-°C closed-loop thermal plant with configurable
+  `excursionTempThresholdC` / `excursionSafeDutyPct` (capped by `fanMaxPct`),
+  observation-window peak, excursion-time fan health snapshots, and sustained
+  `>= 85 °C` / `>= 92 °C` accumulators; fan ramp inertia, sensor lag and
+  quantization, frozen-sensor fault injection, TjMax thermal throttling,
+  temperature-driven Boost drift (15 °C cold boot through 82 °C hot boot);
+  binary-ABI NVML and NvAPI dispatch (`sim_driver_dispatch.h`, including fault
+  scheduling on `nvmlDeviceGetNumFans`); deterministic fault scheduler with
+  `externalPhasePtr` (wired to `g_lastApplyPhase`), `onBoundary`
+  mid-transaction hook, operational `SIM_FAULT_RESET_HARDWARE` /
+  `NO_PROGRESS` / `STALE` / `CONTRADICTORY` / `SILENT_NOOP`, `appliedCount` vs
+  `triggeredCount`, `unsupportedFaultCount`, 192-entry ring-buffer trace, and
+  watchdog depth tracking; `LockOrderOracle` with thread-local stack wired into
+  Windows shims and the Linux mutex hooks plus `check_disk_io()` (self-test `20947`); and
+  10 GPU profiles (unsupported/future GPUs keep default read+write). The recorded RTX 5070
+  profile has 127 graphics points (`graphicsPoints`); its last table entry belongs to another
+  clock domain. Use `top_point()` and `on_curve(ci)`, never `pointCount - 1`.
+- **Oracles and persistent independent reference model (`20500-20516`, `20550-20563`, `22810-22814`):**
+  `oracle_check_no_orphaned_manual_fan_ex()` checks every fan `0..fanCount-1`
+  across all GPUs (matched by physical PCI identity) and requires truthful
+  emergency/unresolved ownership, non-AUTO fault, and `activeFanMode != AUTO`
+  even at 100% emergency duty. `oracle_check_thermal_safety_ex` distinguishes
+  `seized` from `writeRefused`, catches historical excursions after cooldown,
+  and enforces `requireFaultOnAllDead`; `oracle_check_sensor_plausibility`
+  (`20512`) runs inside both harnesses. `RefDomainState` tracks persistent
+  intent, retired domains, `expectedPinActive` / `expectedFlattenActive`, and
+  ownership-aware excluded-prefix points (`ci >= priorState->gpuOffsetExcludeLow`),
+  while `RefWalkStats` keeps acceptance statistics independent of
+  `ref_model_reset()`. Verifies every populated editable VF point (not a
+  3-point sample; negative control `20588`), retained `FLATTEN` ceilings even
+  when a later sparse request omits `hasLock` (with quantized thermal-boost
+  allowance strictly on sparse non-graphics updates; negative control `20589`),
+  retained explicit absolute edits, `HARD` pin and `FLATTEN` state, untouched
+  memory/power preservation gated on trusted prior hardware, full
+  split-backend residual VF deltas (all signs), and full Reset-to-stock VF
+  tables. `legacyGpuOffsetReplacesLockAndPoints` separates Windows legacy
+  replacement from Linux legacy composition semantics. Programmed offsets are compared to
+  1 MHz, only clocks to one clock step; no clock limit may stay without a hard lock
+  (`20552`; Linux may keep one it names as unconfirmed); settings that name no clock leave
+  every offset alone; a flat tail has to reach its clock.
+- **Centralized POSIX exit normalization (`tests/test_exit_status.h`):**
+  `gc_test_exit_code()` preserves `0` and `GC_TEST_EXIT_ENVIRONMENT_BLOCKED`
+  (`120`) while mapping codes divisible by 256 (e.g., `20480`, `20736`) to
+  nonzero `[1..119]`, wired into `regression_main.cpp`,
+  `linux_full_sim_fixture.cpp`, and `windows_full_sim_fixture.cpp`.
+- **Integrated Linux daemon simulator (`tests/linux_full_sim_fixture.cpp`, 10 suites):**
+  proper `pl_mutex_init`/`pl_mutex_destroy` lifetime across 8x start/stop/crash/
+  restart cycles (`20900-20904`), exact 3-fan emergency-handback permutations
+  (`20905-20909`), distinct successful vs true failed rollback (`20910-20918`),
+  3-adapter fidelity/metamorphic checks (`20919-20923`), non-resetting
+  selective→uniform (`20926-20931`, random walk includes non-resetting ops),
+  stale-Auto handback (`20932-20935`), post-`stop_daemon(true)` 2-fan shutdown
+  (`20936-20937`), baseline unlock-after-VF (`20938-20939`),
+  fault/interleaving/thermal checks (`20940-20943`), third-review Suites 8b–8f
+  (`20986-20996`: shutdown `SILENT_NOOP`, cached `getNumFans`, 6-way sign
+  matrix on Turing+Pascal, minimized `seed=8` post-crash exclusion, live curve
+  runtime under frozen 40 °C), fourth-review Suites 8g–8k (`21010-21024`,
+  plus updated `20929`: Turing/Lovelace/Blackwell `FLATTEN` + uniform scalar
+  and resume, Turing pos/neg explicit `ci=32` + `0`/`+180`, post-crash unowned
+  VF scalar refusal `seq=260`, post-crash unowned scalar exclusion refusal
+  `seq=3810` + reset control, shutdown 1-shot `SILENT_NOOP` duty retry,
+  `seq=459` emergency snapshot `FAN_MODE_FIXED` and stale `REPEATED_FAILURES`
+  fault cleanup, and lost unpersisted SIGKILL pin separation), 10-scenario
+  `GC_SIM_DUMP_DIFF=1` corpus, and sharded `GC_SIM_SEED_START` /
+  `GC_SIM_SEED_END` / `GC_SIM_PROGRESS` `160×120` + `160×400` campaigns
+  (tracking physical `safeTransitionCeilingMHz` separately from observable
+  post-SIGKILL peak via `hiddenPostCrashPin` / `lostRetainedPinEvents` /
+  `hiddenPinObsBoundedEvents`).
+- **Integrated Windows service simulator (`tests/windows_full_sim_fixture.cpp`, 18 suites):**
+  8.3 short-path normalization via `GetLongPathNameA()` and checked directory
+  creation (`20803`), cold-boot overflow refusal (`20747`), PnP
+  disable/re-enable/swap recovery (`20779`), Suite 9A-9F (`20820-20847`), and
+  Suite 10A-10F (`tests/windows_full_sim_scenarios_s2.h`, `20950-20984`,
+  `20997-21000`, `21025-21026`): emergency ownership intent retirement
+  (`20950-20957`), 9-case mixed-sign VF/scalar matrix (`20958-20962`),
+  stale-Auto handback (`20963-20967`), real `g_serviceLifecycleInbox` /
+  `g_serviceLifecycleState` mid-transaction interleaving (`20971`),
+  third- and fourth-review 10F-1..10F-4 (`20980-20984`, `21025-21026`:
+  first-Apply manual fan ownership across fail-after-mutation, 1-shot
+  `SILENT_NOOP` emergency duty recovery to 100%, and persistent `SILENT_NOOP`
+  at 35% with retained ownership and fault; 10F-1b verified-rollback Auto
+  dedup `defaultFanCalls == 3`; 10F-1c stale `REPEATED_FAILURES` fault clear;
+  Pascal `-10→+66` stale selective cache; live curve runtime under frozen
+  40 °C), and extended-walk regressions 10F-5..10F-8 (`20997-21000`, including
+  strengthened `10F-7b` and `10F-7c` for Windows `HARD`-lock anchor release
+  and `FLATTEN -> HARD` clamped-tail anchor skip, split into `GC_NOINLINE`
+  sibling functions with `static SimServiceHost` in
+  `windows_full_sim_fixture.cpp` so ASan stays under the 1 MB Windows stack).
+  Windows random walks support `GC_SIM_SEED_START` / `GC_SIM_SEED_END` /
+  `GC_SIM_PROGRESS` sharding; 4-shard `160×120` passed (`507.0s` wall-clock).
+  `reset_in_process_globals()` clears
+  `g_serviceFanFault` and `g_serviceFanFaultSerial` to prevent cross-seed
+  bleed.
+- **Cross-OS differential comparison (`tools/sim_differential_compare.py`):**
+  enforces 10 `REQUIRED_SCENARIOS` (including `flatten_scalar_uniform`), 20
+  `REQUIRED_FIELDS` (including `vfMin`, `vfMax`, `vfHash`, `lock`, `excl`,
+  `faultKind`), strict `os=` / duplicate / malformed rejection, semantic
+  `EXPECTED_COMMON` enforced on both platforms (catching shared-wrong bugs),
+  exact per-platform `PLATFORM_EXPECTATIONS` for documented intentional OS
+  differences, `--compare-files` for split-OS CI, and `--self-test` (9/9
+  passed including 3 shared-wrong negative controls); live comparison reports
+  `10/10 matched, 0 diverged`.
+- **Fuzzing (`tests/stateful_sim_fuzz.h` + `tests/integrated_sim_fuzz.cpp`):**
+  lightweight `stateful_sim` libFuzzer exercises `fan_emergency_handback_execute()`
+  and `VfTailFloor` learning + persistence round-trip. A driver update or reboot makes the old
+  handle fail, every release is watched, and temperature counts only while all fans work and
+  the user did not fix them low;
+  `integrated_sim_fuzz.cpp` drives real `SimServiceHost` / `SimDaemonHost`
+  with 13 ops, full `RefDomainState` / reset / resume checks, independent
+  `RetiredNonFanGuard` across fan-only Auto and resume, per-platform CT-01
+  `memReachable` modeling (matching `gpu_backend_apply.cpp` vs
+  `linux_apply_ceiling.h`), configurable `--count`/`--seed`/`--start`/`--seq`/
+  `--continue`/`--max-failures`, `--replay <file>`, decoded traces + C byte
+  dumps on failure, and 22 named byte-exact seeds plus 18 pinned sequences (among them: `r4_a_{turing,lovelace,blackwell}`, `r4_c_seq260`,
+  `r4_d_seq3810`, `r4_f_seq459`, `r4_h_seq71`).
+  Counts per campaign are in the workflows; wired into `security_gates.py`.
+- **Hardened isolated mutation testing (`tools/sim_mutation_check.py`):**
+  uses exact structured `extract_diag_codes()` / `classify_run()` (rejecting
+  env-blocked `exit=120` and substring false kills, classifying ASan/UBSan as
+  `CRASH`), abbreviated `--only=M12` resolution with unknown-ID errors,
+  mandatory unmodified baselines, strict pinned `llvm-mingw` selection on
+  Windows, `--self-test` (10/10, one check requires every mutation anchor to exist exactly
+  once), and 168 mutations up to `M170`: `tools/sim_core_mutations.py` (`M1`-`M43`, with the
+  reference-model negative controls `M33`/`M34`) and the three files named below.
+- **CI workflows & source gates (`.github/workflows/ci.yml`,
+  `.github/workflows/sim-extended.yml`, `tools/sim_gates.py`):**
+  PR CI runs self-tests, Windows + Linux `integrated_sim_fuzz --count 64`,
+  fast critical mutation subsets, and a split-OS `differential-compare` job
+  consuming `DIFF_SUMMARY` artifacts. Scheduled/manual `sim-extended.yml` runs
+  Linux `160×400`, 5,000-sequence fuzzing, ASan+UBSan sim, sharded 4×40×120
+  Windows walks, and full mutation suites. `tools/sim_gates.py` is wired into
+  `build.py --gates` and `--test`.
+- **Round 5 additions (PR #25, 2026-12-29):**
+  - **Targeted Round 5 regressions:** `tests/sim_virtual_world_tests.cpp`
+    (`20590-20594`, Finding 8 Cases A/B + Finding 7 multi-excursion / >8
+    overflow negative controls); `tests/linux_full_sim_scenarios_ext.h`
+    (`21011`/`21016` zero-write assertions, `21030-21034` emergency hold,
+    `21035-21039` per-domain uncertainty across resume & crash/restart,
+    `21040-21044` per-point unowned excluded-prefix and selective-over-scalar
+    refusals, `21045-21047` Linux handback Cases A/B and fan runtime faults);
+    `tests/windows_full_sim_scenarios_s2.h` (`21050-21052`, Windows handback
+    Cases A/B and fuzz `seq=62` standby power-limit restore).
+  - **Integrated fuzzing & mutation expansion:** `tests/integrated_sim_fuzz.cpp`
+    now carries 19 named seeds + 4 pinned fifth-review RNG sequences
+    (`0xC0FFEE42` #6349/#9364, `0x5EEDCAFE` #4571/#8384), per-domain
+    `RetiredNonFanGuard`, independent Windows resume expectations, Linux
+    emergency-hold and uncertainty checks, `FuzzCampaignStats` coverage gates
+    (`count >= 64`), and strict clean-stock-rollback-unlock handling (`rand
+    1570`). Confirmed all 4 pinned fifth-review seqs were `VF_CURVE` domain
+    replacement in `sim_reference_model.h`. Verified 15,000 (`0xC0FFEE42`) +
+    10,000 (`0x5EEDCAFE`) Linux sequences and 2,000+ Windows sequences. Added
+    `M36`-`M43` and
+    multi-seed 25,000-sequence campaigns + `part3` Windows mutations to
+    `.github/workflows/sim-extended.yml`.
+- **Client session simulations (sixth review, PR #25, 2026-12-29):** the
+  production clients themselves run, not a copy of their rules.
+  - *Windows:* `tests/windows_gui_client_process.cpp` compiles `source/main.cpp`
+    as the ordinary GUI and runs its `WinMain` in a second process (real window
+    on a private desktop, controls, drafts, `config.ini`, mutation queue, worker,
+    pipe client). `tests/windows_gui_session_sim_fixture.cpp` is the service side
+    with the production pipe listener on a private name and a virtual GPU. They
+    talk through `tests/windows_gui_link.h` (shared memory; the driver is
+    `windows_gui_client_driver.h`). `tools/windows_gui_sim.py` builds both with
+    separate objects, because the service sources depend on
+    `GREEN_CURVE_SERVICE_BINARY`, and runs the 26 parts two at a time. A part number that does not exist fails.
+    A part also fails when the window used a closed handle or called something outside the
+    simulation (a program, the real registry or service manager).
+  - *Linux:* `tests/linux_tui_session_sim_fixture.cpp` links the production TUI
+    units and talks to the production daemon accept loop over a real `AF_UNIX`
+    socket (`linux_sim_transport.h`, `linux_tui_client_driver.h`). The driver only
+    uses controls the renderer drew: it scrolls, clicks, checks that the right field
+    opened and that the field shows what was typed, and fails otherwise. What an
+    action does without a screen is checked apart (`controls_on_screen()`).
+  - *After a failure (seventh review), both editors:*
+    `tests/client_recovery_scenarios.h` keeps a failed draft in the same editor
+    (refused write, refused rollback, foreign change, no connection; then retry,
+    correct, edit something else, discard) and runs generated sequences of two
+    editors with failures, fan choices, suspends, lock and temperature changes. The
+    expected GPU state is what the screen showed before the click. Own cases:
+    `windows_gui_recovery_scenarios.h` (two windows, one change each, every setting
+    compared; fan choice for an earlier failure; failed restore) and
+    `linux_tui_recovery_scenarios.h` (settings lost in a resume are named, not shown as
+    active and not written back by another edit; driver takes the fan back; the wording
+    after a half-written Apply; a GPU without a baseline reset).
+  - *Shared:* `tests/client_session_scenarios.h` asserts, after EVERY edit and
+    Apply, the staged value, the request on the wire, the accepted intent and the
+    GPU against `tests/client_settings_model.h`; then compares chained with fresh
+    sessions. `GC_SIM_TRACE=1` prints the steps, and both fixtures take
+    `[part]` (the Windows one also `[seed]`).
+  - *Windows only:* request shapes, edits while a write is running, half requests,
+    lost, cut and silent answers, users and sessions, suspend and
+    service restart, fanless and unknown GPUs, two cards (nothing is written before one
+    is chosen, and never to the neighbour), and a driver that goes away under an open
+    draft and returns with another card in front.
+  - `tests/profile_format_scenarios.h` sends every kind of slot value through the
+    production writer and reader four times on both systems. The first read has to
+    equal what was asked for; later rounds must not change the file.
+- **What each check executes.** *Production code:* clients, transport, service or
+  daemon, backends, profile files. *Production policies on their own:*
+  `tests/client_contract_tests.cpp` (`17300-17360`) and the other pure tests.
+  *Test-only models:* `sim_reference_model.h`, `integrated_fuzz_model.h`,
+  `client_settings_model.h`, `stateful_sim_fuzz.h`. *Virtual:* GPU, driver, clocks,
+  temperature, power states, registry, service manager, session list. Physical
+  cards, real suspend and driver updates are not covered by any of them.
+- **Recovery matrices:** `tests/linux_recovery_scenarios.h` (`21300-21499`) and
+  `tests/windows_recovery_scenarios.h` (suite 11, `17400-17493`) send every scope
+  with and without a fan during an emergency hold and restart the service with a
+  driver that still refuses Auto, then accepts it. Suite 11 also pins that an
+  owned GPU offset survives a suspend, an outside reset and a lock-only baseline
+  reset, for all five generations and all scopes; that a fan choice answers one
+  failure only (`17440-17443`, Linux `21450-21453`); that a request built on
+  changed settings writes nothing (`17450-17454`); offset, curve and lock in every
+  order with a warmer or colder wake and what may follow a refused restore
+  (`17460-17472`); a driver that takes a held fan back (`17480-17485`, Linux
+  `21440-21449`); and two overlapping requests with different hold decisions
+  (`17490-17493`).
+- **Fuzz model (`tests/integrated_fuzz_model.h`):** what may be unconfirmed is
+  derived from what the fuzzer did (a fault that fired, a crash, a suspend), never
+  from the service's own opinion. After every operation `check_reported_state()`
+  requires, setting by setting, that a value the service does not call missing is
+  on the GPU, clock pin included, and that it calls nothing missing that was not
+  disturbed (`22800-22808`). There is no blanket exemption for an uncertain state. A
+  baseline-reset control runs before every campaign, with a deliberately wrong
+  model and a deliberately stale GPU. `--extended` adds scoped, whole-profile,
+  impossible and (Windows) crash operations; the default byte format is unchanged
+  so recorded sequences replay. A campaign fails when a GPU generation, operation,
+  offset sign or shape, lock kind, fan mode, scope, fault, hold or partial repair
+  was not reached often enough. Pinned: nine exact sequences of `0xC0FFEE42`,
+  `0x5EEDCAFE` and `0x0D15EA5E`, plus the minimized `r6_turing_lock_keeps_offset`, `r7_ampere_cold_hard_lock` and
+  `r7_ampere_cold_selective`.
+- **Client mutations (`tools/sim_client_mutations.py`, `M44`-`M78`, `M153`-`M162`):** small errors
+  in the production clients (one offset value, a moved lock, one hysteresis value,
+  a dormant fan in the request, a lost newer draft, an answer to an older failure,
+  an ignored revision, a control that is not drawn) must fail the named session
+  part; service and daemon defects must fail their recovery codes. Suites
+  `win_gui` and `linux_tui` build the whole client. `sim-extended.yml` runs them in
+  shards, together with eight bounded Windows fuzz shards.
+- **Two-GPU campaign (`tests/wide_sim_fuzz.h`, `integrated_sim_fuzz --wide`, 2026-12-31):**
+  generated sequences over two cards: offsets, own curve points, locks, memory, power,
+  fan, every scope, a fault at any write (fails before, fails after it took effect, or
+  vanishes), suspend, service death, reboot, driver update used before the restart, an
+  outdated editor and (Windows) another user. It judges every step: the other card is
+  untouched, what is reported is on the GPU, no single voltage point runs above both
+  settings (`TransientPointCheck`, `20516`), own points hold (`22306`), and Reset ends at
+  stock (`22301-22304`). Coverage floors fail a campaign that did not reach an operation
+  or fault often enough. A failing input is shrunk and printed as bytes; `--seq N`
+  repeats one, `--wide --replay <file>` the shortened bytes. Known limit: offsets a failed Apply left on idle low points are owned by
+  nobody until the next Reset or full profile.
+- **Recorded inputs (`tests/wide_sim_corpus.h`):** shortened campaign inputs that once failed;
+  every campaign and the default fuzz run replay them first. Add new ones there.
+- **Fixed sequences from the campaign**, for both services: `tests/sim_failed_write_scenarios.h`
+  (`22120-22125`), `tests/sim_left_out_scenarios.h` (`22130-22145`: points a new setting
+  leaves out, the way between two settings, a change that fails half way, a lost write, a
+  driver that rounds offsets) and
+  `tests/sim_quirk_matrix.h` (`22100-22106`: driver peculiarities times operations, judged right
+  at the answer and 1.5 s later; a slow offset excuses offsets, nothing else).
+  Linux only: `21427-21429` and `21480-21490` in `linux_recovery_scenarios.h` (fan curve
+  after an incomplete resume; double, early and interrupted wake-ups).
+- **Service loops (`tests/windows_service_loop_scenarios.h`):** the production main, fan and
+  lifecycle passes run on virtual time (`main_service_host_passes.h`).
+- **Data races:** `python tools/sim_build.py --sanitize=thread linux_race_fixture` runs the
+  daemon's real threads (`FreeRunning` in `linux_full_sim_harness.h`). Linux only. Only one CPU count
+  shows some races: repeat it pinned to two or three cores (`taskset`).
+- **Coverage:** `python tools/sim_build.py --coverage` lists line coverage per write-path file
+  and the functions no simulation runs. A list to read, not a gate.
+- **Fans given back and held:** `tests/linux_fan_handback_scenarios.h` (suite 9, `22500-22519`)
+  and `tests/windows_fan_hold_scenarios.h` (suite 17, `22600-22622`).
+- **Offset rises (`tests/sim_offset_rise_scenarios.h`, `22700-22716`):** raised points under a
+  negative offset leave in every way there is, also with an unreadable curve, in a rollback, for
+  a named control and without a clock limit control; own points wait for their write, and a
+  clock limit that a failed change leaves is named; a clock out of reach is refused without a
+  write, one within reach is not. VF reads can be failed like writes.
+- **What another program changes after the last reading:** `SimServiceHost::beforeRequest` runs
+  between the reading a client bases an Apply on and that Apply. Anything earlier is hidden,
+  because every snapshot reads the card again.
+- **The extended fuzz format has its own operations** (`--extended`: scopes, impossible
+  requests, restarts). A change to an Apply needs it on both systems with several seeds; the
+  default format does not reach them.
+- **Mutations `M79`-`M121` (`tools/sim_extended_mutations.py`):** one per defect found this way;
+  from `M122` on in `tools/sim_safety_mutations.py`. A new Windows id has to be named in a
+  shard of `sim-extended.yml`.
+- **Both service simulations take `--suites=a-b`**; `tools/sim_build.py` lists the parts, and the
+  mutation tool runs them side by side.
+- **Two accounts against the installed daemon:** `tools/linux_package_container_inner.sh`
+  starts the packaged daemon and asserts socket mode, a served group member, a refused
+  outsider and private state files on every packaged distribution.
+- **What only hardware can show:** [hardware-checks.md](hardware-checks.md).
+- **Verification limits:** all hardware, driver, thermal, power-state, WTS,
+  and registry interactions remain software simulations; physical GPUs, live
+  SCM/systemd lifecycle transitions, and real driver upgrades remain separately
+  verified.
+
 ## Comprehensive audit regression coverage (2026-12-26)
 
 - **Windows pipe listener startup and end (`tests/windows_pipe_listener_cases.h`, Case 8 of `tests/windows_pipe_regression.cpp`, `740-752`):** runs the production listener. On a name another server holds, startup fails with `ERROR_ACCESS_DENIED`, no second worker was started, and the foreign pipe still has one instance; on a free name every worker is up before readiness. A main-thread wake for a superseded restart leaves the same threads serving; the stop event ends them.
@@ -33,6 +349,10 @@
 
 - **Config transaction lock (`tests/config_lock_scope_tests.cpp`, `15100-15113` Windows only, `15114-15118` both harnesses):** an ordinary transaction and a peer handle reach the account lock (`15100`); its DACL is protected and names only the account and LocalSystem, with a medium label (`15101`); a held account lock makes a transaction fail at its bound and leaves `g_configLock` free (`15102`); the service's account path waits before `g_configLock`, so a thread inside an ordinary transaction does not block it (`15103`), its cancel event ends the wait (`15104`), it is refused inside a transaction (`15105`), and a token whose user SID is deny-only gets nothing (`15106`); take/nest/release twice (`15107`); an unelevated account cannot create the machine lock's namespace (`15108`, skipped elevated); null arguments (`15109`); the machine lock's descriptor grants exactly Administrators and LocalSystem (named itself, not only through Administrators) behind a protected DACL with a high label, and a LocalSystem-owned object with it passes the trust check (`15110`); a timed-out account wait hands out a waiter on the busy lock, which is signalled only once the lock is free and can be released and closed (`15111-15113`); a multi-read record is one version of its file, read again when it was replaced, given up when it keeps changing, and a refused read stays refused (`15114-15116`); where each process keeps its GPU records and when the service reads the one in the user's file (`15117-15118`). Accepting a mixed read fails `15114`, a service that keeps its record in the user's file `15117`. Mutation-checked: waiting under `g_configLock` fails `15103`, ignoring the cancel event `15104`, dropping the in-transaction refusal `15105`, dropping the explicit LocalSystem grant `15110`. Gates: `build.py` (no shared config lock name, both boundaries, medium label, refusal-before-wait, no `INFINITE` in `config_utils.cpp`) and `_check_service_private_locks()` (logon transaction order, stop-interruptible wait, startup preparation).
 
+- **End of a refused connection (`tests/windows_pipe_refusal_cases.h`, Case 9 of
+  `tests/windows_pipe_regression.cpp`, `760-766`; cost `22219`):** the client whose request was
+  never read still receives the refusal, and a peer that does not close gives the worker
+  free after the short refusal budget.
 - **Pipe ACL (`tests/windows_pipe_regression.cpp`, exit codes `740-746`):** a pipe made with the production `SERVICE_PIPE_SDDL` carries exactly the client grant for Authenticated Users and no instance right outside SYSTEM/Administrators (`741`); an ordinary account can neither add a server instance (`742`) nor open with `GENERIC_WRITE` (`743`), both skipped when the run is elevated or SYSTEM; `SERVICE_PIPE_CLIENT_ACCESS` connects, sets message mode and round-trips a message (`744-746`). With the previous `GRGW` ACL the case fails `741`, and the account could add an instance.
 
 - **`tests/service_private_lock_tests.cpp` (`15010-15020`, Windows only):** a namespace bound to LocalSystem is refused to the test account (`15010`, the premise of the design); the trust policy over synthesized descriptors: owner and every allow ACE must be the boundary SID, LocalSystem or Administrators, a deny ACE is accepted, a null DACL, Users, Everyone or Authenticated Users is not (`15011`). Against a namespace bound to the test account's own SID: the first acquisition creates namespace and lock with a protected single-ACE DACL (`15012`); a second view of the same boundary opens the namespace and names the same lock (`15013`); same-thread re-entry (`15014`); an abandoned lock is held and reported (`15015`); an object naming another trustee is refused before any wait (`15016`); a same-named `Global\` object, held, does not block it (`15017`); `INFINITE`, path-shaped or empty names and a null out-handle are refused (`15018`); status names (`15019`); a set cancel event ends a wait on a held lock and `INFINITE` is refused by the wait (`15020`). Waits meant to fail use a zero bound; holder threads report through events. Mutation-checked: skipping the trust check fails `15016`, accepting `INFINITE` fails `15018`.

@@ -34,6 +34,12 @@ static bool reset_oc_before_gui_apply(const DesiredSettings* desired,
     const gc_u32 incoming = desired ? desired_named_graphics_surface(*desired) : 0;
     const gc_u32 namedSurface = incoming ? incoming : preparedOutgoing;
     if (desired && (desired->hasGpuOffset || preparedOutgoing) &&
+        !nvapi_lower_raised_points_before_reset(graphics_scalar_recovery_bit(namedSurface) |
+            graphics_scalar_recovery_bit(preparedOutgoing))) {
+        set_message(result, resultSize, "Raised curve points could not be taken down before the GPU offset reset");
+        return false;
+    }
+    if (desired && (desired->hasGpuOffset || preparedOutgoing) &&
         (namedSurface ? !nvapi_set_gpu_offset_precise(0, namedSurface, true)
             : !vf_curve_global_gpu_offset_supported() && !nvapi_set_gpu_offset(0, true))) {
         set_message(result, resultSize, "GPU offset did not reset before curve reset");
@@ -47,6 +53,7 @@ static bool reset_oc_before_gui_apply(const DesiredSettings* desired,
     // percentage, has never had its power target moved by Green Curve, and
     // cannot accept a write; issuing one anyway aborted the whole Apply before
     // the VF curve was touched.  See power_reset_before_apply_required().
+    if (desired && desired->hasPowerLimit) (void)nvml_read_power_limit();
     bool powerSurfaceAvailable = power_limit_surface_available(
         g_app.readback.powerLimit, g_app.powerLimitDefaultmW, g_app.powerLimitCurrentmW);
     const bool forcePowerWrite = g_app.powerLimitWriteUncertain &&

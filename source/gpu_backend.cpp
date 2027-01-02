@@ -107,6 +107,7 @@ static void close_nvapi() {
     // hardware_initialize() fully re-enumerates GPUs instead of returning
     // early with stale handles from the previous driver session.
     g_app.gpuHandle = nullptr;
+    g_app.vfInfoCached = false;  // the editable points belong to that GPU
 
     g_app.loaded = false;
     g_app.vfBackend = nullptr;
@@ -147,6 +148,7 @@ static void reset_gpu_runtime_selection() {
     g_app.transitionClockCapActive = false;
     g_app.transitionClockCapMHz = 0;
     g_app.gpuHandle = nullptr;
+    g_app.vfInfoCached = false;  // the editable points belong to that GPU
     g_app.loaded = false;
     g_app.nvmlReady = false;
     g_app.nvmlDevice = nullptr;
@@ -285,6 +287,7 @@ static bool nvapi_enum_gpu() {
     g_app.selectedGpuIdentityValid = g_app.selectedGpu.valid;
     LeaveCriticalSection(&g_appLock);
     g_app.gpuHandle = handles[selectedIndex];
+    g_app.vfInfoCached = false;
     nvapi_get_name();
     nvapi_read_gpu_metadata();
     return true;
@@ -564,10 +567,13 @@ static bool nvapi_read_pstates() {
     else if (curveRangeAnyFound) set_curve_offset_range_khz(curveRangeAnyMinkHz, curveRangeAnyMaxkHz);
     return true;
 }
-static bool nvapi_set_gpu_offset(int offsetkHz, bool forceWrite) {
+// `writtenAgain`: the points a curve write sets anew after this change.
+static bool nvapi_set_gpu_offset(int offsetkHz, bool forceWrite, const bool* writtenAgain) {
     if (!vf_curve_global_gpu_offset_supported()) {
         if (!forceWrite && g_app.readback.gpuOffset && g_app.gpuClockOffsetkHz == offsetkHz) return true;
         g_applyScalarShiftEvidence.clear();
+        if (writtenAgain && nvapi_offset_rises_to(offsetkHz / 1000, 0) &&
+            !nvapi_lower_raised_points(writtenAgain, nullptr)) return false;
         bool exact = false;
         char detail[128] = {};
         set_last_apply_phase("GPU offset NVML write");
@@ -587,10 +593,26 @@ static bool nvapi_set_gpu_offset(int offsetkHz, bool forceWrite) {
     debug_log("set_gpu_offset current=%d target=%d\n", currentGlobalkHz, offsetkHz);
     int targetOffsets[VF_NUM_POINTS] = {};
     bool pointMask[VF_NUM_POINTS] = {};
+    int held = 0;
     for (int i = 0; i < VF_NUM_POINTS; i++) {
         if (g_app.curve[i].freq_kHz == 0) continue;
-        targetOffsets[i] = clamp_freq_delta_khz(g_app.freqOffsets[i] - currentGlobalkHz + offsetkHz);
+        // A point the outgoing selective offset left out never had that component.
+        const bool leftOut = g_app.appliedGpuOffsetExcludeLowCount > 0 && g_app.appliedGpuOffsetMHz * 1000 == currentGlobalkHz &&
+            gpu_offset_component_mhz_for_point(i, 1, g_app.appliedGpuOffsetExcludeLowCount) == 0;
+        targetOffsets[i] = clamp_freq_delta_khz(g_app.freqOffsets[i] - (leftOut ? 0 : currentGlobalkHz) + offsetkHz);
+        // The curve write that follows sets this one anyway; until then it does not rise.
+        if (writtenAgain && writtenAgain[i] && targetOffsets[i] > g_app.freqOffsets[i]) {
+            ++held;
+            continue;
+        }
         pointMask[i] = true;
+    }
+    if (held) {
+        debug_log("set_gpu_offset: %d point(s) keep their offset until the curve write sets them\n", held);
+        bool any = false;
+        for (int i = 0; i < VF_NUM_POINTS; ++i)
+            any |= pointMask[i] && (g_app.vfMask[i / 8] & (1u << (i % 8))) != 0;
+        if (!any) return true;
     }
     set_last_apply_phase("GPU offset VF curve write");
     bool exactOk = apply_curve_offsets_verified(targetOffsets, pointMask, 2);

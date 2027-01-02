@@ -16,6 +16,7 @@
 #define linux_backend_select_target fixture_select_target
 #define linux_backend_set_fan_auto fixture_fan_auto
 #define linux_backend_set_curve_fan_percent fixture_fan_percent
+#define linux_backend_emergency_fan_handback fixture_emergency_handback
 namespace linux_fan_ownership_fixture {
 // The daemon's per-GPU state, passed explicitly like the daemon does.
 static LinuxGpuController fixture;
@@ -67,6 +68,7 @@ static bool linux_backend_select_target(LinuxGpuState* gpu, const GpuAdapterInfo
     gpu->writeIdentityResolved = true;
     return true;
 }
+#include "fan_emergency_handback_policy.h"
 static bool linux_backend_set_fan_auto(LinuxGpuState* gpu) {
     ++writes;
     ++autoWrites;
@@ -74,13 +76,27 @@ static bool linux_backend_set_fan_auto(LinuxGpuState* gpu) {
     return !autoFails;
 }
 static bool linux_backend_set_curve_fan_percent(LinuxGpuState* gpu, unsigned int percent) {
-    if (emergencyMidJumpTo > 0 && gpu->emergencyFanWriteActive && gpu->onEmergencyFanCount)
-        gpu->onEmergencyFanCount(emergencyMidJumpTo, gpu->onEmergencyFanCountOpaque);
+    unsigned int liveFans = emergencyMidJumpTo;
+    if (!liveFans && gpu->nvml.getNumFans) gpu->nvml.getNumFans(gpu->nvmlDevice, &liveFans);
+    if (liveFans > 0 && gpu->onEmergencyFanCount)
+        gpu->onEmergencyFanCount(liveFans, gpu->onEmergencyFanCountOpaque);
     emergencyMarkerFansAtWrite = saved.ownedFanCount;
     ++writes;
     emergencyPercent = (int)percent;
     writtenAdapter = (int)gpu->selectedAdapterIndex;
     return true;
+}
+static bool linux_backend_emergency_fan_handback(LinuxGpuState* gpu, FanEmergencyHandbackReport* out) {
+    const bool autoOk = linux_backend_set_fan_auto(gpu);
+    FanEmergencyHandbackReport rep = {};
+    if (autoOk) {
+        rep.outcome = FAN_HANDBACK_OUTCOME_VERIFIED_AUTO;
+    } else {
+        const bool emgOk = linux_backend_set_curve_fan_percent(gpu, (unsigned int)FAN_RUNTIME_EMERGENCY_PERCENT);
+        rep.outcome = emgOk ? FAN_HANDBACK_OUTCOME_EMERGENCY_COOLING : FAN_HANDBACK_OUTCOME_FAILED;
+    }
+    if (out) *out = rep;
+    return autoOk;
 }
 #define GC_DAEMON_FAN_MARKER_FILE "fixture-marker"
 #define GC_DAEMON_GUARD_FILE "fixture-guard"
@@ -93,6 +109,7 @@ static bool linux_backend_set_curve_fan_percent(LinuxGpuState* gpu, unsigned int
 #undef linux_backend_select_target
 #undef linux_backend_set_fan_auto
 #undef linux_backend_set_curve_fan_percent
+#undef linux_backend_emergency_fan_handback
 
 static void initialize(unsigned int count = 2) {
     fixture.gpu = {};
@@ -628,7 +645,10 @@ static int run() {
     if (int r = foCheck(daemon_fan_ownership_ensure_before_write(fixture, &manualFan, error, sizeof(error)) &&
         saved.ownedFanCount == 1u, 15866, "emergency precondition 1-fan marker")) return r;
     mockFans = 2u;
-    if (int r = foCheck(daemon_fan_ownership_force_emergency(fixture) &&
+    FanEmergencyHandbackReport cooled = {};
+    autoFails = true;
+    if (int r = foCheck(!daemon_fan_ownership_return_or_cool(fixture, &cooled) &&
+        cooled.outcome == FAN_HANDBACK_OUTCOME_EMERGENCY_COOLING &&
         saved.ownedFanCount == 2u && fixture.fanOwnershipRecord.ownedFanCount == 2u &&
         fixture.gpu.persistedOwnedFanCount == 2u,
         15867, "emergency 100% durably expands ownedFanCount 1->2")) return r;
@@ -720,7 +740,9 @@ static int run() {
     if (int r = foCheck(daemon_fan_ownership_ensure_before_write(fixture, &manualFan, error, sizeof(error)) &&
         saved.ownedFanCount == 1u, 15844, "setup 1-fan marker for mid-emergency jump")) return r;
     emergencyMidJumpTo = 2u; emergencyMarkerFansAtWrite = 0u;
-    if (int r = foCheck(daemon_fan_ownership_force_emergency(fixture) &&
+    autoFails = true;
+    if (int r = foCheck(!daemon_fan_ownership_return_or_cool(fixture, &cooled) &&
+        cooled.outcome == FAN_HANDBACK_OUTCOME_EMERGENCY_COOLING &&
         emergencyMarkerFansAtWrite == 2u && saved.ownedFanCount == 2u &&
         fixture.fanOwnershipRecord.ownedFanCount == 2u,
         15845, "mid-emergency 1->2 jump persists count=2 before setter")) return r;
